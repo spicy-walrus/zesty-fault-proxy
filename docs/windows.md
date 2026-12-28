@@ -79,6 +79,10 @@ curl.exe -s -o NUL -w "%{http_code}\n" http://127.0.0.1:8790/v1/health    # 401:
 - **Phones.** One over Wi-Fi needs WSL's mirrored network and a rule in Windows' firewall; a phone on USB, and so `adb`, belongs to Windows, not to Ubuntu.
 - [The Docker image](containers.md) with Docker or Podman on Windows.
 
+## The Windows program's trust (not released)
+
+It builds from source and nothing is handed out. To a real server it trusts Windows' roots and Mozilla's, as Windows fetches a root only once a program of its own needs it. Not trusted: a certificate in "Untrusted Certificates" that is a root, and a root that Windows keeps with all purposes off or without the one for servers. A certificate in between, or of a single site, that stands in "Untrusted Certificates" is still accepted. Microsoft's own automatic list of the distrusted isn't read; Mozilla's list leaves out what Mozilla distrusts.
+
 ## When you're done
 
 In Ubuntu: `zesty-fault-proxy session end demo`, then `zesty-fault-proxy stop`. To remove it, `sudo rm /usr/local/bin/zesty-fault-proxy`, `demo-ca.pem` in your user folder in Windows, and the temporary folder of step 1, where `app.yaml` and the other `demo-ca.pem` lie. Its CA and settings stay in `~/.config/fault-proxy` in Ubuntu: [uninstalling](install.md#uninstalling).

@@ -28,6 +28,11 @@ pub fn strangers(sddl: &str, me: &str) -> Vec<String> {
     out
 }
 
+/// Whether a root with these purposes, as Windows keeps them, is one for servers. None: it has all of them.
+pub fn for_servers(purposes: Option<&[String]>) -> bool {
+    purposes.is_none_or(|p| p.iter().any(|p| p == "1.3.6.1.5.5.7.3.1"))
+}
+
 #[cfg(windows)]
 pub use os::*;
 
@@ -41,6 +46,7 @@ mod os {
     use std::path::{Component, Path, Prefix};
     use std::ptr::null_mut;
 
+    use schannel::cert_context::ValidUses;
     use schannel::cert_store::CertStore;
 
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
@@ -277,11 +283,21 @@ mod os {
         Err(Error::other("the list of DNS servers grows faster than it is read"))
     }
 
-    /// What the person or an administrator distrusts: "Untrusted Certificates", for this user and for the machine. Each as DER.
+    /// What is not to be trusted, for this user and for the machine: what stands in "Untrusted Certificates", and roots that Windows
+    /// keeps with all purposes off or without the one for servers. Each as DER.
     pub fn distrusted() -> Result<Vec<Vec<u8>>> {
         let mut all = Vec::new();
         for store in [CertStore::open_current_user("Disallowed")?, CertStore::open_local_machine("Disallowed")?] {
             all.extend(store.certs().map(|c| c.to_der().to_vec()));
+        }
+        for store in [CertStore::open_current_user("ROOT")?, CertStore::open_local_machine("ROOT")?] {
+            // Purposes that can't be read count as none, as they do for the system's list.
+            let kept_from_servers = store.certs().filter(|c| match c.valid_uses() {
+                Ok(ValidUses::All) => false,
+                Ok(ValidUses::Oids(p)) => !super::for_servers(Some(&p)),
+                Err(_) => true,
+            });
+            all.extend(kept_from_servers.map(|c| c.to_der().to_vec()));
         }
         Ok(all)
     }
@@ -296,6 +312,26 @@ mod os {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::strangers;
+
+    #[test]
+    fn a_root_without_the_purpose_for_servers_is_not_one_for_them() {
+        let all = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert!(super::for_servers(None) && super::for_servers(Some(&all(&["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.1"]))));
+        assert!(!super::for_servers(Some(&all(&[]))) && !super::for_servers(Some(&all(&["1.3.6.1.5.5.7.3.8"]))));
+    }
+
+    /// Windows itself keeps roots that are for other things only, such as time stamps. Reading only.
+    #[cfg(windows)]
+    #[test]
+    fn a_root_that_windows_keeps_for_other_things_only_counts_as_distrusted() {
+        use schannel::cert_context::ValidUses;
+        use schannel::cert_store::CertStore;
+        let store = CertStore::open_local_machine("ROOT").unwrap();
+        let others: Vec<_> = store.certs().filter(|c| matches!(c.valid_uses(), Ok(ValidUses::Oids(p)) if !super::for_servers(Some(&p)))).collect();
+        assert!(!others.is_empty(), "none here, so nothing was tried");
+        let no = super::distrusted().unwrap();
+        assert!(others.iter().all(|c| no.iter().any(|d| d[..] == *c.to_der())), "{} of them", others.len());
+    }
 
     /// Reading only: nothing is put into anybody's store.
     #[cfg(windows)]
