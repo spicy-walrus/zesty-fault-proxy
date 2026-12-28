@@ -1464,16 +1464,27 @@ fn set_reuse(ext: &Extensions, version: Version, reuse: Option<u64>) {
     }
 }
 
+/// What is trusted beside the system's roots. Windows fetches a root only when a program of its own first needs it, and the
+/// system's list is read once: without Mozilla's, a first request to such a host fails until zesty starts again.
+fn extra_roots(upstream_ca: Option<&[u8]>, windows: bool) -> Vec<CertificateDer<'static>> {
+    let mozillas = if windows { rama::crypto::native_certs::bundled_root_certs() } else { &[] };
+    mozillas.iter().cloned().chain(upstream_ca.map(|ca| CertificateDer::from(ca.to_vec()))).collect()
+}
+
 fn upstream_client(shared: &Arc<Shared>) -> Result<Upstream, BoxError> {
     let mut slot = shared.upstream.lock().map_err(|_| anyhow!("upstream lock poisoned"))?;
     if let Some(client) = slot.as_ref() {
         return Ok(client.clone());
     }
     // The upstream's CA is trusted only while an upstream proxy is in front of every forwarded connection.
-    let verify = match (shared.config.upstream_proxy.as_ref().and(shared.config.upstream_ca.as_ref()), shared.config.verify_upstream) {
-        (_, false) => TlsClientConfig::default_http().with_server_verify(ServerVerifyMode::Disable),
-        (Some(ca), true) => TlsClientConfig::default_http().try_with_extra_server_trust_anchors([CertificateDer::from(ca.clone())])?,
-        (None, true) => TlsClientConfig::default_http(),
+    let ca = shared.config.upstream_proxy.as_ref().and(shared.config.upstream_ca.as_deref());
+    let verify = if !shared.config.verify_upstream {
+        TlsClientConfig::default_http().with_server_verify(ServerVerifyMode::Disable)
+    } else {
+        match extra_roots(ca, cfg!(windows)) {
+            extra if extra.is_empty() => TlsClientConfig::default_http(),
+            extra => TlsClientConfig::default_http().try_with_extra_server_trust_anchors(extra)?,
+        }
     };
     // Check after DNS, dial and TLS. An error bypasses response rewrites, faults and flow recording.
     let owner = Arc::downgrade(shared);
@@ -1925,6 +1936,17 @@ fn reuse_requires_the_same_origin_and_protocol() {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_trusts_mozillas_roots_beside_its_own() {
+        let mozillas = rama::crypto::native_certs::bundled_root_certs();
+        assert!(!mozillas.is_empty());
+        assert_eq!(extra_roots(None, true), mozillas);
+        assert!(extra_roots(None, false).is_empty(), "elsewhere the system's list is whole from the start");
+        let both = extra_roots(Some(b"ca"), true);
+        assert_eq!((both.len(), both.last().map(AsRef::as_ref)), (mozillas.len() + 1, Some(&b"ca"[..])));
+        assert_eq!(extra_roots(Some(b"ca"), false), [CertificateDer::from(b"ca".to_vec())]);
+    }
 
     #[test]
     fn a_connection_closed_for_want_of_a_request_is_said_and_one_the_client_left_is_not() {
