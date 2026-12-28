@@ -122,7 +122,11 @@ impl Client {
         let secret = match std::env::var("FAULT_PROXY_SECRET") {
             Ok(s) => s,
             Err(_) => std::fs::read_to_string(dir.join("control-secret"))
-                .with_context(|| format!("no control secret in {} — has it been started? `zesty-fault-proxy start`{}", dir.display(), elsewhere(DEFAULT_CONTROL.parse().ok().and_then(|usual| another_now(addr, usual)))))?
+                .map_err(|e| {
+                    // Only a file that isn't there says that it was never started.
+                    let started = if e.kind() == std::io::ErrorKind::NotFound { " — has it been started? `zesty-fault-proxy start`" } else { "" };
+                    anyhow::Error::new(e).context(format!("no control secret in {}{started}{}", dir.display(), elsewhere(DEFAULT_CONTROL.parse().ok().and_then(|usual| another_now(addr, usual)))))
+                })?
                 .trim()
                 .to_string(),
         };

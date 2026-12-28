@@ -1232,6 +1232,7 @@ fn removing_a_phone_names_the_session_that_stays_for_the_next_one_of_that_name()
     std::fs::create_dir(home.join("control-secret")).expect("dir");
     let out = run(&home, &["wg", "peer", "rm", "pixel"]);
     assert!(!out.status.success() && stderr(&out).contains("a new phone called pixel would get, isn't known"), "{out:?}");
+    assert!(!stderr(&out).contains("has it been started"), "it can't be read, which says nothing of a start: {out:?}");
 }
 
 /// "Nothing is armed" is only said of a list that is there and empty.
