@@ -41,6 +41,8 @@ mod os {
     use std::path::{Component, Path, Prefix};
     use std::ptr::null_mut;
 
+    use schannel::cert_store::CertStore;
+
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
     use windows_sys::Win32::NetworkManagement::IpHelper::{FIXED_INFO_W2KSP1, GetNetworkParams};
     use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS, WSAIoctl};
@@ -275,6 +277,15 @@ mod os {
         Err(Error::other("the list of DNS servers grows faster than it is read"))
     }
 
+    /// What the person or an administrator distrusts: "Untrusted Certificates", for this user and for the machine. Each as DER.
+    pub fn distrusted() -> Result<Vec<Vec<u8>>> {
+        let mut all = Vec::new();
+        for store in [CertStore::open_current_user("Disallowed")?, CertStore::open_local_machine("Disallowed")?] {
+            all.extend(store.certs().map(|c| c.to_der().to_vec()));
+        }
+        Ok(all)
+    }
+
     /// From the system: for keys and secrets.
     pub fn random(bytes: &mut [u8]) -> Result<()> {
         getrandom::fill(bytes).map_err(|e| Error::other(e.to_string()))
@@ -285,6 +296,13 @@ mod os {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::strangers;
+
+    /// Reading only: nothing is put into anybody's store.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_distrusted_can_be_read() {
+        assert!(super::distrusted().is_ok());
+    }
 
     const ME: &str = "S-1-5-21-1-2-3-1001";
 

@@ -30,7 +30,7 @@ use rama::net::client::pool::{PoolPartition, ReuseKey};
 use rama::net::client::{ConnectRequest, ProxyRoute};
 use rama::net::stream::layer::{BytesRWTracker, BytesRWTrackerHandle, OutgoingBytesTrackerLayer};
 use rama::tls::client::{ServerVerifyMode, TlsClientConfig, TlsPoolId};
-use rama::tls::rustls::dep::rustls::pki_types::CertificateDer;
+use rama::tls::rustls::dep::rustls::{RootCertStore, pki_types::CertificateDer};
 use rama::tls::rustls::server::{RustlsServerConfigExt, TlsAcceptorLayer};
 use rama::tls::server::TlsServerConfig;
 use serde_json::Value;
@@ -1464,11 +1464,28 @@ fn set_reuse(ext: &Extensions, version: Version, reuse: Option<u64>) {
     }
 }
 
-/// What is trusted beside the system's roots. Windows fetches a root only when a program of its own first needs it, and the
-/// system's list is read once: without Mozilla's, a first request to such a host fails until zesty starts again.
-fn extra_roots(upstream_ca: Option<&[u8]>, windows: bool) -> Vec<CertificateDer<'static>> {
-    let mozillas = if windows { rama::crypto::native_certs::bundled_root_certs() } else { &[] };
-    mozillas.iter().cloned().chain(upstream_ca.map(|ca| CertificateDer::from(ca.to_vec()))).collect()
+/// What is trusted upstream on Windows. It fetches a root only when a program of its own first needs it, and its list is read
+/// once: Mozilla's are trusted too, but nothing that stands in "Untrusted Certificates". Not known what stands there: Windows' own
+/// list alone.
+fn windows_roots(system: &[CertificateDer<'static>], distrusted: Option<&[Vec<u8>]>, upstream_ca: Option<&[u8]>) -> Vec<CertificateDer<'static>> {
+    let mozillas = if distrusted.is_some() { rama::crypto::native_certs::bundled_root_certs() } else { &[] };
+    system
+        .iter()
+        .chain(mozillas)
+        .filter(|c| !distrusted.is_some_and(|no| no.iter().any(|d| d[..] == c[..])))
+        // A list given whole is refused for one certificate that can't be read; the system's own list just leaves it out.
+        .filter(|c| RootCertStore::empty().add((*c).clone()).is_ok())
+        .cloned()
+        .chain(upstream_ca.map(|ca| CertificateDer::from(ca.to_vec())))
+        .collect()
+}
+
+/// None on other systems, where the system's list is whole from the start and holds no such exceptions for us to apply.
+fn distrusted() -> Option<std::io::Result<Vec<Vec<u8>>>> {
+    #[cfg(windows)]
+    return Some(zesty_windows::distrusted());
+    #[cfg(not(windows))]
+    None
 }
 
 fn upstream_client(shared: &Arc<Shared>) -> Result<Upstream, BoxError> {
@@ -1480,11 +1497,13 @@ fn upstream_client(shared: &Arc<Shared>) -> Result<Upstream, BoxError> {
     let ca = shared.config.upstream_proxy.as_ref().and(shared.config.upstream_ca.as_deref());
     let verify = if !shared.config.verify_upstream {
         TlsClientConfig::default_http().with_server_verify(ServerVerifyMode::Disable)
+    } else if let Some(no) = distrusted() {
+        let system = rama::crypto::native_certs::shared_native_trust_anchors();
+        TlsClientConfig::default_http().try_with_server_trust_anchors(windows_roots(&system, no.ok().as_deref(), ca))?
+    } else if let Some(ca) = ca {
+        TlsClientConfig::default_http().try_with_extra_server_trust_anchors([CertificateDer::from(ca.to_vec())])?
     } else {
-        match extra_roots(ca, cfg!(windows)) {
-            extra if extra.is_empty() => TlsClientConfig::default_http(),
-            extra => TlsClientConfig::default_http().try_with_extra_server_trust_anchors(extra)?,
-        }
+        TlsClientConfig::default_http()
     };
     // Check after DNS, dial and TLS. An error bypasses response rewrites, faults and flow recording.
     let owner = Arc::downgrade(shared);
@@ -1938,14 +1957,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_trusts_mozillas_roots_beside_its_own() {
+    fn windows_trusts_mozillas_roots_beside_its_own_but_none_that_is_distrusted() {
         let mozillas = rama::crypto::native_certs::bundled_root_certs();
-        assert!(!mozillas.is_empty());
-        assert_eq!(extra_roots(None, true), mozillas);
-        assert!(extra_roots(None, false).is_empty(), "elsewhere the system's list is whole from the start");
-        let both = extra_roots(Some(b"ca"), true);
-        assert_eq!((both.len(), both.last().map(AsRef::as_ref)), (mozillas.len() + 1, Some(&b"ca"[..])));
-        assert_eq!(extra_roots(Some(b"ca"), false), [CertificateDer::from(b"ca".to_vec())]);
+        let (own, no) = (&mozillas[..1], [mozillas[0].to_vec(), mozillas[1].to_vec()]);
+        assert_eq!(windows_roots(&[], Some(&[]), None), mozillas);
+        let left = windows_roots(own, Some(&no), None);
+        assert!(!left.contains(&mozillas[0]) && !left.contains(&mozillas[1]), "neither from the system's list nor from Mozilla's");
+        assert_eq!(left.len(), mozillas.len() - 2);
+        assert_eq!(windows_roots(own, None, None), own, "what is distrusted isn't known: Windows' own list alone");
+        assert!(windows_roots(&[CertificateDer::from(b"no certificate".to_vec())], None, None).is_empty(), "one bad entry doesn't stop the client");
+        assert_eq!(windows_roots(own, None, Some(b"ca")).last().map(AsRef::as_ref), Some(&b"ca"[..]));
     }
 
     #[test]

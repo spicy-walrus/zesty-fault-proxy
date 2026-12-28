@@ -1618,6 +1618,12 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
     let bind = base.bind;
     #[cfg(unix)]
     raise_file_limit();
+    #[cfg(windows)]
+    if base.verify_upstream
+        && let Err(e) = zesty_windows::distrusted()
+    {
+        log::err(format!("WARNING: Windows' list of untrusted certificates can't be read ({e}): only Windows' own roots are trusted, so a first request to some hosts may fail"));
+    }
     // Everything in it goes by who may get at it: the keys, the secret, and what agents may do.
     #[cfg(windows)]
     fault_proxy::private::folder(dir).with_context(|| format!("use {}", dir.display()))?;
