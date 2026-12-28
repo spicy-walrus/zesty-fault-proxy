@@ -286,8 +286,12 @@ async fn full_stack_answers_resolver_discovery_over_real_udp() {
     tokio::spawn(wireguard::serve(socket, core, shared));
 
     let mut phone = Phone::new(&phone, server_public, server_addr).await;
-    phone.send(&udp_packet(phone.address, SERVER_IP, 53, &dns_query("_dns.resolver.arpa"))).await;
+    // What isn't for a resolver gets no answer, even if it reads like a question: so HTTP/3 falls back to TCP.
+    for port in [443, 53] {
+        phone.send(&udp_packet(phone.address, SERVER_IP, port, &dns_query("_dns.resolver.arpa"))).await;
+    }
     let answer = phone.next(Duration::from_secs(5)).await.expect("no DNS answer through the tunnel");
+    assert_eq!((&answer[20..22], phone.next(Duration::from_millis(300)).await), (&53_u16.to_be_bytes()[..], None), "one answer, from the resolver");
     let dns = &answer[28..];
     assert_eq!(dns_qname(dns).as_deref(), Some("_dns.resolver.arpa"));
     assert_eq!(dns[3] & 0x0f, 3, "NXDOMAIN, so the phone keeps using plain DNS");

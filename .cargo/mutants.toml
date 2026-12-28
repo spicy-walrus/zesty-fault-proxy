@@ -1,7 +1,9 @@
 # Mutation testing (cargo-mutants) scoped to the logic with tests of its own, where a missed bug means a false green:
 # rule matching and limits, sessions, redaction, a phone's bad line and what is judged before it ends, what agents may do,
-# and the parsers behind doctor/CLI/device. A NEW FILE IS LOOKED AT ONLY ONCE IT STANDS HERE, and nothing says that it is missing.
-# proxy.rs, wireguard.rs, main.rs and mcp.rs are I/O-heavy: covered by the integration tests, not mutated here. The
+# and the parsers behind doctor/CLI/device. A NEW FILE IS LOOKED AT ONLY ONCE IT STANDS HERE. One that isn't to be looked at stands
+# in the next line, with the reason below it: tests/cli.rs is red for a file in src/ that is neither.
+# Not looked at: proxy.rs wireguard.rs main.rs mcp.rs lib.rs
+# The first four are I/O-heavy: covered by the integration tests, not mutated here. lib.rs only names the others. The
 # body streaming they use (pacing, capture copy, bounded reads) lives in body.rs, tested with paused time, and is.
 examine_globs = [
   "src/agents.rs",
@@ -13,10 +15,12 @@ examine_globs = [
   "src/says.rs",
   "src/yaml.rs",
   "src/sessions.rs",
+  "src/show.rs",
   "src/shown.rs",
   "src/runs.rs",
   "src/control.rs",
   "src/simulator.rs",
+  "src/ca.rs",
   "src/capture.rs",
   "src/change.rs",
   "src/doctor.rs",
@@ -28,6 +32,7 @@ examine_globs = [
   "src/line.rs",
   "src/log.rs",
   "src/network.rs",
+  "src/private.rs",
   "src/har.rs",
   "src/ca_page.rs",
   "src/nocache.rs",
@@ -35,6 +40,7 @@ examine_globs = [
   "src/sniff.rs",
   "src/body.rs",
   "src/start.rs",
+  "src/ws.rs",
 ]
 # These only shell out (adb, openssl, socketfilterfw, the routing table) or read the environment: a unit test would
 # test a fake. They were proved on real emulators and phones; their pure parts (previous_setting, attach's

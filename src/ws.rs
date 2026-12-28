@@ -568,6 +568,22 @@ mod tests {
         assert_eq!(b.closed(), Closed { up: 0, down: 0, by: By::Server, code: Some(1009) });
     }
 
+    /// What an app still sends is thrown away until it hangs up, and not a moment longer: at the end of a line there is always "nothing" to read.
+    /// By the real clock, as one that never waits lets no other clock go on.
+    #[tokio::test]
+    async fn an_app_that_hangs_up_after_too_much_is_not_waited_for() {
+        let mut b = bench(64 << 10, &[Leave::Yes]).await;
+        b.app.send(Message::binary(vec![7; MAX_MESSAGE + 1])).await.unwrap();
+        assert_eq!(got(&mut b.app).await, close(1009, TOO_BIG));
+        drop((b.app, b.server));
+        tokio::time::timeout(GOODBYE / 2, b.relay).await.expect("over at once").unwrap();
+    }
+
+    #[test]
+    fn a_close_of_the_servers_gets_the_librarys_answer_and_no_second_close() {
+        assert!(matches!(super::End::Said(By::Server, None).to_server(true), Last::Answer));
+    }
+
     /// In parts, none of them too big, it is too big all the same.
     #[tokio::test(start_paused = true)]
     async fn a_message_in_parts_is_measured_whole() {

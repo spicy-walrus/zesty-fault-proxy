@@ -11,6 +11,8 @@ RUN cargo auditable build --release --locked && mkdir /data /out \
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
 COPY --from=build /out/ /usr/local/bin/
+# The licences of the libraries inside.
+COPY docs/libraries.txt docs/libraries-rust.html /usr/share/doc/zesty-fault-proxy/
 # An empty volume takes this folder's owner, so the non-root user can write to it.
 COPY --from=build --chown=nonroot:nonroot --chmod=700 /data /data
 ENV FAULT_PROXY_HOME=/data

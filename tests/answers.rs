@@ -618,6 +618,19 @@ fn doctor_says_what_it_could_not_look_at() {
     assert!(went.code == Some(1) && went.said.contains("it gave no answer in 5 s"), "{:?} {}", went.code, went.said);
 }
 
+/// "Off" is no answer to a line that still waits for something: whoever is told nothing goes on and wonders why a change is refused.
+#[test]
+fn a_line_that_is_not_over_yet_is_said() {
+    let place = Place::new();
+    std::fs::create_dir_all(place.home()).unwrap();
+    std::fs::write(place.home().join("control-secret"), "any").unwrap();
+    for (line, said) in [("slow", true), ("off", false)] {
+        let zesty = stand_in(move |asked, _| Some(answer(200, &if asked.contains("health") { json!({"features": ["network"]}) } else { json!({"line": line}) }.to_string())));
+        let went = go(&place, &zesty, "--session lane network off", Duration::from_secs(30), "");
+        assert!(went.code == Some(0) && went.said.contains("Not over yet") == said, "{line}: {:?} {}", went.code, went.said);
+    }
+}
+
 /// Ends the zesty that the test started, also when it fails.
 struct Zesty<'a>(&'a Place, String);
 

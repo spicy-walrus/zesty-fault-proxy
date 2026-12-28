@@ -1103,7 +1103,7 @@ fn at_a_terminal_a_guess_is_armed_only_after_a_yes() {
                 shown.push(byte[0]);
             }
             let asked = String::from_utf8_lossy(&shown).into_owned();
-            assert!(asked.contains("Every POST /v1/orders/{id}/pay on api.example.com gets a 402") && asked.contains("1 of the newest 1 requests would have matched"), "what it would do, before the question: {asked}");
+            assert!(asked.contains("Every POST /v1/orders/{id}/pay on api.example.com gets a 402") && asked.contains("It would have hit 1 of the last 1 requests."), "what it would do, before the question: {asked}");
             assert_eq!(rules(), 1, "nothing armed yet");
             keys.write_all(answer.as_bytes()).expect("answer");
             let mut after = String::new();
@@ -1131,6 +1131,7 @@ fn a_phones_line_is_made_bad_and_good_again_from_the_command_line() {
         // Before it is too late: a lift is over in 10 seconds.
         let help = String::from_utf8_lossy(&network(&["--help"]).stdout).split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(fault_proxy::network::HEED.iter().all(|h| help.contains(h)), "{help}");
+        assert!(help.contains("600 without it"), "ten minutes for somebody who leaves it out: {help}");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let slow = loop {
             let out = network(&["slow", "--for", "60"]); // the daemon looks for new phones four times a second
@@ -1174,6 +1175,7 @@ fn a_phones_line_is_made_bad_and_good_again_from_the_command_line() {
         }
         let elsewhere = run(&["network", "slow"]);
         assert!(!elsewhere.status.success() && stderr(&elsewhere).contains("`throttle`"), "a session without a phone: {elsewhere:?}");
+        assert!(!stderr(&elsewhere).contains("Leave WireGuard on"), "there is no phone to leave it on: {elsewhere:?}");
     });
     let older = home.join("older");
     std::fs::create_dir_all(&older).expect("dir");
@@ -1346,4 +1348,18 @@ fn an_older_daemon_that_cannot_tell_beforehand_undoes_nothing() {
     });
     let out = against(&addr, dir.path(), &["disarm", "--all"]);
     assert!(out.status.code() == Some(3) && stderr(&out).contains("nothing was undone: the daemon is older") && stderr(&out).contains("--anyway"), "{out:?}");
+}
+
+/// A new file that no mutation run looks at says nothing about itself, so somebody has to have written down that it isn't to be.
+#[test]
+fn each_file_is_looked_at_by_the_mutants_or_named_with_the_reason() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let list = std::fs::read_to_string(root.join(".cargo/mutants.toml")).expect("the list");
+    let list = list.split("exclude_re").next().expect("a beginning");
+    // Whole names, and not from the rest of the comment, which speaks of files that are looked at.
+    let mut named: Vec<&str> = list.lines().filter_map(|l| l.trim().strip_prefix("\"src/")?.strip_suffix("\",")).collect();
+    named.extend(list.lines().find_map(|l| l.strip_prefix("# Not looked at: ")).expect("that line").split(' '));
+    let all = std::fs::read_dir(root.join("src")).expect("src").map(|f| f.expect("a file").file_name().into_string().expect("a name"));
+    let missing: Vec<String> = all.filter(|f| !named.contains(&f.as_str())).collect();
+    assert!(missing.is_empty(), "neither in examine_globs of .cargo/mutants.toml nor under 'Not looked at' there: {missing:?}");
 }

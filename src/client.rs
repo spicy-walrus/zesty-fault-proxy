@@ -134,6 +134,9 @@ impl Client {
     pub async fn call(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, Value)> {
         let limit = deadline_for(method, path, body);
         let unknown = || {
+            if path == HEALTH {
+                return anyhow!("what answers at {} isn't zesty-fault-proxy, or it hangs: no complete reply within {}s", self.addr, limit.as_secs());
+            }
             let what = if method == "DELETE" { " (the session may or may not have ended)" } else { "" };
             anyhow!("no complete reply from zesty-fault-proxy within {}s: the outcome is unknown{what}", limit.as_secs())
         };
@@ -234,8 +237,11 @@ pub const BY_MAX: usize = 40;
 /// The most of a streamed reply's head read.
 const MAX_HEAD: u64 = 64 * 1024;
 
+/// Asked first, and it changes nothing.
+const HEALTH: &str = "/v1/health";
+
 /// How long to wait for a reply: a `wait` for its own `timeout_ms` (default 5 s, at most 120 s) plus 10 s, anything
-/// else 60 s (a large HAR takes a moment to build).
+/// else 60 s (a large HAR takes a moment to build). Whether it is there at all, it says at once: 10 s.
 fn deadline_for(method: &str, path: &str, body: Option<&str>) -> std::time::Duration {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     // Only the two wait routes (`POST /v1/sessions/NAME/wait` and `.../flows/wait`), not a session or rule that
@@ -249,7 +255,7 @@ fn deadline_for(method: &str, path: &str, body: Option<&str>) -> std::time::Dura
         let ms = in_query.or(in_body).unwrap_or(5_000).min(120_000);
         std::time::Duration::from_millis(ms) + most(10)
     } else {
-        most(60)
+        most(if route == HEALTH { 10 } else { 60 })
     }
 }
 
@@ -921,6 +927,23 @@ mod tests {
         let err = c.call("POST", "/v1/sessions/s/wait", Some(r#"{"timeout_ms":0}"#)).await.unwrap_err().to_string();
         let took = t.elapsed();
         assert!(err.contains("outcome is unknown") && took >= std::time::Duration::from_secs(9) && took < std::time::Duration::from_secs(12), "{err} after {took:?}: given up at the deadline, not before");
+    }
+
+    /// The usual way to hang: the system still lets everybody in. The question changes nothing, so no outcome is unknown.
+    #[tokio::test]
+    async fn a_daemon_that_lets_one_in_and_is_silent_is_said_to_hang() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.read_u8().await.unwrap();
+            tokio::time::pause(); // asked: from here on the clock jumps to the next deadline
+            std::future::pending::<()>().await // never replies
+        });
+        let t = tokio::time::Instant::now();
+        let err = Client::new(addr, "x".into()).call("GET", "/v1/health", None).await.unwrap_err().to_string();
+        let took = t.elapsed().as_secs();
+        assert!(err.contains(&format!("what answers at {addr} isn't zesty-fault-proxy, or it hangs")) && !err.contains("unknown") && (9..12).contains(&took), "{err} after {took} s");
     }
 
     #[test]

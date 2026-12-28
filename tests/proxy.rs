@@ -1276,7 +1276,8 @@ async fn mcp_lists_annotated_tools_and_a_shortcut_arms_exactly_what_it_returns()
 
     send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}})).await;
     let init = reply(&mut lines, 1).await;
-    assert!(init["result"]["instructions"].as_str().unwrap().contains("wait_for_flow"), "{init}");
+    let told = init["result"]["instructions"].as_str().unwrap();
+    assert!(told.contains("wait_for_flow") && told.contains("`rules_explain` what the rules armed now would do with it"), "{init}");
     send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
 
     send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
@@ -2594,7 +2595,7 @@ async fn a_write_to_a_host_another_session_targets_is_blocked_until_its_own_sess
     }
     assert_eq!(hits(), before, "a write allowed for one host doesn't carry another's name");
     assert!(https(&h, &h.proxy_ca, &send("POST", "payer").replace("Host: localhost", &format!("Host: LOCALHOST:{}", h.upstream_port))).await.unwrap().starts_with("HTTP/1.1 200"), "its own name, with a port");
-    for (session, says) in [("lane", "answer it with a rule"), ("default", "another one did")] {
+    for (session, says) in [("lane", "answer it here with a rule (one that forwards it needs an entry too)"), ("default", "another one did")] {
         let out = https(&h, &h.proxy_ca, &send("PUT", session)).await.unwrap();
         assert!(out.contains(&format!("session \\\"{session}\\\" doesn't allow this write")) && out.contains(says), "{out}");
     }
@@ -4122,18 +4123,21 @@ async fn one_reply(h: &Harness) -> u16 {
     let ca = h.shared.ca.clone();
     let accepts = h.connections.clone();
     let hits = h.upstream_hits.clone();
+    let both = Arc::new(tokio::sync::Barrier::new(2));
     tokio::spawn(async move {
         loop {
             let (sock, _) = listener.accept().await.unwrap();
             accepts.fetch_add(1, Ordering::SeqCst);
             let ca = ca.clone();
             let hits = hits.clone();
+            let both = both.clone();
             let tls = TlsServerConfig::new().with_modify_rustls_config(move |mut c| {
                 c.cert_resolver = ca.clone();
                 Ok(c)
             });
             let serve = service_fn(move |mut io: rama::tls::rustls::server::TlsStream<PrefixedIo<TcpStream>>| {
                 let hits = hits.clone();
+                let both = both.clone();
                 async move {
                     for first in [true, false] {
                         let mut head = Vec::new();
@@ -4152,6 +4156,9 @@ async fn one_reply(h: &Harness) -> u16 {
                         } else if !first && line.contains("/silent ") {
                             return std::future::pending().await;
                         } else if first {
+                            if line.contains("/pair ") {
+                                both.wait().await; // no answer before the other one is here, on a connection of its own
+                            }
                             io.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await?;
                         } else if line.contains("/partial ") {
                             io.write_all(b"HTTP/1.1 20").await?;
@@ -4172,6 +4179,25 @@ async fn one_reply(h: &Harness) -> u16 {
         }
     });
     port
+}
+
+/// Two used connections wait, and the server closes both. A second try on the other one would give the app a 502.
+#[tokio::test]
+async fn the_one_retry_never_takes_another_used_connection() {
+    let h = harness(TARGET, false).await;
+    let port = one_reply(&h).await;
+    let ask = async |path: &str| https_to(h.proxy, port, &h.proxy_ca, &get(path)).await.unwrap();
+    let mut used = 0;
+    for round in 0..10 {
+        let pair = tokio::join!(ask("/pair"), ask("/pair"));
+        assert!(pair.0.starts_with("HTTP/1.1 204") && pair.1.starts_with("HTTP/1.1 204"), "{pair:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await; // each is back in the pool a moment after its answer
+        let before = h.upstream_hits.load(Ordering::SeqCst);
+        let reply = ask("/next").await;
+        assert!(reply.starts_with("HTTP/1.1 204"), "round {round}: {reply}");
+        used += usize::from(h.upstream_hits.load(Ordering::SeqCst) == before + 2);
+    }
+    assert!(used > 0, "it never met a used connection, so nothing was tried again");
 }
 
 #[tokio::test]
