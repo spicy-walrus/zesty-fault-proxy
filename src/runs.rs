@@ -544,9 +544,14 @@ impl Store {
         let mut total = bytes.len() as u64 + entries.iter().map(|(_, size)| size).sum::<u64>();
         let mut count = entries.len() + 1;
         for (h, size) in entries {
-            if (count > MAX_RUNS || total > limit || now.saturating_sub(h.saved_ms) >= AGE) && self.delete(&h.id).is_ok() {
-                total -= size;
-                count -= 1;
+            if count > MAX_RUNS || total > limit || now.saturating_sub(h.saved_ms) >= AGE {
+                match self.delete(&h.id) {
+                    Ok(_) => {
+                        total -= size;
+                        count -= 1;
+                    }
+                    Err(e) => crate::log::err(format!("saved run {} is due to go and can't be deleted: {e}", h.id)),
+                }
             }
         }
         Ok(SaveState::Saved)

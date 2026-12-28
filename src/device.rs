@@ -326,7 +326,7 @@ fn attach_locked(devices: &Path, dir: &Path, serial: &str, port: u16, ca_pem: Op
         result?;
     }
     adb(serial, &["shell", "settings", "put", "global", "http_proxy", &entry.proxy])?;
-    flush(serial);
+    let _ = flush(serial); // lost, the device comes back as it was before: nothing of ours stays on it
     Ok(entry)
 }
 
@@ -374,8 +374,12 @@ fn undo(e: &Entry) -> Result<Option<String>> {
         bail!("{s} is another emulator now, {now}. {was} was attached, and still has our changes: start it again on port {port} (emulator -port {port}), then detach {s}", s = e.serial, port = e.serial.trim_start_matches("emulator-"));
     }
     adb(&e.serial, &["shell", "settings", "put", "global", "http_proxy", previous_setting(&e.previous_proxy)])?;
-    if let Some(p) = e.reverse_port {
-        let _ = adb(&e.serial, &["reverse", "--remove", &format!("tcp:{p}")]);
+    let mut left = None;
+    if let Some(p) = e.reverse_port
+        && let Err(why) = adb(&e.serial, &["reverse", "--remove", &format!("tcp:{p}")])
+        && !why.to_string().contains("not found") // gone already: a restart of the device takes it
+    {
+        left = Some(format!("the forwarded port tcp:{p} stays ({why:#})"));
     }
     if e.ca_file.is_some() || e.ca_folder_made {
         ensure_root(&e.serial)?;
@@ -407,8 +411,9 @@ fn undo(e: &Entry) -> Result<Option<String>> {
         // by then nothing here remembers it.
         std::thread::sleep(wait(Duration::from_millis(2500), "FAULT_PROXY_TEST_SAVED_MS"));
     }
-    flush(&e.serial);
-    Ok(note)
+    let unsaved = flush(&e.serial).err().map(|why| format!("it may not be on the device's disk ({why:#}): an emulator that is killed right now can come up with our proxy or CA again"));
+    let all: Vec<String> = [note, left, unsaved].into_iter().flatten().collect();
+    Ok((!all.is_empty()).then(|| all.join("; ")))
 }
 
 /// What to put back: an unset proxy reads back as "" or "null", and is cleared with ":0".
@@ -418,8 +423,8 @@ pub fn previous_setting(previous: &str) -> &str {
 
 /// Emulators write settings and files lazily: an emulator shut down right after a change can come back without it
 /// (seen 20 Dec: a cleared proxy and a removed CA both reappeared). Flush to disk after every change.
-fn flush(serial: &str) {
-    let _ = adb(serial, &["shell", "sync"]);
+fn flush(serial: &str) -> Result<()> {
+    adb(serial, &["shell", "sync"]).map(drop)
 }
 
 /// Undo every journaled change. Devices that aren't connected stay in the journal.

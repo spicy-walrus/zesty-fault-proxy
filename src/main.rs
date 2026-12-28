@@ -1232,6 +1232,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Wg { action: WgAction::Peer { action } } => {
             use fault_proxy::wireguard;
+            let _last = log::LastLines; // what the library warns of is written before the command ends
             match action {
                 PeerAction::Add { name, endpoint: e } => {
                     // The endpoint first: a typo must not leave a peer behind that blocks the corrected retry.
@@ -1250,11 +1251,15 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 PeerAction::Rm { name } if wireguard::remove_peer(&dir, &name)? => {
                     println!("removed: a running daemon puts it out within a second");
-                    // Without a daemon there is no session.
-                    let Ok(c) = Client::from_env(&dir) else { return Ok(()) };
+                    let unknown = || format!("whether a session stays, whose allow_writes a new phone called {name} would get, isn't known");
+                    let c = match Client::from_env(&dir) {
+                        // No secret: it was never started, so there is no session.
+                        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => return Ok(()),
+                        c => c.with_context(unknown)?,
+                    };
                     let sessions = match c.ok("GET", "/v1/sessions", None).await {
                         Err(e) if client::nobody_there(&e) => return Ok(()),
-                        said => said.with_context(|| format!("whether a session stays, whose allow_writes a new phone called {name} would get, isn't known"))?,
+                        said => said.with_context(unknown)?,
                     };
                     for s in client::list(&sessions, "sessions", &format!("whether a session stays, whose allow_writes a new phone called {name} would get,"))?.iter().filter(|s| s["client"]["wireguard_peer"] == name.as_str()) {
                         let s = text(&s["name"]);

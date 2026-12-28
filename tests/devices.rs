@@ -778,6 +778,27 @@ fn a_phone_whose_reversed_port_is_gone_and_one_attached_by_an_earlier_run_are_no
 }
 
 #[test]
+fn a_detach_says_what_it_could_not_save_or_take_back() {
+    let b = Bench::new("unsaved", &[SERIAL]);
+    let d = b.serve();
+    let detach = |broken: &[&str]| {
+        b.ok(&d, &["device", "attach", SERIAL]);
+        for f in broken {
+            std::fs::write(b.dir.join("bin").join(f), "").unwrap();
+        }
+        let out = b.run(&d.control, &["device", "detach", SERIAL]);
+        for f in broken {
+            std::fs::remove_file(b.dir.join("bin").join(f)).unwrap();
+        }
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let said = detach(&[]);
+    assert!(!said.contains("disk") && !said.contains("forwarded port"), "{said}");
+    let said = detach(&["adb-sync-fails", "adb-unreverse-fails"]);
+    assert!(said.contains("may not be on the device's disk") && said.contains("forwarded port tcp:") && said.contains("stays"), "{said}");
+}
+
+#[test]
 fn text_from_a_device_never_ends_up_in_a_command_to_paste() {
     let (odd, hostile) = ("emulator-5554", "a$(touch P1)");
     let b = Bench::new("paste", &[odd, hostile]);

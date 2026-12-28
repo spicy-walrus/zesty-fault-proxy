@@ -1226,6 +1226,12 @@ fn removing_a_phone_names_the_session_that_stays_for_the_next_one_of_that_name()
     assert!(run(&home, &["wg", "peer", "add", "pixel", "--endpoint", "192.0.2.1"]).status.success());
     let out = run(&home, &["wg", "peer", "rm", "pixel"]);
     assert!(out.status.success() && out.stderr.is_empty() && String::from_utf8_lossy(&out.stdout).starts_with("removed"), "{}", String::from_utf8_lossy(&out.stderr));
+    // A secret that is there and can't be read: a daemon may run.
+    assert!(run(&home, &["wg", "peer", "add", "pixel", "--endpoint", "192.0.2.1"]).status.success());
+    let _ = std::fs::remove_file(home.join("control-secret"));
+    std::fs::create_dir(home.join("control-secret")).expect("dir");
+    let out = run(&home, &["wg", "peer", "rm", "pixel"]);
+    assert!(!out.status.success() && stderr(&out).contains("a new phone called pixel would get, isn't known"), "{out:?}");
 }
 
 /// "Nothing is armed" is only said of a list that is there and empty.

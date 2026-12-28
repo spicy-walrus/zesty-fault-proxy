@@ -95,11 +95,20 @@ thread_local! {
 
 /// Where phones' DNS goes: this machine's own resolver (it may be the only one the network allows), else 1.1.1.1.
 pub fn dns_upstream(resolv_conf: &str) -> SocketAddr {
-    resolv_conf
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("nameserver"))
-        .find_map(|ip| ip.trim().parse::<IpAddr>().ok())
-        .map_or_else(|| SocketAddr::from(([1, 1, 1, 1], 53)), |ip| SocketAddr::new(ip, 53))
+    named_server(resolv_conf).unwrap_or_else(|| SocketAddr::from(([1, 1, 1, 1], 53)))
+}
+
+fn named_server(resolv_conf: &str) -> Option<SocketAddr> {
+    resolv_conf.lines().filter_map(|l| l.trim().strip_prefix("nameserver")).find_map(|ip| ip.trim().parse::<IpAddr>().ok()).map(|ip| SocketAddr::new(ip, 53))
+}
+
+/// What the start says of where phones' questions go.
+fn dns_line(resolver: Option<SocketAddr>, stands_in: bool) -> String {
+    let Some(at) = resolver else {
+        return "  wireguard dns -> nowhere: this computer names no DNS server, so a phone finds no host by its name".into();
+    };
+    let why = if stands_in { " (a public server: this computer names none, so the names phones ask for, inner hosts' too, go there)" } else { "" };
+    format!("  wireguard dns -> {at}{why}")
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -202,8 +211,8 @@ pub fn remove_peer(config: &Path, name: &str) -> Result<bool> {
         let last = list_peers(config).map(|peers| last_address(config, &peers));
         crate::private::patiently(|| std::fs::remove_file(&path))?;
         // Only a note: nothing about it may keep the phone in.
-        if let Ok(last) = last {
-            let _ = crate::private::write(&wg_dir(config).join("last-address"), &last.to_string());
+        if let Err(e) = last.and_then(|last| crate::private::write(&wg_dir(config).join("last-address"), &last.to_string())) {
+            crate::log::err(format!("the removed phone's address couldn't be noted, so the next phone added may get it: {e:#}"));
         }
         Ok(true)
     } else {
@@ -494,7 +503,8 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
     tcp.timeout = shared.config.silence;
     config.with_tcp_config(tcp);
     let mut stack = IpStack::new(config, TunnelDevice { inbound: in_rx, outbound: out_tx });
-    crate::log::out(format!("  wireguard dns -> {}", resolver().map_or_else(|| "nowhere: this computer names no DNS server, so a phone finds no host by its name".into(), |at| at.to_string())));
+    let stands_in = cfg!(unix) && named_server(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()).is_none();
+    crate::log::out(dns_line(resolver(), stands_in));
 
     {
         let (core, socket) = (core.clone(), socket.clone());
@@ -516,7 +526,7 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
                 };
                 let r = core.receive(from, &buf[..n]);
                 for (to, d) in r.replies {
-                    let _ = socket.send_to(&d, to).await;
+                    heard_if_unsent(socket.send_to(&d, to).await);
                 }
                 for p in r.packets {
                     core.pass(Way::Up, p, on.clone()).await;
@@ -532,7 +542,7 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
                 let (core, socket) = (core.clone(), socket.clone());
                 async move {
                     if let Some((to, d)) = core.send(&p) {
-                        let _ = socket.send_to(&d, to).await;
+                        heard_if_unsent(socket.send_to(&d, to).await);
                     }
                 }
             }
@@ -560,7 +570,7 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
                 }
                 readable = followed.is_ok();
                 for (to, d) in core.tick() {
-                    let _ = socket.send_to(&d, to).await;
+                    heard_if_unsent(socket.send_to(&d, to).await);
                 }
             }
         });
@@ -594,6 +604,18 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
             }
             _ => {} // other UDP (QUIC) and ICMP are dropped: apps fall back to TCP
         }
+    }
+}
+
+/// A phone that nothing can be sent to has a dead line, and nothing else says so. One line for each reason, not for each packet.
+fn heard_if_unsent(sent: std::io::Result<usize>) {
+    static SAID: std::sync::Mutex<Vec<std::io::ErrorKind>> = std::sync::Mutex::new(Vec::new());
+    if let Err(e) = sent
+        && let Ok(mut said) = SAID.lock()
+        && !said.contains(&e.kind())
+    {
+        said.push(e.kind());
+        crate::log::err(format!("wireguard: nothing can be sent to a phone: {e}"));
     }
 }
 
@@ -778,6 +800,39 @@ impl Tunnel {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_last_address_that_cant_be_noted_is_said_and_the_phone_goes_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        add_peer(dir.path(), "a").unwrap();
+        let note = wg_dir(dir.path()).join("last-address");
+        std::fs::remove_file(&note).unwrap();
+        std::fs::create_dir(&note).unwrap();
+        crate::log::HEARD.with_borrow_mut(Vec::clear);
+        assert!(remove_peer(dir.path(), "a").unwrap());
+        assert!(crate::log::HEARD.with_borrow(|h| h.iter().any(|l| l.contains("couldn't be noted"))));
+    }
+
+    #[test]
+    fn the_start_says_when_a_public_dns_server_stands_in() {
+        let public = dns_upstream("");
+        assert!(named_server("# none\n").is_none() && named_server("nameserver 192.0.2.1").is_some());
+        assert!(dns_line(Some(public), true).contains("this computer names none"));
+        assert_eq!(dns_line(Some(public), false), "  wireguard dns -> 1.1.1.1:53");
+        assert!(dns_line(None, false).contains("nowhere"));
+    }
+
+    #[test]
+    fn a_phone_that_nothing_can_be_sent_to_is_said_once_for_each_reason() {
+        let fail = |kind| heard_if_unsent(Err(std::io::Error::from(kind)));
+        crate::log::HEARD.with_borrow_mut(Vec::clear);
+        heard_if_unsent(Ok(1));
+        for _ in 0..3 {
+            fail(std::io::ErrorKind::HostUnreachable);
+        }
+        fail(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(crate::log::HEARD.with_borrow(Vec::len), 2);
+    }
     use crate::sniff::tests::tls_hello;
 
     #[test]
