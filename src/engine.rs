@@ -1327,7 +1327,11 @@ impl Engine {
             return Err(format!("the request of flow {} is not kept: it is too old (the newest 10,000 or about 8 MB stay), or this session didn't target its host then", f.id));
         };
         let body = parsed(s.body.as_deref());
-        Ok(self.explained(&Request { body: body.as_ref(), ..s.request() }, s.body_dropped, now))
+        let mut explained = self.explained(&Request { body: body.as_ref(), ..s.request() }, s.body_dropped, now);
+        if explained.result.ends_with("no rule handles it") {
+            explained.result += " now"; // then one may have
+        }
+        Ok(explained)
     }
 
     /// What this engine would do with `req`, and why: whether its host is decrypted, whether the write block

@@ -172,6 +172,11 @@ mod tests {
         )
     }
 
+    #[test]
+    fn printed_for_debugging_a_ca_says_nothing_of_its_key() {
+        assert_eq!(format!("{:?}", Ca::from_pem(&generate_pem("test CA").unwrap()).unwrap()), "Ca");
+    }
+
     /// Python 3.13 and later refuse a leaf that doesn't name its CA's key.
     #[test]
     fn a_leaf_names_its_cas_key() {

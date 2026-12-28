@@ -1122,7 +1122,7 @@ async fn handle(req: Request, host: String, port: u16, at: Option<String>, share
                 return Ok(ended_reply());
             };
             let fix = if targets {
-                "answer it with a rule, or list it under allow_writes in the document the session is created with"
+                "answer it here with a rule (one that forwards it needs an entry too), or list it under allow_writes in the document the session is created with"
             } else {
                 "the session doesn't target this host, though this connection is decrypted because another one did: send the write through a session that lists it under allow_writes"
             };

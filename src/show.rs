@@ -85,3 +85,19 @@ impl Shown {
         }))
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_of_100_characters_is_the_longest_and_one_thing_is_shown_every_so_often() {
+        let search = |n| Show { session: "a".into(), flow: None, search: Some("x".repeat(n)) };
+        assert_eq!((search(SEARCH).check().is_ok(), search(SEARCH + 1).check().is_ok()), (true, false));
+        let (shown, now) = (Shown::default(), Instant::now());
+        let _window = shown.0.subscribe();
+        let sent = |after| shown.send(ShowEvent { show: search(1), started_ms: 1 }, now + after).is_some();
+        assert_eq!([sent(Duration::ZERO), sent(APART.saturating_sub(Duration::from_nanos(1))), sent(APART)], [true, false, true]);
+    }
+}

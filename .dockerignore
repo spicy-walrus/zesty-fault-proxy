@@ -3,3 +3,5 @@
 !Cargo.lock
 !src
 !vendor
+!docs/libraries.txt
+!docs/libraries-rust.html

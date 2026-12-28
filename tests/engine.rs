@@ -845,7 +845,7 @@ fn a_dry_run_says_cant_tell_instead_of_guessing_at_what_is_not_kept() {
     assert_eq!(e.explain_flow(&f, now).unwrap().result, "handled by any", "another header's hidden value says nothing about this one");
     let empty = auth("");
     let f = seen(&mut e, &Request { headers: &empty, ..get("/sent") }, now + Duration::from_millis(3));
-    assert!(e.explain_flow(&f, now).unwrap().result.starts_with("forwarded"), "an empty value doesn't match .+");
+    assert_eq!(e.explain_flow(&f, now).unwrap().result, "forwarded unchanged: no rule handles it now", "an empty value doesn't match .+; and what is asked is not what happened then");
     // A rule that decides first makes the unknown one irrelevant.
     let first = rules::parse("version: 1\nrules:\n  - { id: first, match: { path: /pay }, respond: { status: 200 } }\n").unwrap().rules.remove(0);
     e.arm(first, true, now).unwrap();

@@ -86,3 +86,5 @@ jobs:
           cd "$RUNNER_TEMP/original"
           cargo add --quiet "ipstack@=$version"
           cargo deny check advisories
+      # The licences that go out with the program, one text for each library inside.
+      - run: python3 scripts/licences.py --check

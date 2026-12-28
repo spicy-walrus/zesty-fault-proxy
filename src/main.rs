@@ -308,7 +308,7 @@ enum Command {
         /// `slow` is 1.6 Mbit/s down, 0.75 up, and 150 ms there and back.
         #[arg(value_parser = ["slow", "lift", "off"])]
         line: Option<String>,
-        /// How long it stays slow. It ends by itself then, also when this command has long returned.
+        /// How long it stays slow: up to 600, and 600 without it. It ends by itself then, also when this command has long returned.
         #[arg(long = "for", value_name = "SECONDS", requires = "line", value_parser = clap::value_parser!(u64).range(1..=600))]
         for_secs: Option<u64>,
     },
@@ -416,7 +416,7 @@ enum Command {
         #[arg(long, requires = "stop")]
         anyway: bool,
     },
-    /// Start a new run in the session: forget its requests and counts, keep its rules. A request still on its way counts for
+    /// Start a new run in the session: forget its requests and counts, keep its rules. One that was used up is armed again. A request still on its way counts for
     /// nothing afterwards, and a write that is still arriving or held back is not sent. A session with a saved run can't: end it.
     Reset,
     /// A mark in the session's time, to take right before an action; then `wait-flow --after MARK` counts only
@@ -594,7 +594,7 @@ enum WgAction {
 
 #[derive(Subcommand)]
 enum PeerAction {
-    /// Add a peer and print its config and QR code. A running `serve --wireguard` lets it in within a second. `endpoint` is this Mac's LAN address (port defaults to 51820).
+    /// Add a peer and print its config and QR code. A running `serve --wireguard` lets it in within a second. `endpoint` is this machine's LAN address (port defaults to 51820).
     Add {
         /// Letters, digits, - and _: one peer per phone.
         name: String,
@@ -873,7 +873,7 @@ fn reading(targets: &[String]) -> String {
 fn tell(v: &Value) {
     println!("{}", v["note"].as_str().unwrap_or_default());
     if let (Some(count), Some(of @ 1..)) = (v["matching"]["count"].as_u64(), v["matching"]["of"].as_u64()) {
-        println!("{count} of the newest {of} requests would have matched.");
+        println!("It would have hit {count} of the last {of} requests.");
     }
     for w in v["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         eprintln!("WARNING: {w}");
@@ -1500,7 +1500,11 @@ async fn run(cli: Cli) -> Result<()> {
                     let path = format!("{session}/network");
                     let goes_on = matches!(line.as_deref(), Some("slow" | "lift"));
                     if goes_on {
-                        fault_proxy::network::HEED.iter().for_each(|h| eprintln!("{h}")); // before the line: the phone is in somebody's hand
+                        let all = c.ok("GET", "/v1/sessions", None).await?;
+                        let phone = |s: &Value| s["name"] == *cli.session && s["client"]["wireguard_peer"].is_string();
+                        if all["sessions"].as_array().is_none_or(|all| all.iter().any(phone)) {
+                            fault_proxy::network::HEED.iter().for_each(|h| eprintln!("{h}")); // before the line: the phone is in somebody's hand
+                        }
                     }
                     let v = match line.as_deref() {
                         None => c.ok("GET", &path, None).await?,
@@ -1600,15 +1604,17 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
     }
     let ca = Arc::new(Ca::load_or_create(&dir.join("ca.pem"))?);
     let secret = control::load_or_create_secret(&dir.join("control-secret"))?;
+    // In one line: `start` shows what stands behind WARNING, line by line.
+    let named = rules_file.as_ref().map(|f| log::tame(&f.display().to_string())).unwrap_or_default();
     let (doc, rules_dir) = match &rules_file {
         Some(f) => {
             let text = std::fs::read_to_string(f).with_context(|| format!("read {}", f.display()))?;
             for w in fault_proxy::yaml::warnings(&text) {
-                log::err(format!("WARNING: {}: {w}", f.display()));
+                log::err(format!("WARNING: {named}: {w}"));
             }
-            let doc = rules::parse(&text).map_err(|e| anyhow::anyhow!("{}:\n{e}", f.display()))?;
+            let doc = rules::parse(&text).map_err(|e| anyhow::anyhow!("{named}:\n{e}"))?;
             if let Some(w) = doc.lets_through() {
-                log::err(format!("WARNING: {} {w}", f.display()));
+                log::err(format!("WARNING: {named} {w}"));
             }
             (doc, f.parent().map(PathBuf::from).unwrap_or_default())
         }
@@ -1621,7 +1627,7 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
         s.engine.armed_by(&ids, 0, Some("rules file"), false);
         s.by = Some("rules file".into());
         for w in s.engine.rule_warnings(&doc.rules) {
-            log::err(format!("WARNING: {}: {w}", f.display()));
+            log::err(format!("WARNING: {named}: {w}"));
         }
         // Each answer is made once, to find a missing file now and not in a test. The files are still read when they are served.
         for (i, rule) in doc.rules.iter().enumerate() {
@@ -1663,6 +1669,7 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
             let peers = fault_proxy::wireguard::list_peers(dir)?;
             let core = Arc::new(fault_proxy::wireguard::WgCore::new(fault_proxy::wireguard::server_secret(dir)?, &peers)?);
             let socket = tokio::net::UdpSocket::bind(("0.0.0.0", wg_port)).await.with_context(|| format!("bind WireGuard UDP {wg_port}"))?;
+            let _ = shared.devices.wireguard.set(core.clone()); // `serve` below does it too, but beside the control API: a request could come before
             Some((wg_port, peers, core, socket))
         }
         None => None,

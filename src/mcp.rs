@@ -1529,7 +1529,7 @@ impl ServerHandler for FaultProxyMcp {
              Is the app's traffic in another session than yours, `session_use` that one. If none of them reads the API's host, `session_create` with a \
              `document` that names it: `{version: 1, targets: [api.example.com]}`. Without a target no fault is served: read the `warnings`. \
              Then arm a fault (`fail`), drive the app, `wait_for_flow` with its id as `rule` (proof it was served), look at the screen, and undo it: \
-             `rule_disarm`. `flows_list` shows what happened, `rules_explain` why a rule did or didn't match. \
+             `rule_disarm`. `flows_list` shows what happened, `rules_explain` what the rules armed now would do with it. \
              Another answer: `mock_response` makes one up, `rewrite_response` changes every real one, `change_answer` edits one you have seen \
              (`capture_set` on first, then `flow_get` with `include_body`). \
              Writes the app sends get 403 unless a rule answers them or the session's allow_writes lets them through, which is for the person to decide. \

@@ -41,10 +41,10 @@ fn failed(what: &str, path: &Path, e: Error) -> anyhow::Error {
 }
 
 /// Makes `dir`, and what is missing above it, for this user alone: whoever can read a lock file can hold it. The usual folder is
-/// ours, so it is closed as well if an older version left it open.
+/// ours, so it is closed each time: an older version may have left it open.
 pub fn folder(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    if dir == crate::client::usual_dir() && std::fs::metadata(dir)?.mode() & 0o077 != 0 {
+    if dir == crate::client::usual_dir() {
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); // the keys in it are 0600 all the same
     }
     Ok(())
@@ -91,6 +91,17 @@ pub fn read_or_make(path: &Path, make: impl FnOnce() -> Result<String>) -> Resul
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A CA made anew would cost every phone its trust, so only a file that isn't there is made.
+    #[test]
+    fn a_file_that_cant_be_read_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ca.pem");
+        std::fs::write(&path, [0xff, 0xfe]).unwrap(); // no text
+        assert!(read_or_make(&path, || Ok("a new one".into())).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe]);
+        assert_eq!(read_or_make(&dir.path().join("none"), || Ok("a new one".into())).unwrap(), "a new one");
+    }
 
     #[test]
     fn says_what_to_do_about_a_folder_that_is_full_or_somebody_elses() {

@@ -463,8 +463,12 @@ mod tests {
         for i in 0..4 {
             line.pass(Way::Up, vec![i; 1024 * 1024], on.clone());
         }
+        let told = || crate::log::HEARD.with_borrow(|h| h.iter().filter(|l| l.contains("what comes now is dropped")).count());
+        assert_eq!(told(), 0);
         line.pass(Way::Up, vec![9], on.clone());
-        assert_eq!(lock(&line.up).bytes, HELD_MAX);
+        assert_eq!(told(), 1);
+        line.pass(Way::Up, vec![9], on.clone());
+        assert_eq!((lock(&line.up).bytes, told()), (HELD_MAX, 1), "said once, not for each packet");
         line.pass(Way::Down, vec![8], on.clone());
         assert_eq!(lock(&line.down).bytes, 1, "the other way has room of its own");
         assert_eq!(other.pass(Way::Up, vec![7], on.clone()), Some(vec![7]), "and so has another phone");
@@ -652,6 +656,35 @@ mod tests {
         let _ = tokio::join!(send, off, async { phone.read_to_end(&mut got).await.unwrap() });
         assert!(got == text);
         assert!(start.elapsed() < Duration::from_secs(1) + piece() * 2, "with the next piece that is through: {:?}", start.elapsed());
+    }
+
+    /// A reader may give a buffer that holds something already. Only what came counts as read, or a request would seem whole that isn't.
+    #[tokio::test(start_paused = true)]
+    async fn what_came_counts_as_read_and_not_what_was_there_before() {
+        let line = Line::default();
+        line.set(State::Stopped);
+        let mut p = vec![0; 44]; // the phone has sent four bytes
+        (p[0], p[3], p[9], p[21], p[27], p[32], p[33]) = (0x45, 44, 6, 1, 1, 0x50, 0x10);
+        p[16..20].copy_from_slice(&[192, 0, 2, 1]);
+        p[22..24].copy_from_slice(&443u16.to_be_bytes());
+        let (on, _rx) = exit();
+        let open = open(&line);
+        drop(open.asks());
+        line.pass(Way::Up, p, on);
+        let (mut far, near) = duplex(64);
+        let mut io = line.narrowed(near, open.clone(), |_, _| {});
+        far.write_all(b"abc").await.unwrap();
+        let reads = tokio::spawn(crate::begun::stepped(open, async move {
+            let mut room = [0; 32];
+            let mut buf = ReadBuf::new(&mut room);
+            buf.put_slice(b"12345");
+            std::future::poll_fn(|cx| Pin::new(&mut io).poll_read(cx, &mut buf)).await.unwrap();
+            assert_eq!(buf.filled(), b"12345abc");
+            std::future::poll_fn(|cx| Pin::new(&mut io).poll_read(cx, &mut buf)).await.unwrap();
+        }));
+        assert_eq!(line.over().await, Err(1), "the fourth is still on its way");
+        reads.abort();
+        drop(far);
     }
 
     /// As with a socket, some write and then only read, without a flush.

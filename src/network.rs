@@ -496,6 +496,7 @@ mod tests {
         assert!(phones(&shared).is_empty());
         let on = switch_on(&shared, "a", Switch { line: Kind::Slow, for_secs: Some(60) }, Some("codex"), Beforehand::default()).await.unwrap_or_else(|_| panic!());
         assert_eq!(on.by.as_deref(), Some("codex"));
+        crate::log::HEARD.with_borrow(|h| assert!(h.iter().any(|l| l == "  session a: its phone's line is slow for 60 s, by codex"), "{h:?}"));
         tokio::time::sleep(Duration::from_secs(20)).await;
         let all = phones(&shared);
         assert_eq!(all.keys().collect::<Vec<_>>(), ["a"], "by the phone's name");

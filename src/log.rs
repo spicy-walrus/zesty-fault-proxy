@@ -22,13 +22,23 @@ const LAST_WAIT: Duration = Duration::from_secs(1);
 static OUT: LazyLock<Queue> = LazyLock::new(|| Queue::new(std::io::stdout()));
 static ERR: LazyLock<Queue> = LazyLock::new(|| Queue::new(std::io::stderr()));
 
+#[cfg(test)]
+thread_local! {
+    /// What this thread printed, so that a test sees only its own.
+    pub static HEARD: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Print a line on stdout, without waiting.
 pub fn out(line: String) {
+    #[cfg(test)]
+    HEARD.with_borrow_mut(|h| h.push(line.clone()));
     OUT.say(line);
 }
 
 /// Print a line on stderr, without waiting.
 pub fn err(line: String) {
+    #[cfg(test)]
+    HEARD.with_borrow_mut(|h| h.push(line.clone()));
     ERR.say(line);
 }
 
