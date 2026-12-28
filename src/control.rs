@@ -44,6 +44,9 @@ pub struct Control {
     pub secret: String,
     pub proxy_addr: std::net::SocketAddr,
     pub control_addr: std::net::SocketAddr,
+    /// Told when the daemon is asked to end: Windows has no signal for it.
+    #[cfg(windows)]
+    pub stop: Arc<tokio::sync::Notify>,
 }
 
 /// Serve the control API.
@@ -390,6 +393,7 @@ fn five_seconds() -> u64 {
 fn run_problem(place: &crate::runs::Place, e: std::io::Error) -> Response {
     use std::io::ErrorKind::*;
     let reason = match e.kind() {
+        Unsupported if cfg!(windows) => return problem(StatusCode::NOT_IMPLEMENTED, crate::runs::NOT_ON_WINDOWS),
         TimedOut => "saved runs store is busy",
         PermissionDenied | InvalidData => "invalid saved run or unsafe permissions",
         NotADirectory => "saved runs require real directories without links",
@@ -546,6 +550,19 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             let id = id.to_string();
             run_reply(shared, move |store| store.delete(&id)).await
         }
+        // Windows has no signal that asks a process to end. Killed, it would undo nothing.
+        #[cfg(windows)]
+        (&Method::POST, ["v1", "stop"]) => {
+            if shared.config.started_by != crate::start::LABEL {
+                return problem(StatusCode::CONFLICT, "this zesty-fault-proxy wasn't started with zesty-fault-proxy start. End it where it was started");
+            }
+            let stop = c.stop.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await; // so that this answer gets out
+                stop.notify_one();
+            });
+            reply(StatusCode::ACCEPTED, json!({ "stopping": true }))
+        }
         (&Method::GET, ["v1", "health"]) => {
             let bad = network::bad(shared);
             let (sessions, orphaned_flows, active_sessions, open_connections, bad_lines) = {
@@ -559,7 +576,8 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 ca_sha256: fingerprint(shared.ca.cert_der()),
                 sessions,
                 orphaned_flows,
-                features: vec!["har_share".into(), "flow_stream".into(), "saved_runs_v1".into(), "devices".into(), "change_answer".into(), "fail".into(), "show".into(), "disarm_if_safe".into(), "targets_change".into(), "websockets".into(), "network".into(), "agents_own".into()],
+                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own"]
+                    .into_iter().filter(|f| !(cfg!(windows) && *f == "saved_runs_v1")).map(String::from).collect(), // clients go by it before they ask for one
                 agents_allow_writes: May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false),
                 agents_read_answers: May::ReadAnswers.is_on(&shared.config.config_dir).unwrap_or(false),
                 agents_slow_phones: May::SlowPhones.is_on(&shared.config.config_dir).unwrap_or(false),

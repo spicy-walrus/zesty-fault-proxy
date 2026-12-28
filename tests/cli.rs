@@ -1,5 +1,9 @@
 //! The real binary's startup checks.
 
+#[cfg(windows)]
+#[allow(dead_code)] // of what it has, only one thing is needed here
+mod common;
+
 #[test]
 fn serve_refuses_a_bad_upstream_proxy_before_listening_and_never_echoes_it() {
     let home = std::env::temp_dir().join(format!("fp-cli-{}", std::process::id()));
@@ -111,7 +115,10 @@ fn ca_export_never_overwrites_a_file_least_of_all_the_ca_itself() {
     let ca = home.join("ca.pem");
     let before = std::fs::read_to_string(&ca).expect("ca.pem");
     let link = home.join("link.pem");
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&ca, &link).expect("symlink");
+    #[cfg(windows)] // a link to a file needs an administrator there, or Developer Mode: another name of the same file doesn't
+    std::fs::hard_link(&ca, &link).expect("link");
     let direct = run(&home, &["ca", "export", "--pem", ca.to_str().expect("path")]);
     let aliased = run(&home, &["ca", "export", link.to_str().expect("path")]);
     let after = std::fs::read_to_string(&ca).expect("ca.pem");
@@ -137,19 +144,27 @@ fn a_wireguard_peer_with_a_bad_endpoint_is_not_written() {
 
 #[test]
 fn a_peer_config_is_never_reachable_at_port_0_and_is_always_written_private() {
-    use std::os::unix::fs::PermissionsExt as _;
     let home = std::env::temp_dir().join(format!("fp-cli-wg0-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let zero = run(&home, &["wg", "peer", "add", "pixel", "--endpoint", "192.168.1.30:0"]);
     assert!(run(&home, &["wg", "peer", "add", "pixel", "--endpoint", "192.168.1.30"]).status.success());
     let conf = home.join("wireguard/pixel.conf");
-    std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644)).expect("loosen it");
+    #[cfg(unix)]
+    std::fs::set_permissions(&conf, std::os::unix::fs::PermissionsExt::from_mode(0o644)).expect("loosen it");
+    #[cfg(windows)]
+    {
+        common::open_to_others(&conf, "");
+        assert!(fault_proxy::private::only_mine(&conf).is_err(), "it is loose");
+    }
     let again = run(&home, &["wg", "peer", "config", "pixel", "--endpoint", "192.168.1.30"]);
-    let mode = std::fs::metadata(&conf).expect("conf").permissions().mode() & 0o777;
+    #[cfg(unix)]
+    let private = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&conf).expect("conf").permissions()) & 0o777 == 0o600;
+    #[cfg(windows)]
+    let private = fault_proxy::private::only_mine(&conf).is_ok();
     let _ = std::fs::remove_dir_all(&home);
     assert!(!zero.status.success(), "port 0 refused");
     assert!(again.status.success());
-    assert_eq!(mode, 0o600, "rewritten private, whatever the old file's mode");
+    assert!(private, "rewritten private, whatever the old file's mode");
 }
 
 #[test]
@@ -255,6 +270,7 @@ fn health_of(home: &std::path::Path, args: &[&str]) -> serde_json::Value {
     with_daemon(home, args, |run| printed(&run(&["status"]))["health"].clone())
 }
 
+#[cfg(unix)] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[test]
 fn a_saved_run_from_the_command_line() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -298,7 +314,9 @@ fn an_older_daemon_is_not_asked_to_save_a_run_it_would_silently_drop() {
         .env("FAULT_PROXY_SECRET", "x")
         .output()
         .expect("run zesty-fault-proxy");
-    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("does not support"));
+    let says = if cfg!(windows) { "don't work on Windows yet" } else { "does not support" };
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains(says), "{err}");
     assert_eq!(*seen.lock().expect("log"), ["GET /v1/health"]);
 }
 
@@ -783,6 +801,7 @@ fn whoever_waits_for_news_of_the_sessions_gets_them_and_never_takes_a_hang_for_c
     assert!(asked.elapsed().as_secs() < 15, "long before the wait is over, also on a busy machine: {:?}", asked.elapsed());
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[test]
 fn a_session_can_be_reset_from_the_command_line() {
     let (addr, seen) = stub_daemon(|_, _| r#"{"reset":true}"#.into());
@@ -1074,6 +1093,7 @@ fn an_older_daemon_is_not_asked_to_fail_anything() {
     assert!(seen.lock().expect("seen").iter().all(|l| !l.contains("/fail")), "never sent");
 }
 
+#[cfg(unix)] // `script`, which plays the terminal, isn't part of Windows
 #[test]
 fn at_a_terminal_a_guess_is_armed_only_after_a_yes() {
     use std::io::{Read as _, Write as _};
@@ -1154,9 +1174,9 @@ fn a_phones_line_is_made_bad_and_good_again_from_the_command_line() {
         let devices = printed(&run(&["device", "list"]));
         assert_eq!((&devices["devices"][0]["id"], &devices["devices"][0]["network"]["line"]), (&"wireguard:pixel".into(), &"slow".into()), "{devices}");
         assert!(devices["devices"][0]["network"]["by"].is_string(), "the command line says who it is: {devices}");
-        // Without adb: it would ask the phones that are plugged into this machine.
+        // Without adb: it would ask the phones that are plugged into this machine. Windows opens no connection for a program that doesn't know SystemRoot.
         let doctor = || {
-            let out = std::process::Command::new(env!("CARGO_BIN_EXE_zesty-fault-proxy")).arg("doctor").env_clear().env("PATH", "/nowhere").env("HOME", &home).env("FAULT_PROXY_HOME", &home).env("FAULT_PROXY_CONTROL", addr).output().expect("run doctor");
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_zesty-fault-proxy")).arg("doctor").env_clear().envs(std::env::var_os("SystemRoot").map(|r| ("SystemRoot", r))).env("PATH", "/nowhere").env("HOME", &home).env("FAULT_PROXY_HOME", &home).env("FAULT_PROXY_CONTROL", addr).output().expect("run doctor");
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         let said = doctor();
@@ -1224,6 +1244,7 @@ fn an_answer_without_a_list_of_rules_does_not_say_that_nothing_is_armed() {
 }
 
 /// `docker stop`, a CI job that is broken off, Ctrl+C: a run is saved when its session ends, and here it doesn't.
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[test]
 fn a_daemon_that_is_stopped_names_the_runs_that_are_lost() {
     use std::io::Read as _;
@@ -1256,6 +1277,7 @@ fn a_daemon_that_is_stopped_names_the_runs_that_are_lost() {
 }
 
 /// With a folder of its own a daemon keeps its runs there, and leaves those of the person's other one alone.
+#[cfg(unix)] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[test]
 fn saved_runs_are_kept_in_the_folder_that_was_named_and_else_in_the_usual_place() {
     let tmp = tempfile::tempdir().expect("home");

@@ -35,7 +35,6 @@ fn at_once<T: Send>(make: impl Fn(usize) -> T + Sync) -> Vec<T> {
 
 #[test]
 fn a_file_that_a_cut_short_start_left_empty_is_made_anew() {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = dir("empty");
     for (file, make) in FILES {
         let path = dir.join(file);
@@ -47,7 +46,10 @@ fn a_file_that_a_cut_short_start_left_empty_is_made_anew() {
         assert!(!made.is_empty(), "{file}");
         assert_eq!(make(&dir).unwrap(), made, "{file} stays the same");
         assert!(!unfinished.exists(), "{file}");
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{file}");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600, "{file}");
+        #[cfg(windows)]
+        fault_proxy::private::only_mine(&path).unwrap();
     }
 }
 
@@ -61,7 +63,8 @@ fn starts_at_the_same_moment_end_up_with_the_same_files() {
             assert_eq!(make(&dir).unwrap(), all[0], "{file}: and it is the one on disk");
         }
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names.len(), 3, "nothing else is left: {names:?}");
+        // Windows can't hold a folder, so a file is held. It stays: removed, two could each hold one of their own.
+        assert_eq!(names.len(), if cfg!(windows) { 4 } else { 3 }, "nothing else is left: {names:?}");
     }
 }
 
@@ -99,7 +102,7 @@ fn a_damaged_file_is_named() {
         }
         std::fs::write(dir.join(file), "-----BEGIN PRIV").unwrap();
         let why = format!("{:#}", make(&dir).unwrap_err());
-        assert!(why.contains(file), "{why}");
+        assert!(why.replace('\\', "/").contains(file), "{why}");
         assert_eq!(std::fs::read_to_string(dir.join(file)).unwrap(), "-----BEGIN PRIV", "never overwritten: a key may be in it");
     }
 }

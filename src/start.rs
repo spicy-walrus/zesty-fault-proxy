@@ -4,13 +4,12 @@
 use std::ffi::OsString;
 use std::fs::TryLockError;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
+#[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::Value;
 
@@ -28,8 +27,13 @@ const WAIT: Duration = Duration::from_secs(10);
 /// How long to stop: it puts the Mac's proxy settings back first.
 const STOPPING: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_millis(50);
+/// How long a lock may be held by one that only looks at it, or that is about to end.
+#[cfg(windows)]
+const MOMENT: Duration = Duration::from_secs(1);
+/// How long it takes to hear that nobody listens at an address of this machine. Windows asks three times first: 2.04 to 2.07 s, measured.
+pub(crate) const REFUSED: Duration = Duration::from_millis(if cfg!(windows) { 2_500 } else { 0 });
 /// How long whoever has the address may take to let one in, and then to answer.
-const ANSWER: Duration = Duration::from_secs(2);
+const ANSWER: Duration = Duration::from_secs(2).saturating_add(REFUSED);
 
 /// Of the lines a daemon says when it is up. What it warns of stands above them.
 const UP: &str = "\n  control  ";
@@ -45,7 +49,7 @@ enum There {
 
 async fn look(client: &Client) -> There {
     // Not left to `call`: refused, it asks at the usual address too, and a slow one there would make this one count as hanging.
-    if matches!(tokio::time::timeout(ANSWER, tokio::net::TcpStream::connect(client.addr)).await, Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused) {
+    if matches!(tokio::time::timeout(ANSWER, crate::upstream::connect_once(client.addr)).await, Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused) {
         return There::Nobody;
     }
     match tokio::time::timeout(ANSWER, client.call("GET", "/v1/health", None)).await {
@@ -56,12 +60,41 @@ async fn look(client: &Client) -> There {
     }
 }
 
+/// As `look`, before anything is done or said for good. Windows refuses a connection too when a program is too busy to let one in: what this folder's daemon
+/// there holds as long as it lives knows better.
+async fn look_well(client: &Client, dir: &Path) -> There {
+    #[cfg(windows)]
+    {
+        let until = Instant::now() + MOMENT;
+        loop {
+            let there = look(client).await;
+            if !matches!(there, There::Nobody) || !matches!(running_lock(dir, client.addr), Ok(None)) {
+                return there;
+            }
+            if Instant::now() >= until {
+                return There::Other;
+            }
+            tokio::time::sleep(PAUSE).await;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        look(client).await
+    }
+}
+
 /// What to say, and whether it is as it was asked for.
 pub struct Said {
     pub out: String,
     /// What a person has to know.
     pub warn: Vec<String>,
     pub done: bool,
+}
+
+/// Whether that port can't be had. Windows says it in the user's language, and its number is the same in each: taken, or kept for itself.
+fn port_taken(said: &str) -> bool {
+    ["in use", "(os error 10048)", "(os error 10013)"].iter().any(|s| said.contains(s))
 }
 
 /// What chooses another port than the one that was in use, by what the daemon said before it ended.
@@ -86,7 +119,7 @@ pub async fn start(dir: &Path, control: SocketAddr, options: &[OsString]) -> Res
         tokio::time::sleep(PAUSE).await;
     }
 
-    match look(&Client::of_folder(control, dir)).await {
+    match look_well(&Client::of_folder(control, dir), dir).await {
         There::Ours(health) => return running(dir, control, &health, options).await,
         There::Another => bail!("another zesty-fault-proxy runs at {control}, with a settings folder of its own: this one is {}. Nothing was started", dir.display()),
         There::Other => bail!("what answers at {control} isn't zesty-fault-proxy, or it hangs. Nothing was started. Choose another address with FAULT_PROXY_CONTROL=127.0.0.1:PORT"),
@@ -97,24 +130,36 @@ pub async fn start(dir: &Path, control: SocketAddr, options: &[OsString]) -> Res
     let left = left(dir);
     let log = dir.join("start.log");
     // It may say why the last one died, also if it can't be read. One that never came up has told its reason already.
-    let may_say = match std::fs::read(&log) {
+    let may_say = match crate::private::patiently(|| std::fs::read(&log)) {
         Ok(t) => String::from_utf8_lossy(&t).contains(UP),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
     if may_say {
         let old = dir.join("start.log.old");
-        std::fs::rename(&log, &old).with_context(|| format!("the last log, {}, may say why the last one died, and can't be put away as {}. Nothing was started. Move one of them", log.display(), old.display()))?;
+        crate::private::patiently(|| std::fs::rename(&log, &old)).with_context(|| format!("the last log, {}, may say why the last one died, and can't be put away as {}. Nothing was started. Move one of them", log.display(), old.display()))?;
     }
-    let _ = std::fs::remove_file(&log);
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&log).with_context(|| format!("create {}", log.display()))?;
-    let mut child = Command::new(std::env::current_exe()?)
-        .arg0("zesty-fault-proxy") // also if this one was called by its old name: what that says has no place in the log
+    let _ = crate::private::patiently(|| std::fs::remove_file(&log));
+    let file = crate::private::new_file(&log).with_context(|| format!("create {}", log.display()))?;
+    let mut command = Command::new(std::env::current_exe()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.arg0("zesty-fault-proxy"); // also if this one was called by its old name: what that says has no place in the log
+        command.process_group(0); // it goes on when the terminal closes, and when whoever called this ends what it started
+    }
+    #[cfg(windows)]
+    {
+        const NEW_PROCESS_GROUP: u32 = 0x200;
+        const NO_WINDOW: u32 = 0x0800_0000; // a console of its own that nobody sees, so it goes on when this one closes
+        std::os::windows::process::CommandExt::creation_flags(&mut command, NEW_PROCESS_GROUP | NO_WINDOW);
+        zesty_windows::hand_on_nothing();
+    }
+    let mut child = command
         .args(["serve", "--background", "--control-port", &control.port().to_string()])
         .args(options)
         .stdin(Stdio::null())
         .stdout(file.try_clone()?)
         .stderr(file)
-        .process_group(0) // it goes on when the terminal closes, and when whoever called this ends what it started
         .spawn()
         .context("start zesty-fault-proxy serve")?;
     let came = came_up(dir, control, &mut child, until).await;
@@ -143,7 +188,7 @@ pub async fn start(dir: &Path, control: SocketAddr, options: &[OsString]) -> Res
         Came::Died => {
             let lines: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
             warn.push(format!("zesty-fault-proxy didn't start: {}", lines[lines.len().saturating_sub(6)..].join(" ")));
-            if said.contains("in use") {
+            if port_taken(&said) {
                 warn.push(format!("Another program, perhaps another zesty-fault-proxy, has that port. Choose another with {}", another_port(&said)));
             }
             Ok(Said { out: String::new(), warn, done: false })
@@ -194,6 +239,12 @@ async fn came_up(dir: &Path, control: SocketAddr, child: &mut Child, mut until: 
 }
 
 /// Asking for a child's end fails when somebody else was told of it, and may fail for other reasons: then the process itself is asked for.
+#[cfg(windows)]
+fn gone(asked: std::io::Result<Option<ExitStatus>>, _: u32) -> bool {
+    asked.is_ok_and(|end| end.is_some())
+}
+
+#[cfg(unix)]
 fn gone(asked: std::io::Result<Option<ExitStatus>>, pid: u32) -> bool {
     asked.map_or_else(|_| i32::try_from(pid).ok().and_then(Pid::from_raw).is_none_or(ended), |end| end.is_some())
 }
@@ -296,23 +347,42 @@ fn route(dir: &Path) -> Option<String> {
 /// End the daemon that `start` started. `anyway`: also while something would be lost by it, or let out.
 pub async fn stop(dir: &Path, control: SocketAddr, anyway: bool) -> Result<String> {
     let client = Client::of_folder(control, dir);
-    let health = match look(&client).await {
+    let health = match look_well(&client, dir).await {
         There::Ours(health) => health,
         There::Nobody => return Ok(format!("zesty-fault-proxy isn't running at {control}")),
         There::Another => bail!("the zesty-fault-proxy at {control} has a settings folder of its own, so it isn't this one. Nothing was stopped"),
         There::Other => bail!("what answers at {control} isn't zesty-fault-proxy, or it hangs. Nothing was stopped"),
     };
     ensure!(health["started_by"] == LABEL, "this zesty-fault-proxy wasn't started with zesty-fault-proxy start. End it where it was started. Nothing was stopped");
-    let pid = process(&health).context("zesty-fault-proxy doesn't say which process it is. Nothing was stopped")?;
-    // Whoever answers names the process: it is looked at before it is ended.
-    let line = command_line(pid).with_context(|| format!("process {}, which zesty-fault-proxy says it is, can't be looked at. Nothing was stopped", pid.as_raw_nonzero()))?;
-    ensure!(line.contains(&format!(" serve --background --control-port {} ", control.port())), "process {}, which the answer at {control} names, is no zesty-fault-proxy that start started there. Nothing was stopped", pid.as_raw_nonzero());
+    #[cfg(unix)]
+    let pid = {
+        let pid = process(&health).context("zesty-fault-proxy doesn't say which process it is. Nothing was stopped")?;
+        // Whoever answers names the process: it is looked at before it is ended.
+        let line = command_line(pid).with_context(|| format!("process {}, which zesty-fault-proxy says it is, can't be looked at. Nothing was stopped", pid.as_raw_nonzero()))?;
+        ensure!(line.contains(&format!(" serve --background --control-port {} ", control.port())), "process {}, which the answer at {control} names, is no zesty-fault-proxy that start started there. Nothing was stopped", pid.as_raw_nonzero());
+        pid
+    };
+    // No process is looked at there. One that `start` started holds its lock as long as it lives: without that, whatever answers is something else.
+    #[cfg(windows)]
+    ensure!(running_lock(dir, control).context("look whether zesty-fault-proxy runs")?.is_none(), "what answers at {control} is no zesty-fault-proxy that start started there. Nothing was stopped");
     let lost = in_use(dir, &client).await;
     ensure!(anyway || lost.is_empty(), "nothing was stopped, as it is in use:\n  {}\nTo stop it all the same: zesty-fault-proxy stop --anyway", lost.join("\n  "));
+    #[cfg(unix)]
     kill_process(pid, Signal::TERM).context("stop zesty-fault-proxy")?;
+    // Whoever has the secret may ask. The answer may be lost, as it ends: what counts is that it is gone. A no is a no.
+    #[cfg(windows)]
+    if let Err(e) = client.ok("POST", "/v1/stop", None).await
+        && e.is::<crate::client::Refused>()
+    {
+        return Err(e.context("stop zesty-fault-proxy"));
+    }
+    #[cfg(windows)]
+    let ended = |_: &Value| running_lock(dir, control).is_ok_and(|held| held.is_some());
+    #[cfg(windows)]
+    let pid = &health["pid"];
     let until = Instant::now() + STOPPING;
     while !ended(pid) {
-        ensure!(Instant::now() < until, "zesty-fault-proxy was told to stop, and still runs as process {}", pid.as_raw_nonzero());
+        ensure!(Instant::now() < until, "zesty-fault-proxy was told to stop, and still runs as process {}", health["pid"]);
         tokio::time::sleep(PAUSE).await;
     }
     match simulator::journal(dir) {
@@ -322,12 +392,38 @@ pub async fn stop(dir: &Path, control: SocketAddr, anyway: bool) -> Result<Strin
     }
 }
 
+/// Held by the daemon at `control` as long as it lives, and freed by the system when it is gone, however that came. None: it lives.
+#[cfg(windows)]
+pub fn running_lock(dir: &Path, control: SocketAddr) -> std::io::Result<Option<std::fs::File>> {
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("running-{}.lock", control.port())))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// For the daemon itself: that lock, to keep. Whoever only looks at it, or is about to end, lets go in a moment.
+#[cfg(windows)]
+pub async fn keep_running_lock(dir: &Path, control: SocketAddr) -> std::io::Result<Option<std::fs::File>> {
+    let until = Instant::now() + MOMENT;
+    loop {
+        let held = running_lock(dir, control)?;
+        if held.is_some() || Instant::now() >= until {
+            return Ok(held);
+        }
+        tokio::time::sleep(PAUSE).await;
+    }
+}
+
 /// The process to end. Never 1: that is the machine's own, or all of a container.
+#[cfg(unix)]
 fn process(health: &Value) -> Option<Pid> {
     health["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).filter(|p| *p > 1).and_then(Pid::from_raw)
 }
 
 /// The command line of a process, each part with a space behind it. None: it can't be read.
+#[cfg(unix)]
 fn command_line(pid: Pid) -> Option<String> {
     let id = pid.as_raw_nonzero().to_string();
     let raw = if cfg!(target_os = "linux") { std::fs::read(format!("/proc/{id}/cmdline")).ok()? } else { Command::new("/bin/ps").args(["-ww", "-o", "args=", "-p", &id]).output().ok()?.stdout };
@@ -335,6 +431,7 @@ fn command_line(pid: Pid) -> Option<String> {
 }
 
 /// In a container without an init process nobody collects one that has ended: it keeps its number, as a zombie.
+#[cfg(unix)]
 fn ended(pid: Pid) -> bool {
     let zombie = |stat: String| stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with('Z'));
     test_kill_process(pid).is_err() || std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).is_ok_and(zombie)
@@ -387,6 +484,15 @@ mod tests {
         assert!(matches!(look(&Client::new(answers(String::new(), usize::MAX), "x".into())).await, There::Other), "it hangs up");
     }
 
+    /// Windows takes two seconds over it, unless it is told to ask only once.
+    #[tokio::test]
+    async fn that_nobody_is_there_is_known_at_once() {
+        let start = Instant::now();
+        assert!(matches!(look(&Client::new(NOBODY, "x".into())).await, There::Nobody));
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+
+    #[cfg(unix)] // Windows says no for a full queue, as if nobody were there. `start` finds the port taken all the same, when it wants it itself
     #[tokio::test]
     async fn a_program_that_lets_nobody_in_is_not_waited_for() {
         let full = tokio::net::TcpSocket::new_v4().unwrap();
@@ -416,6 +522,7 @@ mod tests {
         assert_eq!(tokio::join!(warned(&log, Instant::now() + WAIT), write).0, ["WARNING: a", "WARNING: b"]);
     }
 
+    #[cfg(unix)] // Windows ends no process by its number
     #[test]
     fn only_a_process_of_its_own_is_ever_ended() {
         let read = |pid: &str| process(&serde_json::from_str(&format!(r#"{{"pid": {pid}}}"#)).unwrap()).map(|p| p.as_raw_nonzero().get());
@@ -449,7 +556,7 @@ mod tests {
     #[tokio::test]
     async fn a_daemon_that_somebody_else_started_in_the_same_moment_is_not_taken_for_ones_own() {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let mut child = if cfg!(windows) { Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() }.unwrap();
         for (pid, own) in [(child.id(), true), (1, false)] {
             let at = answers(format!(r#"{{"version": "1", "proxy": "127.0.0.1:1", "pid": {pid}}}"#), 0);
             let came = came_up(dir.path(), at, &mut child, Instant::now() + WAIT).await;
@@ -462,6 +569,7 @@ mod tests {
         assert!(matches!(came_up(dir.path(), at, &mut child, Instant::now() + WAIT).await, Came::Before(_)), "it is asked once more");
     }
 
+    #[cfg(unix)] // on Windows nobody else is told of a child's end, so asking doesn't fail for that
     #[test]
     fn a_process_is_gone_when_it_is_and_not_when_nobody_can_say() {
         let mut child = Command::new("true").spawn().unwrap();

@@ -307,7 +307,7 @@ async fn harness_with(yaml: &str, config: ProxyConfig, verify: Verify) -> Harnes
     let control_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_addr = control_listener.local_addr().unwrap();
     let secret = "test-secret".to_string();
-    tokio::spawn(control::serve(control_listener, Arc::new(Control { shared: shared.clone(), secret: secret.clone(), proxy_addr: proxy, control_addr })));
+    tokio::spawn(control::serve(control_listener, Arc::new(Control { shared: shared.clone(), secret: secret.clone(), proxy_addr: proxy, control_addr, #[cfg(windows)] stop: Arc::default() })));
     Harness { proxy, control: Client::new(control_addr, secret), control_addr, upstream_port, upstream_hits, connections, proxy_ca, upstream_ca, shared, home, _scope: scope }
 }
 
@@ -1094,6 +1094,7 @@ async fn a_sessions_own_redact_keys_mask_its_rules_whether_or_not_it_captures() 
     assert_eq!(v["rules"][0]["withheld"], serde_json::json!([]), "{v}");
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_rule_is_returned_to_look_at_and_reaches_no_run_or_har() {
     let h = harness("version: 1\n", false).await;
@@ -2256,6 +2257,7 @@ async fn a_schema_is_short_and_a_null_that_it_doesnt_name_is_still_taken() {
     assert!(agent.call("mock_response", json!({"path": "/x", "status": -1})).await.is_err());
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn an_undo_by_number_leaves_what_somebody_put_in_its_place_and_all_takes_the_checks_along() {
     use serde_json::json;
@@ -2497,6 +2499,7 @@ async fn an_agent_makes_a_payment_fail_and_says_so_in_the_daemons_words() {
     assert!(agent.call("fail", json!({"what": "login", "time": 1})).await.unwrap_err().contains("no argument `time`"));
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn an_agent_saves_a_run_and_reads_it_back_without_its_flows() {
     use serde_json::json;
@@ -3842,6 +3845,7 @@ async fn what_an_agent_shows_reaches_the_windows_that_listen_and_the_agent_hears
 
 // ---- saved runs [34-38] ----
 
+#[cfg(not(windows))]
 const SAVED: &str = "version: 1
 targets: [localhost]
 rules:
@@ -3859,10 +3863,12 @@ expect:
 ";
 
 /// Where this home's runs are.
+#[cfg(not(windows))]
 fn runs_dir(h: &Harness) -> std::path::PathBuf {
     h.home.path().canonicalize().unwrap().join(if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" }).join("zesty/runs")
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_saved_run_from_creation_to_deletion() {
     // [34] [35]
@@ -3928,6 +3934,7 @@ async fn a_saved_run_from_creation_to_deletion() {
     }
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_saved_run_tells_unread_connections_from_requests_and_a_row_of_answers_from_one() {
     let document = "version: 1\nrules:\n  - { id: row, match: { path: /a }, respond: { status: 418, sequence: [{ status: 503 }, { status: 200 }] } }\n  - { id: one, match: { path: /b }, respond: { status: 503 } }\n";
@@ -3946,6 +3953,7 @@ async fn a_saved_run_tells_unread_connections_from_requests_and_a_row_of_answers
     }
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn saving_is_asked_for_and_the_verdict_comes_from_the_expectations_alone() {
     // [36]
@@ -3970,6 +3978,7 @@ async fn saving_is_asked_for_and_the_verdict_comes_from_the_expectations_alone()
     }
 }
 
+#[cfg(unix)] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn an_unusable_store_says_why_and_never_hides_the_end_of_a_session() {
     // [37] [38]
@@ -4535,6 +4544,14 @@ async fn silent_tunnel_delivers_the_answer_after_a_client_half_close() {
     assert_eq!(&reply, b"answer");
 }
 
+/// `localhost` is two addresses, and a server may listen at one of them only. Windows takes two seconds to say that nobody is at the other.
+#[tokio::test]
+async fn a_server_at_only_one_address_of_localhost_is_reached_at_once() {
+    let began = Instant::now();
+    let _open = tokio::time::timeout(Duration::from_secs(10), silent_tunnel()).await.expect("reached");
+    assert!(began.elapsed() < Duration::from_millis(1500), "{:?}", began.elapsed());
+}
+
 /// Nobody closes it, or only the app its own side: it ends all the same, and leaves its row.
 #[tokio::test]
 async fn silent_tunnel_is_not_held_for_ever() {
@@ -4584,7 +4601,7 @@ async fn an_app_is_never_told_to_go_past_the_proxy_over_http3() {
     let h = harness(&format!("{TARGET}{rules}"), false).await;
     for version in ["--http1.1", "--http2"] {
         for (path, own) in [("/plain", false), ("/rewritten", false), ("/body", false), ("/throttled", false), ("/latency", false), ("/drip", false), ("/set", true), ("/own", true)] {
-            let out = tokio::process::Command::new("curl")
+            let out = tokio::process::Command::new(common::curl())
                 .args(["-sk", "-m", "10", version, "--noproxy", "", "--suppress-connect-headers", "-D", "-", "-o", "/dev/null", "--proxy", &format!("http://{}", h.proxy), &format!("https://localhost:{}{path}", h.upstream_port)])
                 .output()
                 .await
@@ -4738,6 +4755,7 @@ async fn another_machine_is_listed_by_its_address_and_port_with_the_session_that
     assert_eq!(seen, [row("192.0.2.7", "phone"), row("192.0.2.8", "default")]);
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_dry_run_of_a_flow_leaves_no_trace_even_in_a_saved_run() {
     let h = harness("version: 1\n", false).await;
@@ -5153,6 +5171,7 @@ async fn an_upstream_proxy_elsewhere_makes_localhost_another_machine() {
     }
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn the_evidence_says_which_server_answered() {
     // [60] A rerouted request must never pass for one that reached the real host (`outcome: forwarded`).
@@ -5188,7 +5207,7 @@ async fn the_evidence_says_which_server_answered() {
 
 /// A GET as an app sends it, asking for `coding`: the head, lower-cased, and the body as it came.
 async fn get_coded(h: &Harness, version: &str, path: &str, coding: &str) -> (String, Vec<u8>) {
-    let out = tokio::process::Command::new("curl")
+    let out = tokio::process::Command::new(common::curl())
         .args(["-sk", "-m", "10", version, "--raw", "--noproxy", "", "--suppress-connect-headers", "-i", "-H", &format!("Accept-Encoding: {coding}"), "--proxy", &format!("http://{}", h.proxy), &format!("https://localhost:{}{path}", h.upstream_port)])
         .output()
         .await
@@ -5274,6 +5293,7 @@ async fn a_rewrite_that_is_skipped_says_why() {
     }
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_port_session_explains_a_reroute_without_repeating_it_or_saving_the_address() {
     let h = harness("version: 1\n", false).await;
@@ -5324,7 +5344,7 @@ async fn a_compressed_reply_of_another_server_is_rewritten_and_told_on_one_flow(
 
 /// What an app gets of `path`: curl's exit code, the status, the promised length and the bytes.
 async fn cut_get(h: &Harness, args: &[&str], path: &str) -> (i32, u16, Option<usize>, Vec<u8>) {
-    let out = tokio::process::Command::new("curl")
+    let out = tokio::process::Command::new(common::curl())
         .args(["-sk", "-m", "20", "--noproxy", "", "--suppress-connect-headers", "-i", "--proxy", &format!("http://{}", h.proxy)])
         .args(args)
         .arg(format!("https://localhost:{}{path}", h.upstream_port))
@@ -5395,7 +5415,7 @@ async fn a_cut_reply_is_whole_up_to_the_cut_on_a_slow_link() {
 async fn a_cut_reply_is_whole_up_to_the_cut_beside_other_traffic_on_its_connection() {
     let h = harness(&format!("{TARGET}rules:\n  - {{ match: {{ path: '/coded/cut/**' }}, fail: {{ kind: truncate, after_bytes: 60 }} }}\n"), false).await;
     let dir = tempfile::tempdir().unwrap();
-    let mut c = tokio::process::Command::new("curl");
+    let mut c = tokio::process::Command::new(common::curl());
     c.args(["-sk", "-m", "20", "--http2", "--parallel", "--noproxy", "", "--proxy", &format!("http://{}", h.proxy)]);
     for i in 0..20 {
         for (name, path) in [("big", "/big"), ("cut", "/coded/cut/gzip")] {
@@ -5437,7 +5457,7 @@ async fn what_the_backend_did_with_an_uncompressed_wish_is_told_in_our_words_onl
     }
     // A download that resumes gets bytes of the same file as before.
     let (head, _) = {
-        let out = tokio::process::Command::new("curl").args(["-sk", "--http2", "--noproxy", "", "--suppress-connect-headers", "-i", "-H", "Accept-Encoding: gzip", "-H", "Range: bytes=5-", "--proxy", &format!("http://{}", h.proxy), &format!("https://localhost:{}/coded/body/gzip", h.upstream_port)]).output().await.unwrap();
+        let out = tokio::process::Command::new(common::curl()).args(["-sk", "--http2", "--noproxy", "", "--suppress-connect-headers", "-i", "-H", "Accept-Encoding: gzip", "-H", "Range: bytes=5-", "--proxy", &format!("http://{}", h.proxy), &format!("https://localhost:{}/coded/body/gzip", h.upstream_port)]).output().await.unwrap();
         (String::from_utf8_lossy(&out.stdout).to_ascii_lowercase(), out.status)
     };
     assert_eq!(told().await.1, "rewrite-failed", "{head}");
@@ -5525,6 +5545,7 @@ async fn a_changed_write_is_answered_and_not_sent_again() {
     assert_eq!(h.upstream_hits.load(Ordering::SeqCst), hits, "the API saw no second order");
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_change_can_be_kept_as_a_rule_and_no_run_holds_its_real_path() {
     // [67] [68]
@@ -5903,7 +5924,7 @@ async fn impatient(h: &Harness, version: &str, method: &str, port: u16, path: &s
 }
 
 async fn impatient_at(proxy: SocketAddr, version: &str, method: &str, port: u16, path: &str) {
-    let out = tokio::process::Command::new("curl")
+    let out = tokio::process::Command::new(common::curl())
         .args(["-sk", "-m", "1.5", version, "-X", method, "--noproxy", "", "--proxy", &format!("http://{proxy}"), &format!("https://localhost:{port}{path}")])
         .output()
         .await
@@ -5946,7 +5967,7 @@ async fn a_request_the_app_gives_up_on_leaves_a_flow_that_says_how_far_it_got() 
     ];
     // The app leaves half a second after zesty has its request, and the API so many: counted from its own start, a slow machine could still be greeting it.
     let leaves = async |h: &Harness, (session, proxy): (&str, SocketAddr), version: &str, method: &str, url: String, hits: usize| {
-        let mut app = tokio::process::Command::new("curl")
+        let mut app = tokio::process::Command::new(common::curl())
             .args(["-sk", "-m", "60", version, "-X", method, "--noproxy", "", "--proxy", &format!("http://{proxy}"), &url])
             .kill_on_drop(true)
             .spawn()
@@ -5982,17 +6003,20 @@ async fn a_request_the_app_gives_up_on_leaves_a_flow_that_says_how_far_it_got() 
     let h = last.unwrap();
     let har = h.control.ok("GET", "/v1/sessions/default/har?share=1", None).await.unwrap();
     let last = har["log"]["entries"].as_array().unwrap().last().unwrap().clone();
-    // The saved run says it too: "was that payment sent?" is asked later.
-    let create = serde_json::json!({"name": "pay", "client": {"port": 0}, "save_run": true, "document": format!("{TARGET}{rules}")}).to_string();
-    let made = h.control.ok("POST", "/v1/sessions", Some(&create)).await.unwrap();
-    let (port, id) = (made["port"].as_u64().unwrap() as u16, made["run_id"].as_str().unwrap().to_string());
-    leaves(&h, ("pay", SocketAddr::from(([127, 0, 0, 1], port))), "--http2", "POST", format!("https://localhost:{}/never", h.upstream_port), 2).await;
-    while h.control.ok("GET", "/v1/sessions/pay/flows", None).await.unwrap()["flows"].as_array().unwrap().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    #[cfg(not(windows))] // no saved runs there yet
+    {
+        // The saved run says it too: "was that payment sent?" is asked later.
+        let create = serde_json::json!({"name": "pay", "client": {"port": 0}, "save_run": true, "document": format!("{TARGET}{rules}")}).to_string();
+        let made = h.control.ok("POST", "/v1/sessions", Some(&create)).await.unwrap();
+        let (port, id) = (made["port"].as_u64().unwrap() as u16, made["run_id"].as_str().unwrap().to_string());
+        leaves(&h, ("pay", SocketAddr::from(([127, 0, 0, 1], port))), "--http2", "POST", format!("https://localhost:{}/never", h.upstream_port), 2).await;
+        while h.control.ok("GET", "/v1/sessions/pay/flows", None).await.unwrap()["flows"].as_array().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        h.control.ok("DELETE", &format!("/v1/sessions/pay?run_id={id}"), None).await.unwrap();
+        let run = h.control.ok("GET", &format!("/v1/runs/{id}"), None).await.unwrap();
+        assert_eq!((run["flows"][0]["outcome"].as_str(), run["flows"][0]["reached"].as_str()), (Some("abandoned"), Some("sent")), "{run}");
     }
-    h.control.ok("DELETE", &format!("/v1/sessions/pay?run_id={id}"), None).await.unwrap();
-    let run = h.control.ok("GET", &format!("/v1/runs/{id}"), None).await.unwrap();
-    assert_eq!((run["flows"][0]["outcome"].as_str(), run["flows"][0]["reached"].as_str()), (Some("abandoned"), Some("sent")), "{run}");
     assert_eq!((last["_outcome"].as_str(), last["_reached"].as_str(), last["response"]["status"].as_u64()), (Some("abandoned"), Some("answered"), Some(0)));
 }
 
@@ -6025,7 +6049,7 @@ async fn an_upload_the_app_breaks_off_leaves_a_flow_but_is_no_request() {
     let (proxy, url) = (format!("http://{}", h.proxy), format!("https://localhost:{}/half", h.upstream_port));
     args.extend(["--proxy", &proxy, &url]);
     let first = flow_number(&h, 1).await;
-    let out = tokio::process::Command::new("curl").args(args).output().await.unwrap();
+    let out = tokio::process::Command::new(common::curl()).args(args).output().await.unwrap();
     assert_eq!(out.status.code(), Some(28), "{out:?}");
     for (flow, method) in [(first, "POST"), (flow_number(&h, 2).await, "PUT")] {
         assert_eq!((&flow["outcome"], &flow["reached"], &flow["method"], &flow["path"]), (&"abandoned".into(), &"not_sent".into(), &method.into(), &"/half".into()), "{flow}");
@@ -6052,7 +6076,7 @@ async fn an_unused_connection_and_one_closed_by_a_fault_are_not_abandoned() {
 
     // Two requests share an HTTP/2 connection, and a fault on one closes it under the other: the app didn't leave.
     let url = |path: &str| format!("https://localhost:{}{path}", h.upstream_port);
-    tokio::process::Command::new("curl").args(["-sk", "-m", "4", "--http2", "--parallel", "--noproxy", "", "--proxy", &format!("http://{}", h.proxy), &url("/held"), &url("/cut")]).output().await.unwrap();
+    tokio::process::Command::new(common::curl()).args(["-sk", "-m", "4", "--http2", "--parallel", "--noproxy", "", "--proxy", &format!("http://{}", h.proxy), &url("/held"), &url("/cut")]).output().await.unwrap();
     let summary = default_summary(&h);
     // How often isn't ours: a curl before 8.24 asks for /held once more, a newer one five times, for both, and each is cut again.
     assert!(summary.by_outcome.contains_key("dropped") && !summary.by_outcome.contains_key("abandoned"), "{summary:?}");
@@ -6383,6 +6407,7 @@ impl Follow {
         tokio::time::timeout(Duration::from_secs(20), self.child.wait()).await.expect("it ends within 20 s").unwrap().code()
     }
 
+    #[cfg(unix)] // Windows has no such signal: Ctrl+C goes to all that share a console
     fn interrupt(&self) {
         let pid = rustix::process::Pid::from_raw(self.child.id().unwrap() as i32).unwrap();
         rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
@@ -6438,8 +6463,9 @@ async fn followed_flows_are_filtered_and_say_what_is_missing() {
     assert_eq!(f.json().await, serde_json::json!({"event": "reset"}));
 }
 
+#[cfg(unix)] // as `interrupt`, above
 #[tokio::test]
-async fn following_stops_on_ctrl_c_even_when_its_reader_stalled_and_when_the_reader_left() {
+async fn following_stops_on_ctrl_c_even_when_its_reader_stalled() {
     // [85]
     let h = harness(TARGET, false).await;
     record(&h, "default", 9_990, "forwarded"); // far more text than a pipe holds, and all of it kept
@@ -6454,8 +6480,13 @@ async fn following_stops_on_ctrl_c_even_when_its_reader_stalled_and_when_the_rea
     assert!(idle.line().await.starts_with(" 9991 "));
     idle.interrupt();
     assert_eq!((idle.exit().await, idle.note().await.as_str()), (Some(0), ""));
+}
 
-    let mut left = Follow::start(h.control_addr, "default", &["--since", "9991"]);
+#[tokio::test]
+async fn following_stops_quietly_when_the_reader_left() {
+    // [85]
+    let h = harness(TARGET, false).await;
+    let mut left = Follow::start(h.control_addr, "default", &[]);
     record(&h, "default", 1, "forwarded");
     left.line().await;
     drop(left.out);
@@ -6591,7 +6622,7 @@ async fn an_upload_too_big_to_read_gets_an_answer_and_leaves_a_flow() {
     let big = tempfile::NamedTempFile::new().unwrap();
     for (n, (version, size)) in [("--http1.1", 8 * 1024 * 1024 + 1), ("--http2", 30_000_000), ("--http1.1", 8 * 1024 * 1024)].into_iter().enumerate() {
         std::fs::write(big.path(), vec![b'x'; size]).unwrap();
-        let out = tokio::process::Command::new("curl")
+        let out = tokio::process::Command::new(common::curl())
             .args(["-sk", "-m", "30", version, "-w", "\n%{http_code}", "--noproxy", "", "--proxy", &format!("http://{}", h.proxy), "-T", big.path().to_str().unwrap(), &format!("https://localhost:{}/put", h.upstream_port)])
             .output()
             .await
@@ -6644,12 +6675,16 @@ async fn an_answer_that_cannot_be_made_is_a_500_that_says_why() {
     let rules = tmp.path().join("rules");
     std::fs::create_dir(&rules).unwrap();
     std::fs::write(tmp.path().join("outside.json"), "{}").unwrap();
+    #[cfg(unix)] // a link to a file needs an administrator there, or Developer Mode
     std::os::unix::fs::symlink(tmp.path().join("outside.json"), rules.join("link.json")).unwrap();
     let why = |file: &str, folder: &std::path::Path| {
         let answer = fault_proxy::rules::Answer { body_file: Some(file.into()), ..Default::default() };
         format!("{:#}", fault_proxy::proxy::respond(&answer, folder).unwrap_err())
     };
-    for (file, folder, says) in [("gone.json", &rules, "read fixture gone.json: No such file"), ("link.json", &rules, "link.json leads outside it"), ("a.json", &tmp.path().join("moved"), "rules folder: No such file")] {
+    // Windows says it in the user's language, and its number is the same in each.
+    let gone = |what: &str, why: &str| why.contains(&format!("{what}: ")) && why.contains(if cfg!(windows) { "(os error 2)" } else { "No such file" });
+    assert!(gone("read fixture gone.json", &why("gone.json", &rules)) && gone("rules folder", &why("a.json", &tmp.path().join("moved"))));
+    for (file, folder, says) in [("gone.json", &rules, "gone.json"), #[cfg(unix)] ("link.json", &rules, "link.json leads outside it"), ("a.json", &tmp.path().join("moved"), "rules folder")] {
         let why = why(file, folder);
         assert!(why.contains(says) && !why.contains(tmp.path().file_name().unwrap().to_str().unwrap()), "{file}: {why}");
     }
@@ -6901,6 +6936,7 @@ async fn a_request_that_has_no_answer_yet_is_listed_until_it_has() {
     assert!(list().await["waiting"].is_null());
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_check_can_be_taken_back_but_not_from_a_saved_run() {
     let h = harness(TARGET, false).await;
@@ -7114,17 +7150,20 @@ async fn a_drip_the_app_broke_off_is_told_from_a_whole_one() {
 async fn what_came_before_the_mark_is_not_named_as_come_instead() {
     let h = harness(&format!("{TARGET}rules:\n  - {{ match: {{ path: \"/slow/{{n}}\" }}, throttle: {{ latency_ms: 500 }} }}\n"), false).await;
     let (old, new) = (get("/slow/old"), get("/slow/new"));
-    let waiting = async |n: usize| while h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap()["waiting"].as_array().map_or(0, Vec::len) < n { tokio::time::sleep(Duration::from_millis(5)).await };
+    let waiting = async |path: &str| while !h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap()["waiting"].as_array().is_some_and(|w| w.iter().any(|w| w["path"] == path)) { tokio::time::sleep(Duration::from_millis(5)).await };
+    // The new one goes out when that was asked, not after a time: a slow machine isn't done with it by then.
+    let (go, gone) = tokio::sync::oneshot::channel();
     let look = async {
-        waiting(1).await;
+        waiting("/slow/old").await;
         let mark = h.control.ok("POST", "/v1/sessions/default/mark", None).await.unwrap()["mark"].clone();
         let ask = async || h.control.call("POST", &format!("/v1/sessions/default/flows/wait?after={mark}&timeout_ms=1"), None).await.unwrap().1["detail"].as_str().unwrap().to_string();
         let none = ask().await;
-        waiting(2).await;
+        go.send(()).unwrap();
+        waiting("/slow/new").await;
         (none, ask().await)
     };
     let later = async {
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        gone.await.unwrap();
         https(&h, &h.proxy_ca, &new).await
     };
     let (_, _, (none, some)) = tokio::join!(https(&h, &h.proxy_ca, &old), later, look);
@@ -7692,6 +7731,7 @@ async fn with_leave_a_websocket_is_carried_and_has_one_row() {
 }
 
 /// A saved run knows it as well, in the head that a list of runs has: "No payment went out" passed.
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_saved_run_says_that_an_app_sent_something_over_a_websocket() {
     let h = harness("version: 1\n", true).await;

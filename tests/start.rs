@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::io::{Read as _, Write as _};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -68,8 +69,10 @@ fn start_puts_it_in_the_background_says_what_it_reads_and_stop_ends_it() {
     assert_eq!(health["started_by"], "start");
     let pid = health["pid"].as_u64().unwrap();
     assert!(out.contains(&format!("process {pid}")), "{out}");
-    let log = std::fs::metadata(h.folder().join("start.log")).unwrap();
-    assert_eq!(log.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    assert_eq!(std::fs::metadata(h.folder().join("start.log")).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(windows)]
+    fault_proxy::private::only_mine(&h.folder().join("start.log")).unwrap();
 
     let (code, out, err) = h.run(&["start"]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
@@ -88,9 +91,12 @@ fn start_puts_it_in_the_background_says_what_it_reads_and_stop_ends_it() {
     let (code, out, err) = h.run(&["stop"]);
     assert_eq!((code, err.as_str()), (Some(0), ""));
     assert!(out.starts_with("Stopped."), "{out}");
-    // Z: it has ended, and nobody has collected it, as in a container without an init process.
-    let state = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout;
-    assert!(state.trim_ascii().is_empty() || state.trim_ascii().starts_with(b"Z"), "it still runs: {}", String::from_utf8_lossy(&state));
+    #[cfg(unix)]
+    {
+        // Z: it has ended, and nobody has collected it, as in a container without an init process.
+        let state = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap().stdout;
+        assert!(state.trim_ascii().is_empty() || state.trim_ascii().starts_with(b"Z"), "it still runs: {}", String::from_utf8_lossy(&state));
+    }
     let (code, out, _) = h.run(&["stop"]);
     assert!(code == Some(0) && out.contains("isn't running"), "{out}");
 }
@@ -121,7 +127,7 @@ fn start_reads_the_hosts_it_is_given_from_the_first_moment_and_finds_no_file_of_
         curl(&["-k", "--noproxy", "", "--proxy", &format!("http://{proxy}"), "https://api.example.test/a"])
     };
     assert_eq!(served("here"), "of its own folder");
-    for file in [private.strip_prefix("/").unwrap(), &private, std::path::Path::new("../../private")] {
+    for file in [private.strip_prefix(private.ancestors().last().unwrap()).unwrap(), &private, std::path::Path::new("../../private")] {
         assert!(!served(file.to_str().unwrap()).contains("mine"), "{file:?}");
     }
 }
@@ -251,10 +257,13 @@ fn stop_ends_only_what_start_started_and_nothing_that_is_in_use_unasked() {
     assert!(code == Some(0) && out.contains("It reads: nothing in the session default, and api.example.test in others. Everything else passes unread"), "{out}");
     let (code, out, err) = h.run(&["stop"]);
     assert!(code == Some(3) && out.is_empty() && err.contains("session lane ends, with 0 rules armed\n") && err.contains("--anyway"), "{out}{err}");
-    assert_eq!(h.run(&["session", "new", "rec", "--port", "0", "--save-run"]).0, Some(0));
-    assert!(h.run(&["stop"]).2.contains("session rec ends, with 0 rules armed, and its run is NOT saved"));
-    let run = serde_json::from_str::<Value>(&h.run(&["session", "list"]).1).unwrap()["sessions"].as_array().unwrap().iter().find_map(|s| s["run_id"].as_str().map(str::to_string)).unwrap();
-    assert_eq!(h.run(&["session", "end", "rec", "--run-id", &run]).0, Some(0));
+    #[cfg(not(windows))] // no saved runs there yet
+    {
+        assert_eq!(h.run(&["session", "new", "rec", "--port", "0", "--save-run"]).0, Some(0));
+        assert!(h.run(&["stop"]).2.contains("session rec ends, with 0 rules armed, and its run is NOT saved"));
+        let run = serde_json::from_str::<Value>(&h.run(&["session", "list"]).1).unwrap()["sessions"].as_array().unwrap().iter().find_map(|s| s["run_id"].as_str().map(str::to_string)).unwrap();
+        assert_eq!(h.run(&["session", "end", "rec", "--run-id", &run]).0, Some(0));
+    }
     assert_eq!(h.health().unwrap()["pid"], pid);
     assert_eq!(h.run(&["session", "end", "lane"]).0, Some(0));
     let rules = h.dir.path().join("rules.yaml");
@@ -266,6 +275,7 @@ fn stop_ends_only_what_start_started_and_nothing_that_is_in_use_unasked() {
     assert!(code == Some(0) && out.starts_with("Stopped."), "{out}");
 }
 
+#[cfg(unix)] // Windows ends no process by its number: tests/windows.rs has what stands in for this
 #[test]
 fn stop_ends_no_process_that_only_the_answer_calls_ours() {
     let h = Home::new();
@@ -288,6 +298,7 @@ fn stop_ends_no_process_that_only_the_answer_calls_ours() {
     other.wait().unwrap();
 }
 
+#[cfg(unix)] // by its mode. tests/windows.rs has what counts there
 #[test]
 fn the_settings_folder_is_for_its_user_alone() {
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -346,16 +357,20 @@ fn a_log_that_cannot_be_put_away_is_not_lost() {
     assert_eq!(h.run(&["start", "--port", "0"]).0, Some(0));
     assert_eq!(std::fs::read(h.folder().join("start.log.old")).unwrap(), last);
     // One that can't be read, as after `sudo`, may say it too.
-    assert_eq!(h.run(&["stop", "--anyway"]).0, Some(0));
-    std::fs::write(&log, "not to be read\n  control  x\n").unwrap();
-    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
-    assert_eq!(h.run(&["start", "--port", "0"]).0, Some(0));
-    let old = h.folder().join("start.log.old");
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(std::fs::read_to_string(&old).unwrap().starts_with("not to be read"));
+    #[cfg(unix)] // it shuts the file by its mode
+    {
+        assert_eq!(h.run(&["stop", "--anyway"]).0, Some(0));
+        std::fs::write(&log, "not to be read\n  control  x\n").unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(h.run(&["start", "--port", "0"]).0, Some(0));
+        let old = h.folder().join("start.log.old");
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(std::fs::read_to_string(&old).unwrap().starts_with("not to be read"));
+    }
 }
 
 /// Stands where zesty would, and answers each path with what `reply` has for it.
+#[cfg(unix)]
 fn stand_in(reply: impl Fn(&str) -> String + Send + 'static) -> String {
     let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = there.local_addr().unwrap().to_string();
@@ -373,8 +388,8 @@ fn stand_in(reply: impl Fn(&str) -> String + Send + 'static) -> String {
 /// The file may be somebody else's.
 #[test]
 fn a_rules_file_that_lets_writes_through_says_so_at_the_start() {
-    // Also when its log is slow, as on a busy machine: the daemon gives it a second. A name with a line break cuts nothing off.
-    for (ms, name, shown) in [("0", "theirs.yaml", "theirs.yaml"), ("1200", "theirs.yaml", "theirs.yaml"), ("0", "their\ns.yaml", "their\\u{a}s.yaml")] {
+    // Also when its log is slow, as on a busy machine: the daemon gives it a second. A name with a line break, which Windows doesn't allow, cuts nothing off.
+    for (ms, name, shown) in [("0", "theirs.yaml", "theirs.yaml"), ("1200", "theirs.yaml", "theirs.yaml"), #[cfg(unix)] ("0", "their\ns.yaml", "their\\u{a}s.yaml")] {
         let h = Home::new();
         let file = h.dir.path().join(name);
         std::fs::write(&file, "version: 1\ntargets: [api.example.test]\nallow_writes: [{ method: POST, path: '/pay/**' }]\n").unwrap();

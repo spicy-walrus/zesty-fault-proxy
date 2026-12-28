@@ -79,7 +79,7 @@ and what `flows()` returns used to be loose records, so existing code may need a
 
 ### From a checkout
 
-To work on the client, install its folder instead: `npm install /path/to/zesty-fault-proxy/adapters/npm`. Node 22.18 or later runs the
+To work on the client, install its folder instead (`npm run build` and `npm run check` need macOS or Linux): `npm install /path/to/zesty-fault-proxy/adapters/npm`. Node 22.18 or later runs the
 TypeScript directly, with no build. `npm run build` makes `dist/`, the folder that goes to npm.
 
 ### Checking the contract

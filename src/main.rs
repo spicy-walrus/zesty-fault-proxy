@@ -897,8 +897,23 @@ fn print(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+#[cfg(not(windows))]
+fn main() {
+    begin();
+}
+
+/// Windows gives the first thread 1 MB of stack, and that is too little to read the command line in a debug build; a release build was seen to
+/// do with it. So it all happens on one with 8 MB, as macOS and Linux give the first.
+#[cfg(windows)]
+fn main() {
+    let all = std::thread::Builder::new().name("main".into()).stack_size(8 << 20).spawn(begin);
+    if all.map_or(true, |t| t.join().is_err()) {
+        std::process::exit(101); // it has said why: as a panic on the first thread ends
+    }
+}
+
 #[tokio::main]
-async fn main() {
+async fn begin() {
     let mut command = Cli::command();
     if std::env::args_os().next().is_some_and(|called| std::path::Path::new(&called).file_name() == Some(OLD_NAME.as_ref())) {
         eprintln!("{OLD_NAME} is called zesty-fault-proxy now. This name works until 0.8");
@@ -1163,7 +1178,7 @@ async fn run(cli: Cli) -> Result<()> {
             let c = Client::from_env(&dir)?.named("rules file");
             match action {
                 SessionAction::New { name, peer, source, port, rules: file, targets, seed, ttl, capture_bodies, no_cache, save_run, label } => {
-                    anyhow::ensure!(!save_run || client::supports(&c, "saved_runs_v1").await?, "daemon does not support saved runs");
+                    anyhow::ensure!(!save_run || client::supports(&c, "saved_runs_v1").await?, "{}", if cfg!(windows) { fault_proxy::runs::NOT_ON_WINDOWS } else { "daemon does not support saved runs" });
                     let document = match file {
                         Some(f) => {
                             let document = read_rules(&f)?;
@@ -1580,6 +1595,7 @@ async fn run(cli: Cli) -> Result<()> {
 }
 
 /// Each forwarded request holds two files, and macOS starts a program with room for 256.
+#[cfg(unix)]
 fn raise_file_limit() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     const WANTED: u64 = 10_240; // the most macOS gives without a change to the system
@@ -1595,7 +1611,11 @@ fn raise_file_limit() {
 #[deny(clippy::print_stdout, clippy::print_stderr)] // they wait for the reader: use `log`
 async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (u16, u16), rules_file: Option<PathBuf>, targets: &[String], seed: u64, wg_port: Option<u16>) -> Result<()> {
     let bind = base.bind;
+    #[cfg(unix)]
     raise_file_limit();
+    // Everything in it goes by who may get at it: the keys, the secret, and what agents may do.
+    #[cfg(windows)]
+    fault_proxy::private::folder(dir).with_context(|| format!("use {}", dir.display()))?;
     match simulator::recover(dir, std::time::Duration::from_secs(3)) {
         Ok(None) => {}
         Ok(Some(u)) => log::err(format!("a Simulator route was left behind. {}", undone(&u))),
@@ -1676,7 +1696,11 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
     };
     // The control API is loopback-only, whatever the proxy binds to.
     let control_listener = TcpListener::bind(("127.0.0.1", control_port)).await.with_context(|| format!("bind control 127.0.0.1:{control_port}"))?;
-    let control = Arc::new(Control { shared: shared.clone(), secret, proxy_addr, control_addr: control_listener.local_addr()? });
+    #[cfg(windows)]
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let control = Arc::new(Control { shared: shared.clone(), secret, proxy_addr, control_addr: control_listener.local_addr()?, #[cfg(windows)] stop: stop.clone() });
+    #[cfg(windows)]
+    let _running = fault_proxy::start::keep_running_lock(dir, control.control_addr).await.context("hold running.lock")?.context("another zesty-fault-proxy with this folder and control port is still ending")?;
     // `start` waits for the lines below, and counts on it that every warning stands above them.
     if !log::warned() {
         log::out("WARNING: not all that zesty-fault-proxy warned of at this start is written yet. Look in its log again".into());
@@ -1696,16 +1720,28 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
         log::out(format!("  wireguard udp {wg_port}, {} peer(s): {}  (CA for phones: http://10.66.0.1/ca.crt)", peers.len(), peers.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")));
         fault_proxy::wireguard::serve(socket, core, shared.clone()).await
     };
+    #[cfg(unix)]
     use tokio::signal::unix::{SignalKind, signal};
+    #[cfg(unix)]
     let mut terminate = signal(SignalKind::terminate())?;
+    #[cfg(windows)]
+    let mut terminate = tokio::signal::windows::ctrl_break()?;
     // The terminal closed. Without one (nohup, or started by a program) it is left as it was: nohup asks to live on.
+    #[cfg(windows)]
+    let mut hangup = Some(tokio::signal::windows::ctrl_close()?);
+    #[cfg(unix)]
     let mut hangup = if std::io::IsTerminal::is_terminal(&std::io::stdout()) { Some(signal(SignalKind::hangup())?) } else { None };
+    #[cfg(windows)]
+    let asked = stop.notified();
+    #[cfg(unix)]
+    let asked = std::future::pending::<()>();
     let ended = tokio::select! {
         r = wireguard => r,
         r = proxy::serve(proxy_listener, shared.clone()) => r,
         r = control::serve(control_listener, control) => r,
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
+        () = asked => Ok(()),
         _ = async { match &mut hangup { Some(h) => h.recv().await, None => std::future::pending().await } } => Ok(()),
     };
     // Before anything that takes a while: Docker waits 10 seconds, and then kills.

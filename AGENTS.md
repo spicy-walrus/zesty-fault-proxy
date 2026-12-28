@@ -37,14 +37,17 @@ cargo test --locked --lib sessions::          # the tests inside src/sessions.rs
 What CI asks for:
 
 ```sh
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked                                                  # one to two minutes
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked                                      # one to two minutes
 cargo test --locked --lib --manifest-path vendor/ipstack/Cargo.toml  # only if you touched vendor/
 cargo build --locked                                                 # npm test starts this program itself
 (cd adapters/npm && npm ci --ignore-scripts && npm run check && npm test)
 uv run scripts/check_schema.py
 cargo deny --locked check                                            # only if a dependency changed; for the app's in apps/studio/src-tauri
 ```
+
+**On Windows** its firewall may ask about the tests: some start WireGuard, and one listens at the machine's public address. Choose Cancel: they pass all the same.
+The npm package is built, and `npm run check` run, on macOS or Linux. The one of its tests that builds it is red on Windows.
 
 For the app, on a Mac, and also when `src/` changed what it uses. The page first, as the program embeds it:
 

@@ -1,0 +1,37 @@
+name: Windows
+# In a file of its own: the other jobs wait for nothing here, also while no machine comes. A run took 11 and a half minutes on 25 December 2026:
+# 5 for clippy, 6 to build and run the tests. No program for Windows is released: docs/windows.md.
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+# A newer push to a pull request ends the run of the one before it. On main each is finished.
+concurrency: { group: "windows-${{ github.event.pull_request.number || github.sha }}", cancel-in-progress: true }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env: { CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install # the version in rust-toolchain.toml
+      # Neither Windows' curl nor Git's knows HTTP/2, and some tests need one that does.
+      - name: a curl with HTTP/2
+        shell: pwsh
+        env:
+          URL: https://curl.se/windows/dl-8.24.0_4/curl-8.24.0_4-win64-mingw.zip
+          SHA256: 0dde57adcdb805c3eb0a1200d944527c19c16bddc84c5465ce3efdad7b4e4064
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'curl.zip'
+          Invoke-WebRequest $env:URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:SHA256) { throw 'this is not the curl that was looked at' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'curl')
+          $curl = Join-Path $env:RUNNER_TEMP 'curl\curl-8.24.0_4-win64-mingw\bin\curl.exe'
+          & $curl --version
+          if ($LASTEXITCODE) { throw 'it does not run' }
+          "ZESTY_TEST_CURL=$curl" | Add-Content $env:GITHUB_ENV
+      # What is for Windows alone is built nowhere else, the unsafe code in win/ included.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
