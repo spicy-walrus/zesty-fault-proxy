@@ -1,5 +1,6 @@
 //! Devices and doctor, through the real binary with a stand-in `adb` (`fake-adb.sh`) and `networksetup`. The binary's
 //! PATH holds neither real one: no test can reach a device or this machine's settings.
+#![cfg(unix)] // its stand-ins are shell scripts and links
 #![allow(clippy::unwrap_used)]
 
 use std::io::{BufRead as _, Read as _, Write as _};
@@ -774,6 +775,27 @@ fn a_phone_whose_reversed_port_is_gone_and_one_attached_by_an_earlier_run_are_no
     std::fs::rename(b.dir.join("unplugged"), &state).unwrap();
     let back = attached(&d);
     assert!(back["status"] == "warn" && back["run"] == json!(["zesty-fault-proxy", "device", "detach", "--", SERIAL]), "{back}");
+}
+
+#[test]
+fn a_detach_says_what_it_could_not_save_or_take_back() {
+    let b = Bench::new("unsaved", &[SERIAL]);
+    let d = b.serve();
+    let detach = |broken: &[&str]| {
+        b.ok(&d, &["device", "attach", SERIAL]);
+        for f in broken {
+            std::fs::write(b.dir.join("bin").join(f), "").unwrap();
+        }
+        let out = b.run(&d.control, &["device", "detach", SERIAL]);
+        for f in broken {
+            std::fs::remove_file(b.dir.join("bin").join(f)).unwrap();
+        }
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let said = detach(&[]);
+    assert!(!said.contains("disk") && !said.contains("forwarded port"), "{said}");
+    let said = detach(&["adb-sync-fails", "adb-unreverse-fails"]);
+    assert!(said.contains("may not be on the device's disk") && said.contains("forwarded port tcp:") && said.contains("stays"), "{said}");
 }
 
 #[test]

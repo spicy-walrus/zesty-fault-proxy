@@ -673,7 +673,8 @@ impl FaultProxyMcp {
         let health = self.client.ok("GET", "/v1/health", None).await.map_err(|e| McpError::internal_error(format!("{e:#}"), None))?;
         // An older daemon would make the session and save nothing.
         if p.save_run == Some(true) && !health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "saved_runs_v1")) {
-            return Ok(CallToolResult::structured_error(json!({"detail": "this daemon doesn't save runs (it is older than this client); no session was made"})));
+            let why = if cfg!(windows) { crate::runs::NOT_ON_WINDOWS } else { "this daemon doesn't save runs (it is older than this client); no session was made" };
+            return Ok(CallToolResult::structured_error(json!({"detail": why})));
         }
         let doc = p.document.as_deref().map(crate::rules::parse).transpose();
         // One that this server can't read isn't passed on: a newer daemon might read it, and what it lets through with it.

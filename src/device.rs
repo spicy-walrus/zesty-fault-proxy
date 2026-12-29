@@ -2,7 +2,6 @@
 //! left on devices were the most common real failure; this sets and clears them deliberately.
 
 use std::path::{Path, PathBuf};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -80,8 +79,7 @@ const DEVICES: &str = ".local/state/fault-proxy/devices";
 /// Where every config home of this user keeps per-device locks and owner records: `$HOME/.local/state/fault-proxy/
 /// devices`. shortcut: per user, not machine-wide; two users driving one device need one account.
 fn devices_dir() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME is not set")?;
-    let dir = PathBuf::from(home).join(DEVICES);
+    let dir = crate::client::home().context("HOME is not set")?.join(DEVICES);
     crate::private::folder(&dir).with_context(|| format!("create {}", dir.display()))?;
     Ok(dir)
 }
@@ -109,14 +107,14 @@ fn owner_path(devices: &Path, serial: &str) -> PathBuf {
 
 /// The other home that has `serial` attached, for `doctor`: it only looks, so no folder is made.
 pub fn attached_elsewhere(dir: &Path, serial: &str) -> Option<PathBuf> {
-    let devices = PathBuf::from(std::env::var_os("HOME")?).join(DEVICES);
+    let devices = crate::client::home()?.join(DEVICES);
     other_owner(&devices, &std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into()), serial).ok().flatten()
 }
 
 /// The other home that has `serial` attached, if any. A record whose home no longer journals the device is stale.
 fn other_owner(devices: &Path, dir: &Path, serial: &str) -> Result<Option<PathBuf>> {
     let owner = match std::fs::read(owner_path(devices, serial)) {
-        Ok(bytes) => PathBuf::from(std::ffi::OsString::from_vec(bytes)),
+        Ok(bytes) => path_of(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).context("read the device's owner record"),
     };
@@ -136,13 +134,34 @@ fn other_owner(devices: &Path, dir: &Path, serial: &str) -> Result<Option<PathBu
     Ok(journal(&owner).map_or(true, |j| j.iter().any(|e| e.serial == serial)).then_some(owner))
 }
 
+#[cfg(unix)]
+fn bytes_of(path: &Path) -> Result<&[u8]> {
+    Ok(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
+}
+
+#[cfg(unix)]
+fn path_of(bytes: Vec<u8>) -> PathBuf {
+    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into()
+}
+
+/// A path that is no text is refused there: it wouldn't read back as itself.
+#[cfg(windows)]
+fn bytes_of(path: &Path) -> Result<&[u8]> {
+    path.to_str().map(str::as_bytes).with_context(|| format!("the folder {} has a name that can't be written down", path.display()))
+}
+
+#[cfg(windows)]
+fn path_of(bytes: Vec<u8>) -> PathBuf {
+    String::from_utf8_lossy(&bytes).into_owned().into()
+}
+
 fn set_owner(devices: &Path, dir: &Path, serial: &str, ours: bool) -> Result<()> {
     let path = owner_path(devices, serial);
     if ours {
         // The path's exact bytes: a folder name with a trailing space or non-UTF-8 bytes must read back as itself.
-        write_atomically(&path, dir.as_os_str().as_bytes())
+        write_atomically(&path, bytes_of(dir)?)
     } else {
-        let recorded = std::fs::read(&path).ok().map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)));
+        let recorded = std::fs::read(&path).ok().map(path_of);
         if recorded.is_some_and(|o| o == dir || std::fs::canonicalize(&o).is_ok_and(|c| c == dir)) {
             std::fs::remove_file(&path).context("remove the device's owner record")?;
         }
@@ -307,7 +326,7 @@ fn attach_locked(devices: &Path, dir: &Path, serial: &str, port: u16, ca_pem: Op
         result?;
     }
     adb(serial, &["shell", "settings", "put", "global", "http_proxy", &entry.proxy])?;
-    flush(serial);
+    let _ = flush(serial); // lost, the device comes back as it was before: nothing of ours stays on it
     Ok(entry)
 }
 
@@ -355,8 +374,12 @@ fn undo(e: &Entry) -> Result<Option<String>> {
         bail!("{s} is another emulator now, {now}. {was} was attached, and still has our changes: start it again on port {port} (emulator -port {port}), then detach {s}", s = e.serial, port = e.serial.trim_start_matches("emulator-"));
     }
     adb(&e.serial, &["shell", "settings", "put", "global", "http_proxy", previous_setting(&e.previous_proxy)])?;
-    if let Some(p) = e.reverse_port {
-        let _ = adb(&e.serial, &["reverse", "--remove", &format!("tcp:{p}")]);
+    let mut left = None;
+    if let Some(p) = e.reverse_port
+        && let Err(why) = adb(&e.serial, &["reverse", "--remove", &format!("tcp:{p}")])
+        && !why.to_string().contains("not found") // gone already: a restart of the device takes it
+    {
+        left = Some(format!("the forwarded port tcp:{p} stays ({why:#})"));
     }
     if e.ca_file.is_some() || e.ca_folder_made {
         ensure_root(&e.serial)?;
@@ -388,8 +411,9 @@ fn undo(e: &Entry) -> Result<Option<String>> {
         // by then nothing here remembers it.
         std::thread::sleep(wait(Duration::from_millis(2500), "FAULT_PROXY_TEST_SAVED_MS"));
     }
-    flush(&e.serial);
-    Ok(note)
+    let unsaved = flush(&e.serial).err().map(|why| format!("it may not be on the device's disk ({why:#}): an emulator that is killed right now can come up with our proxy or CA again"));
+    let all: Vec<String> = [note, left, unsaved].into_iter().flatten().collect();
+    Ok((!all.is_empty()).then(|| all.join("; ")))
 }
 
 /// What to put back: an unset proxy reads back as "" or "null", and is cleared with ":0".
@@ -399,8 +423,8 @@ pub fn previous_setting(previous: &str) -> &str {
 
 /// Emulators write settings and files lazily: an emulator shut down right after a change can come back without it
 /// (seen 20 Dec: a cleared proxy and a removed CA both reappeared). Flush to disk after every change.
-fn flush(serial: &str) {
-    let _ = adb(serial, &["shell", "sync"]);
+fn flush(serial: &str) -> Result<()> {
+    adb(serial, &["shell", "sync"]).map(drop)
 }
 
 /// Undo every journaled change. Devices that aren't connected stay in the journal.
@@ -470,7 +494,7 @@ fn ca_user_store_path(pem: &str) -> Result<String> {
             child.stdin.take().map(|mut s| s.write_all(cert.as_bytes()));
             child.wait_with_output()
         })
-        .context("run openssl")?;
+        .context(if cfg!(windows) { "run openssl, which gives the CA its name on a device. It isn't part of Windows" } else { "run openssl" })?;
     let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if hash.len() != 8 {
         bail!("couldn't hash the CA certificate");
@@ -713,6 +737,7 @@ mod tests {
     }
 
     /// Run `slot_command` in a local POSIX shell (with a `base64 FILE` shim, as toybox takes it).
+    #[cfg(unix)]
     fn run_slot(root: &Path, file: &Path) -> (Option<i32>, String) {
         use std::os::unix::fs::PermissionsExt as _;
         let shim = root.join("shim");
@@ -724,6 +749,7 @@ mod tests {
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    #[cfg(unix)] // it runs the command that a phone gets in a POSIX shell
     #[test]
     fn the_slot_read_says_present_or_absent_only_from_a_listing_it_could_read() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -755,6 +781,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)] // a link to a folder needs an administrator there, or Developer Mode
     #[test]
     fn the_same_home_through_a_symlink_is_never_another_owner() {
         let root = scratch("alias");
@@ -792,6 +819,7 @@ mod tests {
         assert!(owner_path(&devices, "emulator-5554").exists(), "releasing ours never removes another home's record");
     }
 
+    #[cfg(unix)] // it shuts a folder by its mode
     #[test]
     fn an_owner_home_that_cannot_be_resolved_is_an_error_not_another_owner() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -809,6 +837,7 @@ mod tests {
         assert!(r.is_err(), "can't tell whose it is: {r:?}");
     }
 
+    #[cfg(not(windows))] // it drops a space at the end of a name: both are the same folder there
     #[test]
     fn an_owner_record_keeps_a_home_name_exactly() {
         let root = scratch("owner-bytes");
@@ -869,6 +898,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(not(windows))] // openssl, which reads the name, isn't part of Windows: without it, no CA is put on a device
     #[test]
     fn two_new_cas_get_different_android_file_names() {
         let dir = std::env::temp_dir().join(format!("fp-ca-names-{}", std::process::id()));

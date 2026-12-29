@@ -20,9 +20,14 @@ pub fn named_dir() -> Option<PathBuf> {
     std::env::var_os("FAULT_PROXY_HOME").filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
+/// The user's own folder. Windows sets no `HOME`: without this the keys would land in whatever folder zesty is started from.
+pub fn home() -> Option<PathBuf> {
+    if cfg!(windows) { std::env::home_dir().filter(|h| h.is_absolute()) } else { std::env::var_os("HOME").map(PathBuf::from) }
+}
+
 /// `~/.config/fault-proxy`, whatever `$FAULT_PROXY_HOME` says.
 pub fn usual_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/fault-proxy")
+    home().unwrap_or_default().join(".config/fault-proxy")
 }
 
 /// Where the daemon is: `$FAULT_PROXY_CONTROL`, or the usual address.
@@ -117,7 +122,11 @@ impl Client {
         let secret = match std::env::var("FAULT_PROXY_SECRET") {
             Ok(s) => s,
             Err(_) => std::fs::read_to_string(dir.join("control-secret"))
-                .with_context(|| format!("no control secret in {} — has it been started? `zesty-fault-proxy start`{}", dir.display(), elsewhere(DEFAULT_CONTROL.parse().ok().and_then(|usual| another_now(addr, usual)))))?
+                .map_err(|e| {
+                    // Only a file that isn't there says that it was never started.
+                    let started = if e.kind() == std::io::ErrorKind::NotFound { " — has it been started? `zesty-fault-proxy start`" } else { "" };
+                    anyhow::Error::new(e).context(format!("no control secret in {}{started}{}", dir.display(), elsewhere(DEFAULT_CONTROL.parse().ok().and_then(|usual| another_now(addr, usual)))))
+                })?
                 .trim()
                 .to_string(),
         };
@@ -415,18 +424,35 @@ pub struct Staged {
 /// Whether a hard-link error means "this drive has no hard links". Rust has no kind for ENOTSUP on macOS (it
 /// reads as Uncategorized), so the raw codes are checked too: ENOTSUP/EOPNOTSUPP, and EPERM (Linux FAT).
 fn no_hard_links(e: &std::io::Error) -> bool {
-    const NOT_SUPPORTED: &[i32] = if cfg!(target_os = "macos") { &[45, 102] } else { &[95] };
+    const NOT_SUPPORTED: &[i32] = if cfg!(target_os = "macos") { &[45, 102] } else if cfg!(windows) { &[1, 50] } else { &[95] };
     matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied) || e.raw_os_error().is_some_and(|c| NOT_SUPPORTED.contains(&c))
 }
 
-fn file_id(m: &std::fs::Metadata) -> (u64, u64) {
+#[cfg(unix)]
+fn file_id(f: &std::fs::File) -> std::io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
-    (m.dev(), m.ino())
+    f.metadata().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+use zesty_windows::id as file_id;
+
+/// Which file has this name now, a link itself and not what it leads to.
+fn id_at(path: &Path) -> std::io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        file_id(&std::os::windows::fs::OpenOptionsExt::custom_flags(std::fs::OpenOptions::new().read(true), OPEN_REPARSE_POINT).open(path)?)
+    }
 }
 
 impl Staged {
     pub fn stage(path: &Path, replace: bool) -> std::io::Result<Staged> {
-        use std::os::unix::fs::OpenOptionsExt as _;
         match std::fs::symlink_metadata(path) {
             Ok(_) if !replace => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a file is already there (choose a new name)")),
             Ok(m) if !m.is_file() => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "something other than a file is there")),
@@ -434,8 +460,8 @@ impl Staged {
         }
         let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file path"))?;
         let tmp = path.with_file_name(format!(".{}.partial-{}", name.to_string_lossy(), std::process::id()));
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        let by_handle = file_id(&file.metadata()?);
+        let file = crate::private::new_file(&tmp)?;
+        let by_handle = file_id(&file)?;
         // Does this drive have hard links (and so stable inodes)? A probe link says, and is removed at once.
         let probe = tmp.with_file_name(format!("{}.probe", tmp.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned())));
         let id = match std::fs::hard_link(&tmp, &probe) {
@@ -461,7 +487,10 @@ impl Staged {
 
     /// Whether the temporary name still holds the file made at stage time.
     fn still_ours(&self) -> bool {
-        std::fs::symlink_metadata(&self.tmp).is_ok_and(|m| self.id.is_none_or(|id| file_id(&m) == id))
+        match self.id {
+            None => std::fs::symlink_metadata(&self.tmp).is_ok(),
+            Some(id) => id_at(&self.tmp).is_ok_and(|now| now == id),
+        }
     }
 
     pub fn publish(mut self, text: &str) -> std::io::Result<()> {
@@ -480,8 +509,7 @@ impl Staged {
             let linked = if self.id.is_some() { std::fs::hard_link(&self.tmp, &self.path) } else { Err(std::io::ErrorKind::Unsupported.into()) };
             match linked {
                 Err(e) if no_hard_links(&e) => {
-                    use std::os::unix::fs::OpenOptionsExt as _;
-                    let mut out = match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&self.path) {
+                    let mut out = match crate::private::new_file(&self.path) {
                         Ok(f) => f,
                         // No final file at all (no room for it, say): the complete copy stays, and is named.
                         Err(e) => return Err(self.kept(e)),
@@ -617,7 +645,7 @@ mod tests {
 
     #[test]
     fn the_usual_folder_is_the_one_in_the_home_folder() {
-        let home = std::env::var_os("HOME").expect("tests have a home");
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).expect("tests have a home");
         assert_eq!(usual_dir(), Path::new(&home).join(".config/fault-proxy"));
     }
 
@@ -677,13 +705,16 @@ mod tests {
         std::fs::write(dir.join("bad.yaml"), "version: 1\nrules:\n  - id: x\n    match: { path: /x }\n    respond: { body_file: ../secret }\n").unwrap();
         assert!(read_document(&dir.join("bad.yaml")).unwrap_err().to_string().contains("inside the rules folder"));
         // A symlink inside the folder that points outside it is refused too.
-        let outside = std::env::temp_dir().join(format!("fp-doc-outside-{}.json", std::process::id()));
-        std::fs::write(&outside, "{\"secret\": true}").unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join("fixtures/escape.json")).unwrap();
-        std::fs::write(dir.join("link.yaml"), "version: 1\nrules:\n  - id: x\n    match: { path: /x }\n    respond: { status: 200, body_file: fixtures/escape.json }\n").unwrap();
-        assert!(read_document(&dir.join("link.yaml")).unwrap_err().to_string().contains("leads outside"));
-        assert!(fixture_path(&dir, "fixtures/escape.json").is_err() && fixture_path(&dir, "fixtures/bills.json").is_ok(), "the daemon's check is the same");
-        let _ = std::fs::remove_file(&outside);
+        #[cfg(unix)] // a link to a file needs an administrator there, or Developer Mode
+        {
+            let outside = std::env::temp_dir().join(format!("fp-doc-outside-{}.json", std::process::id()));
+            std::fs::write(&outside, "{\"secret\": true}").unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("fixtures/escape.json")).unwrap();
+            std::fs::write(dir.join("link.yaml"), "version: 1\nrules:\n  - id: x\n    match: { path: /x }\n    respond: { status: 200, body_file: fixtures/escape.json }\n").unwrap();
+            assert!(read_document(&dir.join("link.yaml")).unwrap_err().to_string().contains("leads outside"));
+            assert!(fixture_path(&dir, "fixtures/escape.json").is_err() && fixture_path(&dir, "fixtures/bills.json").is_ok(), "the daemon's check is the same");
+            let _ = std::fs::remove_file(&outside);
+        }
         // A body_file that isn't a path, or one given with a body, is an error, not quietly dropped or overridden.
         std::fs::write(dir.join("num.yaml"), "version: 1\nrules:\n  - id: x\n    match: { path: /x }\n    respond: { status: 200, body_file: 42 }\n").unwrap();
         assert!(read_document(&dir.join("num.yaml")).unwrap_err().to_string().contains("must be a path"));
@@ -695,7 +726,7 @@ mod tests {
     #[test]
     fn no_hard_links_is_read_from_the_kind_or_the_raw_code() {
         assert!(no_hard_links(&std::io::Error::from(std::io::ErrorKind::Unsupported)), "a kind alone");
-        let code = if cfg!(target_os = "macos") { 45 } else { 95 };
+        let code = if cfg!(target_os = "macos") { 45 } else if cfg!(windows) { 50 } else { 95 };
         assert!(no_hard_links(&std::io::Error::from_raw_os_error(code)), "a raw code alone");
         assert!(!no_hard_links(&std::io::Error::from(std::io::ErrorKind::NotFound)));
     }
@@ -726,7 +757,6 @@ mod tests {
 
     #[test]
     fn staged_evidence_never_touches_an_existing_file_until_it_is_complete() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("fp-staged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -753,7 +783,10 @@ mod tests {
         // Published with replace: complete, owner-only, and only then in place.
         Staged::stage(&path, true).unwrap().publish("today").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "today");
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+        #[cfg(windows)]
+        crate::private::only_mine(&path).unwrap();
         // No-replace: a file that appears between stage and publish is not overwritten.
         let new = dir.join("new.har");
         let staged = Staged::stage(&new, false).unwrap();

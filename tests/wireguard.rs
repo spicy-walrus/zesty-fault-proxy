@@ -204,9 +204,10 @@ fn peers_get_their_own_keys_and_addresses() {
     assert!(wireguard::add_peer(&dir, "iPhone").is_err(), "on a Mac that is the same file");
     assert_eq!(wireguard::list_peers(&dir).unwrap(), [a.clone(), b.clone()], "both as they were");
     assert!(wireguard::add_peer(&dir, "../evil").is_err(), "names can't escape the folder");
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = std::fs::metadata(dir.join("wireguard/peers/iphone.json")).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("wireguard/peers/iphone.json")).unwrap().permissions()) & 0o777, 0o600);
+    #[cfg(windows)]
+    fault_proxy::private::only_mine(&dir.join("wireguard/peers/iphone.json")).unwrap();
     assert!(wireguard::remove_peer(&dir, "iphone").unwrap());
     assert_eq!(wireguard::list_peers(&dir).unwrap().len(), 1);
     let c = wireguard::add_peer(&dir, "pixel").unwrap();
@@ -479,10 +480,13 @@ async fn a_running_daemon_lets_a_new_phone_in_and_a_removed_one_out() {
     assert_eq!(shared.open_connections(), 1);
 
     // Nor does a folder that can't be read for a moment.
-    let folder = |mode| std::fs::set_permissions(dir.join("wireguard/peers"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
-    folder(0o000);
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    folder(0o700);
+    #[cfg(unix)] // it shuts the folder by its mode
+    {
+        let folder = |mode| std::fs::set_permissions(dir.join("wireguard/peers"), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        folder(0o000);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        folder(0o700);
+    }
     assert!(core.handshake(&two).is_some());
     std::fs::remove_dir_all(dir).ok();
 }
@@ -542,16 +546,50 @@ impl Drop for Opened {
     }
 }
 
+/// All phones share one socket. Windows tells it at its next read that an answer found nobody, and that must hold up nobody else.
+#[tokio::test]
+async fn phones_that_are_gone_hold_up_no_other() {
+    let dir = temp_config("gone");
+    let public = PublicKey::from(&wireguard::server_secret(&dir).unwrap());
+    let peers: Vec<_> = (0..41).map(|i| wireguard::add_peer(&dir, &format!("phone{i}")).unwrap()).collect();
+    let core = Arc::new(WgCore::new(wireguard::server_secret(&dir).unwrap(), &peers).unwrap());
+    let scope = rama::graceful::Scope::new();
+    let sessions = Sessions::new(&rules::parse("version: 1\n").unwrap(), 1, Instant::now()).unwrap();
+    let ca = Arc::new(Ca::from_pem(&ca::generate_pem("wg gone CA").unwrap()).unwrap());
+    let shared = Arc::new(Shared::new(sessions, ca, ProxyConfig { config_dir: dir.clone(), allow_private_tunnels: true, ..Default::default() }, scope.clone_weak()));
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server = socket.local_addr().unwrap();
+    tokio::spawn(wireguard::serve(socket, core, shared));
+    let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut here = Phone::new(&peers[40], public, server).await;
+    // Each says hello and is gone before it can be answered: nothing else runs meanwhile.
+    for me in &peers[..40] {
+        let mut buf = vec![0u8; 2048];
+        let TunnResult::WriteToNetwork(hello) = Tunn::new(secret_of(me), public, None, None, 7, None).encapsulate(&[], &mut buf) else { panic!("a hello") };
+        std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(hello, server).unwrap();
+    }
+    let began = Instant::now();
+    here.send(&tcp_packet(peers[40].address, backend.local_addr().unwrap(), 0x02, 100, 0, b"")).await;
+    here.next(Duration::from_secs(20)).await.expect("SYN-ACK");
+    let took = began.elapsed();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
 const LOST_PATCH: &str = "is vendor/ipstack still the one that is built? See vendor/README.md";
 
 /// The Wi-Fi is gone for a moment in the middle of a download.
 #[tokio::test]
 async fn what_a_stop_lost_comes_back_at_once_and_not_one_packet_for_each_timer() {
-    use tokio::io::AsyncWriteExt as _;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let mut c = Opened::new("stop").await;
     c.send(101, c.first, b"hey there\r\n").await; // no request: nothing to wait for
     let (mut api, _) = tokio::time::timeout(Duration::from_secs(10), c.backend.accept()).await.expect("reached the server").unwrap();
-    tokio::spawn(async move { api.write_all(&[b'x'; 200_000]).await });
+    tokio::spawn(async move {
+        // It reads what it was sent: closed with that unread, Windows resets the connection, and the answer is lost.
+        api.read_exact(&mut [0; 11]).await?;
+        api.write_all(&[b'x'; 200_000]).await
+    });
     // The phone hears none of the first packets, until the library's timer sends the first one again.
     let (mut sent, mut again) = (0, None);
     while again.is_none() || sent < 32 * 1024 {
@@ -741,7 +779,7 @@ async fn tunnelled(tag: &str, doc: &str) -> Tunnelled {
     let control = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let control_addr = control.local_addr().unwrap();
     let client = fault_proxy::client::Client::new(control_addr, "test-secret".into());
-    tokio::spawn(fault_proxy::control::serve(control, Arc::new(fault_proxy::control::Control { shared: shared.clone(), secret: "test-secret".into(), proxy_addr: control_addr, control_addr })));
+    tokio::spawn(fault_proxy::control::serve(control, Arc::new(fault_proxy::control::Control { shared: shared.clone(), secret: "test-secret".into(), proxy_addr: control_addr, control_addr, #[cfg(windows)] stop: Arc::default() })));
     Tunnelled { dir, me, public, server, core, shared, config, client, _scope: scope }
 }
 

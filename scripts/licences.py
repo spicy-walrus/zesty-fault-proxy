@@ -55,7 +55,7 @@ def notices(name_of_ours="zesty-fault-proxy", root=ROOT, targets=TARGETS, left=L
         if not files:
             without.append(f"{title} ({p['license']}, {p['repository']}; {', '.join(p['authors'])})")
         for f in files:
-            texts.setdefault(f.read_text(errors="replace").replace("\r\n", "\n").strip(), []).append(title)
+            texts.setdefault(f.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip(), []).append(title)
     page = f"The libraries inside {name_of_ours}, and their licences. Made by scripts/licences.py.\n\n" + "\n".join(heads) + "\n"
     page += "".join(f"\n{'=' * 100}\n{', '.join(dict.fromkeys(whose))}\n\n{text}\n" for text, whose in texts.items())
     return page, len(all), len(texts), without, left_out
@@ -69,11 +69,11 @@ def main():
         sys.exit(f"{len(without)} without a text, see scripts/licences.py:\n  " + "\n  ".join(without))
     # In ROOT, where rust-toolchain.toml says which Rust.
     root = subprocess.run(["rustc", "--print", "sysroot"], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
-    rust = (pathlib.Path(root) / "share/doc/rust/COPYRIGHT-library.html").read_text()
+    rust = (pathlib.Path(root) / "share/doc/rust/COPYRIGHT-library.html").read_text(encoding="utf-8")
     for out, wanted in ((OUT, page), (RUST, rust)):
         if sys.argv[1:] != ["--check"]:
-            out.write_text(wanted)
-        elif not out.exists() or out.read_text() != wanted:
+            out.write_text(wanted, encoding="utf-8", newline="\n")  # Windows has others of its own
+        elif not out.exists() or out.read_text(encoding="utf-8") != wanted:
             sys.exit(f"{out.relative_to(ROOT)} isn't as Cargo.lock and rust-toolchain.toml say: python3 scripts/licences.py")
     print(f"{libraries} libraries, {texts} texts, {len(page) // 1000} KB")
 

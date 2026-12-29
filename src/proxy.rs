@@ -30,7 +30,7 @@ use rama::net::client::pool::{PoolPartition, ReuseKey};
 use rama::net::client::{ConnectRequest, ProxyRoute};
 use rama::net::stream::layer::{BytesRWTracker, BytesRWTrackerHandle, OutgoingBytesTrackerLayer};
 use rama::tls::client::{ServerVerifyMode, TlsClientConfig, TlsPoolId};
-use rama::tls::rustls::dep::rustls::pki_types::CertificateDer;
+use rama::tls::rustls::dep::rustls::{RootCertStore, pki_types::CertificateDer};
 use rama::tls::rustls::server::{RustlsServerConfigExt, TlsAcceptorLayer};
 use rama::tls::server::TlsServerConfig;
 use serde_json::Value;
@@ -97,7 +97,7 @@ impl Default for ProxyConfig {
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             upstream_proxy: None,
             upstream_ca: None,
-            runs: crate::runs::Place::usual(std::env::var_os("HOME").unwrap_or_default()),
+            runs: crate::runs::Place::usual(crate::client::home().unwrap_or_default()),
             started_by: "cli".into(),
             wireguard_port: None,
             config_dir: PathBuf::from("."),
@@ -481,13 +481,16 @@ impl Tunnel {
 /// A connection to `host`, resolved once. Only a checked address is dialled. An error is why it was refused, or None: nobody answered there.
 async fn dial(host: &str, port: u16, shared: &Shared) -> Result<TcpStream, Option<&'static str>> {
     let mut failure = Some("no address is known for this name on this computer. Is it written as the app means it?");
-    for addr in tokio::net::lookup_host((host, port)).await.into_iter().flatten() {
+    let mut there = tokio::net::lookup_host((host, port)).await.into_iter().flatten().peekable();
+    while let Some(addr) = there.next() {
         if !shared.may_reach(addr.ip()) {
             failure = failure.and(Some("its address is private or this computer's own, and zesty connects there only for a host that it was told to read"));
             continue;
         }
         failure = None;
-        if let Ok(upstream) = crate::upstream::dial(shared.config.upstream_proxy.as_deref(), addr).await { return Ok(upstream) }
+        let through = shared.config.upstream_proxy.as_deref();
+        let reached = if there.peek().is_some() { crate::upstream::dial_one_of_several(through, addr).await } else { crate::upstream::dial(through, addr).await };
+        if let Ok(upstream) = reached { return Ok(upstream) }
     }
     Err(failure)
 }
@@ -1461,16 +1464,46 @@ fn set_reuse(ext: &Extensions, version: Version, reuse: Option<u64>) {
     }
 }
 
+/// What is trusted upstream on Windows. It fetches a root only when a program of its own first needs it, and its list is read
+/// once: Mozilla's are trusted too, but nothing that stands in "Untrusted Certificates". Not known what stands there: Windows' own
+/// list alone.
+fn windows_roots(system: &[CertificateDer<'static>], distrusted: Option<&[Vec<u8>]>, upstream_ca: Option<&[u8]>) -> Vec<CertificateDer<'static>> {
+    let mozillas = if distrusted.is_some() { rama::crypto::native_certs::bundled_root_certs() } else { &[] };
+    system
+        .iter()
+        .chain(mozillas)
+        .filter(|c| !distrusted.is_some_and(|no| no.iter().any(|d| d[..] == c[..])))
+        // A list given whole is refused for one certificate that can't be read; the system's own list just leaves it out.
+        .filter(|c| RootCertStore::empty().add((*c).clone()).is_ok())
+        .cloned()
+        .chain(upstream_ca.map(|ca| CertificateDer::from(ca.to_vec())))
+        .collect()
+}
+
+/// None on other systems, where the system's list is whole from the start and holds no such exceptions for us to apply.
+fn distrusted() -> Option<std::io::Result<Vec<Vec<u8>>>> {
+    #[cfg(windows)]
+    return Some(zesty_windows::distrusted());
+    #[cfg(not(windows))]
+    None
+}
+
 fn upstream_client(shared: &Arc<Shared>) -> Result<Upstream, BoxError> {
     let mut slot = shared.upstream.lock().map_err(|_| anyhow!("upstream lock poisoned"))?;
     if let Some(client) = slot.as_ref() {
         return Ok(client.clone());
     }
     // The upstream's CA is trusted only while an upstream proxy is in front of every forwarded connection.
-    let verify = match (shared.config.upstream_proxy.as_ref().and(shared.config.upstream_ca.as_ref()), shared.config.verify_upstream) {
-        (_, false) => TlsClientConfig::default_http().with_server_verify(ServerVerifyMode::Disable),
-        (Some(ca), true) => TlsClientConfig::default_http().try_with_extra_server_trust_anchors([CertificateDer::from(ca.clone())])?,
-        (None, true) => TlsClientConfig::default_http(),
+    let ca = shared.config.upstream_proxy.as_ref().and(shared.config.upstream_ca.as_deref());
+    let verify = if !shared.config.verify_upstream {
+        TlsClientConfig::default_http().with_server_verify(ServerVerifyMode::Disable)
+    } else if let Some(no) = distrusted() {
+        let system = rama::crypto::native_certs::shared_native_trust_anchors();
+        TlsClientConfig::default_http().try_with_server_trust_anchors(windows_roots(&system, no.ok().as_deref(), ca))?
+    } else if let Some(ca) = ca {
+        TlsClientConfig::default_http().try_with_extra_server_trust_anchors([CertificateDer::from(ca.to_vec())])?
+    } else {
+        TlsClientConfig::default_http()
     };
     // Check after DNS, dial and TLS. An error bypasses response rewrites, faults and flow recording.
     let owner = Arc::downgrade(shared);
@@ -1924,6 +1957,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_trusts_mozillas_roots_beside_its_own_but_none_that_is_distrusted() {
+        let mozillas = rama::crypto::native_certs::bundled_root_certs();
+        let (own, no) = (&mozillas[..1], [mozillas[0].to_vec(), mozillas[1].to_vec()]);
+        assert_eq!(windows_roots(&[], Some(&[]), None), mozillas);
+        let left = windows_roots(own, Some(&no), None);
+        assert!(!left.contains(&mozillas[0]) && !left.contains(&mozillas[1]), "neither from the system's list nor from Mozilla's");
+        assert_eq!(left.len(), mozillas.len() - 2);
+        assert_eq!(windows_roots(own, None, None), own, "what is distrusted isn't known: Windows' own list alone");
+        assert!(windows_roots(&[CertificateDer::from(b"no certificate".to_vec())], None, None).is_empty(), "one bad entry doesn't stop the client");
+        assert_eq!(windows_roots(own, None, Some(b"ca")).last().map(AsRef::as_ref), Some(&b"ca"[..]));
+    }
+
+    #[test]
     fn a_connection_closed_for_want_of_a_request_is_said_and_one_the_client_left_is_not() {
         let wait = ProxyConfig::default().head_wait;
         assert_eq!(wait, Duration::from_secs(60), "docs/spec/02-control-api.md says so");
@@ -2001,6 +2047,7 @@ mod tests {
     }
 
     /// A file on a slow disk keeps no other request waiting. A pipe plays that disk: whoever reads it waits until somebody writes.
+    #[cfg(unix)] // Windows has no pipe with a place in a folder
     #[tokio::test]
     async fn a_file_that_takes_long_to_read_holds_nobody_else_up() {
         let dir = tempfile::tempdir().unwrap();

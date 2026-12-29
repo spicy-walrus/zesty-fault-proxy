@@ -516,16 +516,18 @@ test("an empty FAULT_PROXY_HOME is none, as for the program", async () => {
   const home = mkdtempSync(join(tmpdir(), "fp-npm-usual-"));
   mkdirSync(join(home, ".config/fault-proxy"), { recursive: true });
   writeFileSync(join(home, ".config/fault-proxy/control-secret"), readFileSync(join(HOME, "control-secret")));
-  const was = process.env.HOME;
+  const at = process.platform === "win32" ? "USERPROFILE" : "HOME"; // where Node looks for the user's folder
+  const was = process.env[at];
   try {
-    Object.assign(process.env, { HOME: home, FAULT_PROXY_HOME: "" });
+    Object.assign(process.env, { [at]: home, FAULT_PROXY_HOME: "" });
     await (await FaultProxy.connect()).call("GET", "/v1/sessions");
   } finally {
-    Object.assign(process.env, { HOME: was, FAULT_PROXY_HOME: HOME });
+    Object.assign(process.env, { [at]: was, FAULT_PROXY_HOME: HOME });
   }
 });
 
 const runs = join(HOME, "runs");
+const windows = process.platform === "win32"; // no saved runs there yet
 
 test("saved runs require opt-in, the original id and explicit end", async () => {
   const fp = await FaultProxy.connect();
@@ -533,6 +535,13 @@ test("saved runs require opt-in, the original id and explicit end", async () => 
   await plain.reset();
   assert.equal((await plain.end()).run, undefined);
   await assert.rejects(fp.createSession("default", { saveRun: true }));
+  if (windows) {
+    await assert.rejects(fp.createSession("recording", { saveRun: true }), /does not support saved runs/);
+    await assert.rejects(fp.call("POST", "/v1/sessions", { name: "raw", save_run: true }), (e: FaultProxyError) => e.status === 501);
+    const { sessions } = await fp.call("GET", "/v1/sessions");
+    assert.ok(!sessions.some((s: { name: string }) => s.name === "recording" || s.name === "raw"), "no session that seems to save");
+    return;
+  }
   const raw = await fp.call("POST", "/v1/sessions", { name: "raw", save_run: true });
   assert.ok(ajv.validate(replies.SessionCreated, raw), ajv.errorsText());
   assert.equal((await fp.call("DELETE", "/v1/sessions/raw?run_id=" + raw.run_id)).run.state, "saved");
@@ -557,7 +566,7 @@ test("saved runs require opt-in, the original id and explicit end", async () => 
   for (const id of [s.runId, replacement.runId]) await fp.call("DELETE", "/v1/runs/" + id);
 });
 
-test("saved evidence separates authored patterns from traffic and distinguishes re-arming", async () => {
+test("saved evidence separates authored patterns from traffic and distinguishes re-arming", { skip: windows && "it reads a saved run: the test above has what Windows says" }, async () => {
   const fp = await FaultProxy.connect();
   const s = await fp.createSession("canary", { saveRun: true, label: "Retry build 1", captureBodies: true, port: 0,
     document: DOC.replace("down", "canary").replace("api.example.test", "canary.example.test").replace("/v1/status", "/canary") });

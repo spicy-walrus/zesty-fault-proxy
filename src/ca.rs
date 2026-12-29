@@ -34,9 +34,14 @@ impl fmt::Debug for Ca {
     }
 }
 
+/// ECDSA P-256 (decision 0005). `KeyPair::generate` would make P-384, which has no fast code on Windows: some 9 ms a leaf there instead of 0.4.
+fn new_key() -> Result<KeyPair, rcgen::Error> {
+    KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+}
+
 /// A new CA: private key and certificate in one PEM (the same layout as mitmproxy's `mitmproxy-ca.pem`).
 pub fn generate_pem(common_name: &str) -> Result<String> {
-    let key = KeyPair::generate()?;
+    let key = new_key()?;
     let mut params = CertificateParams::new(Vec::<String>::new())?;
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     params.distinguished_name.push(DnType::CommonName, common_name);
@@ -119,7 +124,7 @@ impl Ca {
         {
             return Ok(hit.clone());
         }
-        let key = KeyPair::generate()?; // ECDSA P-256
+        let key = new_key()?;
         let mut params = CertificateParams::new(vec![host.clone()])?;
         params.distinguished_name.push(DnType::CommonName, &host);
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -175,6 +180,16 @@ mod tests {
     #[test]
     fn printed_for_debugging_a_ca_says_nothing_of_its_key() {
         assert_eq!(format!("{:?}", Ca::from_pem(&generate_pem("test CA").unwrap()).unwrap()), "Ca");
+    }
+
+    /// Decision 0005. rcgen's own choice is P-384.
+    #[test]
+    fn the_ca_and_its_leaves_are_p_256() {
+        let pem = generate_pem("test CA").unwrap();
+        assert!(KeyPair::from_pem(&pem).unwrap().is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256), "the CA");
+        let leaf = Ca::from_pem(&pem).unwrap().leaf("api.example").unwrap();
+        let only = [rama::tls::rustls::dep::rustls::SignatureScheme::ECDSA_NISTP256_SHA256];
+        assert!(leaf.key.choose_scheme(&only).is_some(), "the leaf");
     }
 
     /// Python 3.13 and later refuse a leaf that doesn't name its CA's key.
