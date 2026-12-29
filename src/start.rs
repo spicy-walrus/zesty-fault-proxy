@@ -477,6 +477,18 @@ mod tests {
         assert_eq!(["proxy", "control", "WireGuard UDP"].map(says), ["--port PORT", "FAULT_PROXY_CONTROL=127.0.0.1:PORT", "--wg-port PORT"]);
     }
 
+    #[test]
+    fn only_a_port_in_use_or_kept_for_itself_is_called_taken() {
+        let taken = [
+            "Address already in use (os error 48)",
+            "Only one usage of each socket address is normally permitted. (os error 10048)",
+            "An attempt was made to access a socket in a way forbidden by its access permissions. (os error 10013)",
+        ];
+        let other = ["Connection refused (os error 111)", "No such file or directory (os error 2)"];
+        assert_eq!(taken.map(port_taken), [true; 3]);
+        assert_eq!(other.map(port_taken), [false; 2]);
+    }
+
     #[tokio::test]
     async fn only_a_refused_connection_says_that_nobody_is_there() {
         // Not a port closed again: a process that another test starts just then can hold it open.
