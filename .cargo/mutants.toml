@@ -49,7 +49,7 @@ exclude_re = [
   # What stands under #[cfg(windows)] is taken out of the list by scripts/mutants.py not-windows (this runs on Linux, which doesn't build it).
   # For the same reason win/src/lib.rs isn't in the list above.
   # `false` in cfg!(windows) is the same on Linux; `true` shows only with an Unsupported error, which no Unix path of ours gives.
-  "src/control.rs:396:\\d+: replace match guard cfg!\\(windows\\) with (true|false) in run_problem",
+  "src/control.rs:\\d+:\\d+: replace match guard cfg!\\(windows\\) with (true|false) in run_problem",
   "src/device.rs:\\d+:\\d+: .*\\b(adb|flush|undo|restore|restore_locked|devices_dir|ca_user_store_path|install_ca|ensure_root|read_slot)\\b",
   "src/upstream.rs:\\d+:\\d+: .*\\bdial\\b",
   "src/doctor.rs:\\d+:\\d+: .*\\b(run|android|firewall|lan_ip|run_cmd)\\b",

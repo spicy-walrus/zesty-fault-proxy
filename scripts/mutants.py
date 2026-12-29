@@ -98,7 +98,8 @@ def not_windows():
     print(f"Left out, as they stand under {WINDOWS_ONLY} and this system doesn't build them: {len(left)}", file=sys.stderr)
     for name in left:
         print(f"  {name}", file=sys.stderr)
-    print(*kept, sep="\n")
+    if kept:
+        print(*kept, sep="\n")
 
 
 def part(share, wanted, options):

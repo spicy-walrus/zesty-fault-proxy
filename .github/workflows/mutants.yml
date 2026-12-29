@@ -52,6 +52,7 @@ jobs:
       - name: Which mutants
         env: { GH_TOKEN: "${{ github.token }}", RUN: "${{ inputs.missed_in }}" }
         run: |
+          set -o pipefail
           if [ -n "$RUN" ]; then
             gh run download --pattern 'mutants.out-*' --dir "$RUNNER_TEMP/earlier" -- "$RUN"
             cargo mutants --list | python3 scripts/mutants.py again "$RUNNER_TEMP"/earlier/*/missed.txt | python3 scripts/mutants.py not-windows > wanted.txt
