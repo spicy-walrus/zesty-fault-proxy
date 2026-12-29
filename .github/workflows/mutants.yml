@@ -54,9 +54,9 @@ jobs:
         run: |
           if [ -n "$RUN" ]; then
             gh run download --pattern 'mutants.out-*' --dir "$RUNNER_TEMP/earlier" -- "$RUN"
-            cargo mutants --list | python3 scripts/mutants.py again "$RUNNER_TEMP"/earlier/*/missed.txt > wanted.txt
+            cargo mutants --list | python3 scripts/mutants.py again "$RUNNER_TEMP"/earlier/*/missed.txt | python3 scripts/mutants.py not-windows > wanted.txt
           else
-            cargo mutants --list --in-diff git.diff > wanted.txt
+            cargo mutants --list --in-diff git.diff | python3 scripts/mutants.py not-windows > wanted.txt
           fi
           wc -l wanted.txt
       # A mutant that only runs out of time counts as detected: it hangs the tests, as an endless loop does. A missed mutant is only known

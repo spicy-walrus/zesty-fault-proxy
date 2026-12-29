@@ -2,6 +2,7 @@
 
     cargo mutants --list --in-diff git.diff > wanted.txt                          # which mutants, or:
     cargo mutants --list | scripts/mutants.py again missed.txt... > wanted.txt    # only those that an earlier run missed
+    cargo mutants --list --in-diff git.diff | scripts/mutants.py not-windows > wanted.txt   # without what stands under #[cfg(windows)]
     scripts/mutants.py part 0/8 wanted.txt --in-place                             # one part; the rest goes to cargo mutants
     scripts/mutants.py sum 8 part-*                                               # what all parts found, and whether it adds up
 
@@ -37,6 +38,67 @@ def again(paths):
     if not found:
         sys.exit("::error::That run missed nothing that is still in the code, so nothing would be tested")
     print(*found, sep="\n")
+
+
+WINDOWS_ONLY = "#[cfg(windows)]"
+
+
+def windows_lines(path):
+    """The lines under `#[cfg(windows)]`: the attribute's own line, then to where its braces close again, or to the end of a statement
+    or an arm without braces. Not for `#[cfg(not(windows))]` or `#[cfg(unix)]`, which are wanted on this system."""
+    if not path.exists():
+        return set()
+    src = path.read_text().splitlines()
+    marked = set()
+    for i, line in enumerate(src):
+        if line.strip() != WINDOWS_ONLY:
+            continue
+        marked.add(i + 1)
+        depth, opened = 0, False
+        for j in range(i + 1, len(src)):
+            code = re.sub(r'"(?:\\.|[^"\\])*"', '""', src[j]).split("//")[0]
+            marked.add(j + 1)
+            depth += code.count("{") - code.count("}")
+            opened = opened or "{" in code
+            if opened and depth <= 0:
+                break
+            if not opened and code.rstrip().endswith((";", ",")):
+                break
+    return marked
+
+
+def windows_only(file, line, name, cache):
+    """Whether a mutant stands under `#[cfg(windows)]`. One that replaces a whole function is reported at the first line of its body, which may
+    sit in a block for Windows alone while the function is there on every system: then its signature decides."""
+    if file not in cache:
+        cache[file] = windows_lines(pathlib.Path(file))
+    if line not in cache[file]:
+        return False
+    fn = re.match(r"^replace ([\w:]+) -> ", name)
+    if not fn:
+        return True
+    src = pathlib.Path(file).read_text().splitlines()
+    word = fn.group(1).split("::")[-1]
+    for k in range(line, 0, -1):
+        if re.search(rf"\bfn {word}\b", src[k - 1]):
+            return k in cache[file]
+    return True
+
+
+def not_windows():
+    """The mutants of the list on stdin, without those that stand under `#[cfg(windows)]`. What was left out is said on stderr."""
+    names = [line.rstrip("\n") for line in sys.stdin if line.strip()]
+    cache, kept, left = {}, [], []
+    for name in names:
+        m = re.match(r"^([^:]+):(\d+):\d+: ", name)
+        if m and windows_only(m.group(1), int(m.group(2)), name[m.end():], cache):
+            left.append(name)
+        else:
+            kept.append(name)
+    print(f"Left out, as they stand under {WINDOWS_ONLY} and this system doesn't build them: {len(left)}", file=sys.stderr)
+    for name in left:
+        print(f"  {name}", file=sys.stderr)
+    print(*kept, sep="\n")
 
 
 def part(share, wanted, options):
@@ -120,5 +182,7 @@ match sys.argv[1:]:
         part(share, wanted, options)
     case ["sum", n, *parts]:
         total(n, parts)
+    case ["not-windows"]:
+        not_windows()
     case _:
         sys.exit(__doc__)
