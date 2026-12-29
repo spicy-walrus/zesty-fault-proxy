@@ -19,11 +19,19 @@ pub fn free_port() -> u16 {
     ports.find(given).expect("a free port")
 }
 
-/// curl. Windows' own, and the one that comes with Git there, can't speak HTTP/2, and take no certificate that names no list of revoked ones: one from
-/// curl.se can, and `ZESTY_TEST_CURL` says where it is. It has to be named: Windows looks among its own programs before it looks in PATH.
+/// curl. Windows' own, and the one that comes with Git there, can't speak HTTP/2 or brotli, and take no certificate that names no list of
+/// revoked ones: one from curl.se can, and `ZESTY_TEST_CURL` says where it is. It has to be named: Windows looks among its own programs before it looks in PATH.
 #[allow(dead_code)] // not every test program asks for anything
 pub fn curl() -> std::ffi::OsString {
-    std::env::var_os("ZESTY_TEST_CURL").unwrap_or_else(|| "curl".into())
+    let curl = std::env::var_os("ZESTY_TEST_CURL").unwrap_or_else(|| "curl".into());
+    // Said where a test's output is kept: it shows only for a test that fails. shortcut: runs `curl -V` on every call, a few milliseconds each; cache it when the suite gets slow.
+    let features = std::process::Command::new(&curl).arg("-V").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    for (feature, what) in [("HTTP2", "HTTP/2"), ("brotli", "brotli")] {
+        if !features.split_whitespace().any(|f| f == feature) {
+            eprintln!("this curl has no {what}: ZESTY_TEST_CURL names one that has");
+        }
+    }
+    curl
 }
 
 /// Gives everybody who is signed in leave to change it: Windows' own number for them is the same in each language.
