@@ -4113,11 +4113,16 @@ async fn reuse_bounds_idle_sockets_and_releases_them_on_exit() {
     let connections = Arc::new(AtomicUsize::new(0));
     let (port, _, _) = upstream(&scope, connections.clone(), true).await;
     for i in 0..33 {
-        let name = format!("client-{i}");
-        new_session(&h, &name).await;
-        let request = get("/clean").replace("Host:", &format!("X-Fault-Session: {name}\r\nHost:"));
-        assert!(https_to(h.proxy, port, &h.proxy_ca, &request).await.unwrap().contains("/clean"));
+        new_session(&h, &format!("client-{i}")).await;
     }
+    // Side by side: an idle one lives five seconds, and one after another they took 5.5 on a busy Windows computer.
+    futures_util::future::join_all((0..33).map(|i| {
+        let h = &h;
+        async move {
+            let request = get("/clean").replace("Host:", &format!("X-Fault-Session: client-{i}\r\nHost:"));
+            assert!(https_to(h.proxy, port, &h.proxy_ca, &request).await.unwrap().contains("/clean"));
+        }
+    })).await;
     assert_eq!(connections.load(Ordering::SeqCst), 33);
     wait_for_open(&connections, 32).await;
     h._scope.cancel(rama::graceful::Cause::Owner);
