@@ -304,7 +304,7 @@ test("a mood is worn and kept at once, by the whole window, and there is a way b
   await page.getByRole("button", { name: "Running" }).click();
   await page.getByRole("button", { name: "Appearance…" }).click();
   const sheet = page.getByRole("complementary", { name: "Appearance" });
-  await expect(sheet.getByRole("radio")).toHaveCount(16);
+  await expect(sheet.getByRole("radio")).toHaveCount(20);
   await expect(sheet.getByRole("button", { name: "Back to" }), "nothing was chosen").toHaveCount(0);
   await sheet.getByRole("radio", { name: "Cream" }).check({ force: true });
   await expect.poll(ground).toBe("rgb(255, 248, 232)");

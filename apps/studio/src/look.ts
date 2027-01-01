@@ -5,8 +5,8 @@ export interface Look {
 }
 
 /** By their names in look.css. The first of each is worn until another is chosen. */
-export const DARK = { dark: "Zest dark", navy: "Night navy", terminal: "Terminal", dusk: "Dusk", contrast: "High contrast", tokyo: "Tokyo night", graphite: "Graphite", rust: "Rust" };
-export const LIGHT = { cream: "Cream", citrus: "Citrus", paper: "Paper", sunset: "Sunset" };
+export const DARK = { dark: "Zest dark", navy: "Night navy", terminal: "Terminal", dusk: "Dusk", contrast: "High contrast", tokyo: "Tokyo night", graphite: "Graphite", rust: "Rust", "blueberry-dark": "Blueberry dark", "chilli-dark": "Chilli dark" };
+export const LIGHT = { cream: "Cream", citrus: "Citrus", paper: "Paper", sunset: "Sunset", "blueberry-light": "Blueberry light", "chilli-light": "Chilli light" };
 export const EDITIONS = { orange: "Orange", lemon: "Lemon", lime: "Lime", grapefruit: "Grapefruit" };
 
 const NAMES: Record<string, string> = { ...DARK, ...LIGHT, ...EDITIONS };

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use tauri::{State, Theme};
 
 /// As look.css and look.ts name them.
-const DARK: [&str; 8] = ["dark", "navy", "terminal", "dusk", "contrast", "tokyo", "graphite", "rust"];
-const LIGHT: [&str; 4] = ["cream", "citrus", "paper", "sunset"];
+const DARK: [&str; 10] = ["dark", "navy", "terminal", "dusk", "contrast", "tokyo", "graphite", "rust", "blueberry-dark", "chilli-dark"];
+const LIGHT: [&str; 6] = ["cream", "citrus", "paper", "sunset", "blueberry-light", "chilli-light"];
 pub const EDITIONS: [(&str, [u8; 3]); 4] = [("orange", [255, 159, 28]), ("lemon", [255, 212, 59]), ("lime", [139, 209, 47]), ("grapefruit", [255, 98, 72])];
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]

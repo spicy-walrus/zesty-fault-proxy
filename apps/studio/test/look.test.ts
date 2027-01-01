@@ -40,7 +40,7 @@ test("words, edges and signs are seen on every ground", () => {
   // Those that are written beside their words.
   const tints = [...new Set(files.flatMap(f => [...style(f).matchAll(/background: (color-mix\(.+?\)\));/g)].map(m => m[1]!)))];
   assert.equal(tints.length, 3, tints.join());
-  assert.equal(LOOKS.length, 48);
+  assert.equal(LOOKS.length, 64);
   for (const { name, light: is, values } of LOOKS) {
     const of = (text: string) => colour(text, values);
     for (const on of [...grounds, ...tints]) {
@@ -65,7 +65,7 @@ test("a field has an edge that is seen", () => {
 });
 
 test("every mood and edition that can be chosen is there, and no other", () => {
-  const there = (what: string) => [...look.matchAll(new RegExp(`\\[data-${what}="(\\w+)"\\] \\{`, "g"))].map(m => m[1]!).sort();
+  const there = (what: string) => [...look.matchAll(new RegExp(`\\[data-${what}="([\\w-]+)"\\] \\{`, "g"))].map(m => m[1]!).sort();
   assert.deepEqual([there("mood"), there("edition")], [[...Object.keys(DARK), ...Object.keys(LIGHT)].sort(), Object.keys(EDITIONS).sort()]);
   const all = readFileSync(new URL("../../../docs/design/desktop-app.md", import.meta.url), "utf8").toLowerCase();
   for (const name of [...Object.values(DARK), ...Object.values(LIGHT), ...Object.values(EDITIONS)]) assert.ok(all.includes(`| ${name.toLowerCase()} |`), name);

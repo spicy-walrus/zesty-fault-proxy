@@ -450,7 +450,7 @@ information is lost: the words, shapes, fills and counts still tell the states a
 
 ## Colour tokens
 
-A **mood** colours the whole window and an **edition** colours the brand, which makes 48 combinations. Both are CSS variables, shared by
+A **mood** colours the whole window and an **edition** colours the brand, which makes 64 combinations. Both are CSS variables, shared by
 every window. Zest dark and Orange are the defaults.
 
 ### Editions
@@ -459,7 +459,7 @@ every window. Zest dark and Orange are the defaults.
 Edges, focus rings and signs have `--edge`: the brand in dark moods, the text colour in light ones, where no edition reaches 3:1. No word
 has the brand's colour. The badge that counts what is armed has `--armed`, orange in every edition, as it is a meaning. What warns has
 `--danger`, a text field an edge of `--muted`. Every colour stands once, in `src/look.css`, and `test/look.test.ts` does the sums: 4.5:1 for
-words, 3:1 for edges and signs, also on the tinted grounds, for all 48.
+words, 3:1 for edges and signs, also on the tinted grounds, for all 64.
 
 "Appearance…" in the status sheet opens a sheet with a tile for each mood, painted in its own colours, and one for each edition. **A choice is worn and kept at once,** as any setting of a Mac, and the window beside the sheet
 shows what it does. For as long as the sheet is open, a button leads back to the look from before. The choice is one small file in the app's folder, `look`, and not the page's own, as the menu bar is there without a window. The page asks for it
@@ -474,7 +474,7 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 
 ### Outcome colours
 
-| Token | Dark moods | Light moods (Cream, Citrus, Paper, Sunset) |
+| Token | Dark moods | Light moods (Cream, Citrus, Paper, Sunset, Blueberry light, Chilli light) |
 |---|---|---|
 | `--fwd` | `#21B5A0` | `#0F9C89` |
 | `--srv` | `#E67E06` | `#D07B00` |
@@ -498,6 +498,10 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 | Graphite | `#26282B` | `#323438` | `#3A3D42` | `#2C2E31` | `#4A4E54` | `#2A2C2F` | `#464A50` |
 | Rust | `#1A110D` | `#251813` | `#2E1F19` | `#20150F` | `#4A3226` | `#1C130E` | `#3A271F` |
 | Sunset | `#F1CFC3` | `#FFF4EF` | `#FFFFFF` | `#FCE6DD` | `#EBC3B4` | `#FBE3D9` | `#F9D6E6` |
+| Blueberry dark | — | `#151930` | `#1D2240` | `#181D38` | `#363A52` | — | `#2E3457` |
+| Blueberry light | — | `#E7EBFB` | `#F6F8FF` | `#E2E7FA` | `#CBD0E4` | — | `#E1E4F7` |
+| Chilli dark | — | `#2D0705` | `#3D0C09` | `#390907` | `#661712` | — | `#541713` |
+| Chilli light | — | `#FFEEE6` | `#FFFAF7` | `#FFD6C5` | `#F0B8A2` | — | `#F3E0D9` |
 
 ### Moods: text and controls
 
@@ -517,6 +521,10 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 | Graphite | `#ECEDEE` | `#B8BCC1` | `#ECEDEE` | `#26282B` | `#D3D9E0` |
 | Rust | `#F6E7DA` | `#CDB3A1` | `#F6E7DA` | `#251813` | `#E9C9A8` |
 | Sunset | `#3A1838` | `#6E4A66` | `#3A1838` | `#FFF4EF` | `#8A2B6A` |
+| Blueberry dark | `#F5F5F7` | `#B4B4BB` | `#A9B4FF` | `#182C42` | `#A9B4FF` |
+| Blueberry light | `#1D1D1F` | `#5C5C63` | `#4450C0` | `#FFFFFF` | `#4450C0` |
+| Chilli dark | `#F5F5F7` | `#D0BEBC` | `#FF655C` | `#2D0705` | `#FF655C` |
+| Chilli light | `#150A06` | `#452419` | `#9E1F00` | `#FFFFFF` | `#9E1F00` |
 
 ### Type
 
@@ -537,7 +545,7 @@ Allo for everything that is read, and Source Code Pro for paths, ids, commands a
 | It opens on Traffic | It is useful from the first request. A dashboard is empty until devices and runs exist |
 | "What would the rules do now?" sends nothing | Sign-in values are never kept, so a request sent again would rarely be the same one, and a write could happen twice |
 | Forwarding to another host never falls back to the real API, and a write needs an `allow_writes` entry naming the new host | A test must not pass against the wrong server, and one rule must not redirect a permission |
-| Editions colour only the brand, never an outcome | The data reads the same in all 48 combinations |
+| Editions colour only the brand, never an outcome | The data reads the same in all 64 combinations |
 | The app runs its bundled `zesty-fault-proxy` command for Doctor and for attaching a device | Both use other tools, such as adb, and Doctor must work when no daemon is running. One implementation keeps the app and the CLI in agreement |
 | Every solid outcome shape gets an edge in the mood's text colour, and the colours stay as they are | In nine of the twelve moods at least one outcome colour falls short of 3:1 on some surface (the lowest is blocked in Graphite, 1.8:1). Text passes 4.5:1 in all of them. One rule fixes every mood, and a colour keeps its meaning |
 | Five MPL-2.0 crates that Tauri needs are allowed, by name, in the app's own `deny.toml` only | The app doesn't change them, and the daemon keeps its permissive-only rule |
