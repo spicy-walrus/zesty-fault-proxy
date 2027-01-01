@@ -4111,6 +4111,73 @@ async fn reuse_keeps_writes_dedicated_and_honors_close() {
 }
 
 #[tokio::test]
+async fn a_hundred_reads_in_turn_use_one_connection_to_the_server() {
+    let h = harness(TARGET, true).await;
+    let (port, hits, _) = upstream(&h._scope, h.connections.clone(), false).await;
+    for n in 0..100 {
+        assert!(https_to(h.proxy, port, &h.proxy_ca, &get(&format!("/{n}"))).await.unwrap().contains(&format!("/{n}")));
+    }
+    assert_eq!((hits.load(Ordering::SeqCst), h.connections.load(Ordering::SeqCst)), (100, 1));
+}
+
+/// Each held connection: the app's end and zesty's, zesty's to the server and the server's. The test program is all four.
+#[cfg(unix)]
+const FILES_EACH: usize = 4;
+
+#[cfg(unix)]
+#[test]
+fn a_thousand_connections_have_a_top_of_open_files_and_leave_none() {
+    // The count is a whole program's, so the case runs in one of its own.
+    let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "files_of_a_thousand_connections", "--ignored", "--nocapture"]).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by a_thousand_connections_have_a_top_of_open_files_and_leave_none"]
+async fn files_of_a_thousand_connections() {
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    const CONNECTIONS: usize = 1000;
+    // CI gives 1,024 by default.
+    let limit = getrlimit(Resource::Nofile);
+    setrlimit(Resource::Nofile, Rlimit { current: Some(limit.maximum.map_or(8192, |most| most.min(8192))), maximum: limit.maximum }).unwrap();
+    let open = || std::fs::read_dir("/dev/fd").unwrap().count();
+    let until = async |ok: &dyn Fn(usize) -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ok(open()) && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        open()
+    };
+    let h = harness(TARGET, true).await;
+    let (port, hits, _) = upstream(&h._scope, h.connections.clone(), false).await;
+    // One first, so that what is opened only once is in the start's count.
+    assert!(https_to(h.proxy, port, &h.proxy_ca, &get("/first")).await.unwrap().contains("/first"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let start = open();
+    // No answer ever comes, so each holds all that it needs.
+    let mut held = Vec::new();
+    for _ in 0..CONNECTIONS {
+        let mut tls = tls_via(h.proxy, port, &h.proxy_ca).await.unwrap();
+        tls.write_all(get("/never").as_bytes()).await.unwrap();
+        held.push(tls);
+    }
+    let end = Instant::now() + Duration::from_secs(20);
+    while hits.load(Ordering::SeqCst) <= CONNECTIONS && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), CONNECTIONS + 1, "not all reached the server");
+    let now = open();
+    assert!(now <= start + CONNECTIONS * FILES_EACH, "more than {FILES_EACH} files for a connection: {start} at the start, {now} with {CONNECTIONS}");
+    assert!(now > start + CONNECTIONS * (FILES_EACH - 1), "the count doesn't see them: {start} at the start, {now} with {CONNECTIONS}");
+    drop(held);
+    let after = until(&|n| n <= start).await;
+    println!("files: {start} at the start, {now} with {CONNECTIONS} connections, {after} after");
+    assert!(after <= start, "files stayed open: {start} at the start, {after} after all were closed");
+}
+
+#[tokio::test]
 async fn reuse_isolates_upgrade_handshakes() {
     let h = harness(TARGET, true).await;
     let (port, _, _) = upstream(&h._scope, h.connections.clone(), false).await;
