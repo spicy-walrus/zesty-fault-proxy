@@ -74,7 +74,7 @@ fn page(send: impl Fn(Event) -> bool) -> impl FnMut(Event) -> bool {
 async fn find(client: &Client, limit: Duration) -> Daemon {
     let address = client.addr.to_string();
     // Windows takes 2 s to say that nobody listens, which is no silence.
-    let (status, health) = match tokio::time::timeout(limit + fault_proxy::start::REFUSED, client.call("GET", "/v1/health", None)).await {
+    let (status, health) = match tokio::time::timeout(limit + fault_proxy::start::REFUSED, client.clone().without_hints().call("GET", "/v1/health", None)).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(e)) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => return Daemon::Missing { address, begin: begin::begin(client).await },
         _ => return Daemon::Silent { address },
@@ -553,13 +553,15 @@ enum Look {
 }
 
 async fn look_at(client: &Client, session: &str, id: &str, arm: u64) -> Look {
-    match ask(client, "GET", &format!("/v1/sessions/{session}"), None).await {
+    // Asked once: on Windows each further try at an address where nobody listens takes two seconds.
+    let client = client.clone().without_hints();
+    match client.read("GET", &format!("/v1/sessions/{session}"), None).await {
         Ok((200, mut s)) => match s["rules"].as_array_mut() {
             Some(rules) => rules.iter_mut().find(|r| is_that(r, id, arm)).map_or(Look::Gone, |r| Look::Rule(r.take())),
             None => Look::Unknown,
         },
         Ok((404, _)) => Look::Gone,
-        Err(_) if fault_proxy::upstream::connect_once(client.addr).await.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => Look::Nobody,
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => Look::Nobody,
         _ => Look::Unknown,
     }
 }

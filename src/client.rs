@@ -78,9 +78,9 @@ fn elsewhere(other: Option<SocketAddr>) -> String {
     other.map_or(String::new(), |a| format!(". Another zesty answers at {a}"))
 }
 
-async fn connect(addr: SocketAddr) -> Result<TcpStream> {
-    // Linux would try for two minutes. Windows would take two seconds to say that nobody here listens: `connect_once`.
-    let e = match tokio::time::timeout(std::time::Duration::from_secs(10), crate::upstream::connect_once(addr)).await {
+async fn connect(addr: SocketAddr, hint: bool) -> Result<TcpStream> {
+    // Linux would try for two minutes.
+    let e = match tokio::time::timeout(std::time::Duration::from_secs(10), TcpStream::connect(addr)).await {
         Ok(Ok(sock)) => return Ok(sock),
         Ok(Err(e)) => e,
         Err(_) => std::io::ErrorKind::TimedOut.into(),
@@ -90,7 +90,7 @@ async fn connect(addr: SocketAddr) -> Result<TcpStream> {
         std::io::ErrorKind::TimedOut => format!("what answers at {addr} isn't zesty-fault-proxy, or it hangs"), // as `stop` says
         _ => format!("{addr} can't be reached"),
     };
-    let other = elsewhere(another(addr).await);
+    let other = elsewhere(if hint { another(addr).await } else { None });
     Err(e).with_context(|| format!("{what}{other}"))
 }
 
@@ -102,13 +102,15 @@ pub struct Client {
     pub by: Option<String>,
     /// An agent's tools are: every change says so, and zesty then lets it take away only what agents made.
     pub agent: bool,
+    /// Its errors don't say where else a zesty answers: see `without_hints`.
+    no_hints: bool,
     /// The most of a reply read: `MAX_REPLY` (a field so a test can check the limit with a small one).
     max_reply: usize,
 }
 
 impl Client {
     pub fn new(addr: SocketAddr, secret: String) -> Self {
-        Self { addr, secret, by: None, agent: false, max_reply: MAX_REPLY }
+        Self { addr, secret, by: None, agent: false, no_hints: false, max_reply: MAX_REPLY }
     }
 
     /// With the secret in `dir` and no other: `$FAULT_PROXY_SECRET` may be for another daemon. None there yet: with none.
@@ -133,6 +135,11 @@ impl Client {
         Ok(Self::new(addr, secret))
     }
 
+    /// For a caller that never reads an error's words. Refused, it then doesn't look at the usual address too, which takes a second more on Windows.
+    pub fn without_hints(self) -> Self {
+        Self { no_hints: true, ..self }
+    }
+
     pub fn named(self, by: impl Into<String>) -> Self {
         Self { by: Some(by.into()), ..self }
     }
@@ -153,7 +160,7 @@ impl Client {
     }
 
     async fn exchange(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, Value)> {
-        let mut sock = connect(self.addr).await?;
+        let mut sock = connect(self.addr, !self.no_hints).await?;
         let body = body.unwrap_or("");
         // In the query and not in a header: a zesty that doesn't know it refuses, where it would pass over a header and undo.
         let mark = if !self.agent || method == "GET" { "" } else if path.contains('?') { "&agent=1" } else { "?agent=1" };
@@ -189,7 +196,7 @@ impl Client {
     /// HTTP/1.0, so the body is plain text without chunk framing, and ends with the connection. The caller sets the
     /// deadlines.
     pub async fn stream(&self, path: &str, last_event_id: Option<u64>) -> Result<(u16, BufReader<TcpStream>)> {
-        let mut sock = connect(self.addr).await?;
+        let mut sock = connect(self.addr, !self.no_hints).await?;
         let resume = last_event_id.map(|id| format!("Last-Event-ID: {id}\r\n")).unwrap_or_default();
         sock.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {}\r\n{resume}\r\n", self.addr, self.secret).as_bytes()).await?;
         let mut body = BufReader::new(sock);
