@@ -128,7 +128,7 @@ served, and prove that the app under test recovered. It has two targets:
 - the first served fault within 2 minutes of opening the app;
 - every later fault in 3 clicks: pick, arm, mark.
 
-macOS comes first, 14 or later: the app's page needs the WebKit of Safari 17. `zesty-fault-proxy` itself runs on macOS 11. Windows and Linux follow only if people ask.
+macOS comes first, 14 or later: the app's page needs the WebKit of Safari 17. `zesty-fault-proxy` itself runs on macOS 11. On Windows it builds, with an installer that no release carries yet; Linux follows only if people ask.
 
 ## Who it is for
 
