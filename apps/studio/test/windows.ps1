@@ -23,6 +23,10 @@ public static class Win {
   [DllImport("user32.dll")] static extern uint GetMenuItemID(IntPtr m, int i);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr m, uint i, StringBuilder s, int n, uint f);
   [DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr process);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Each f, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  // All the words in a window of Windows' own.
+  public static string Words(IntPtr h) { var all = new StringBuilder(); EnumChildWindows(h, (c, l) => { var s = new StringBuilder(600); GetWindowText(c, s, 600); all.Append(s).Append(" "); return true; }, IntPtr.Zero); return all.ToString(); }
   public static IntPtr Of(int id, string cls) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); var c = new StringBuilder(100); GetClassName(h, c, 100); if (p == id && c.ToString() == cls) found = h; return true; }, IntPtr.Zero);
@@ -141,6 +145,22 @@ Case 'quit with a zesty that hangs, nothing armed' {
   Start-Zesty; $a = Start-App
   [void][Win]::NtSuspendProcess((Get-Process -Id $script:zestyId).Handle)
   Send-Quit $a; Answer 'Quit'; Ends $a
+}
+Case 'undo all that was cut off is said at the next start, once' {
+  Start-Zesty; & $Zesty --session default fail GET /v1/bills 503 | Out-Null; $a = Start-App
+  Send-Quit $a
+  if (-not (Wait-Until { (In-Page "[...document.querySelectorAll('dialog[open] button')].some((b) => b.textContent.startsWith('Undo all'))") -eq 'true' } 20000)) { throw 'no "Undo all" to press' }
+  [void][Win]::NtSuspendProcess((Get-Process -Id $script:zestyId).Handle)
+  Answer 'Undo all'; Ends $a
+  $b = Start-App
+  if (-not (Wait-Until { [Win]::Of($b.Id, '#32770') -ne [IntPtr]::Zero } 8000)) { throw 'nothing is said' }
+  $said = [Win]::Words([Win]::Of($b.Id, '#32770'))
+  if ($said -notlike '*zesty-fault-proxy rules armed*') { throw "said: $said" }
+  [void][Win]::PostMessage([Win]::Of($b.Id, '#32770'), 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+  if (-not (Wait-Until { [Win]::Of($b.Id, '#32770') -eq [IntPtr]::Zero } 5000)) { throw 'the message stays' }
+  Start-Sleep 1; $b | Stop-Process -Force; $b.WaitForExit()
+  $c = Start-App; Start-Sleep 3
+  if ([Win]::Of($c.Id, '#32770') -ne [IntPtr]::Zero) { throw 'said twice' }
 }
 Remove-Item -Recurse -Force $home_, "$env:LOCALAPPDATA\dev.zesty.studio" -ErrorAction SilentlyContinue
 if ($failed) { throw "$failed failed" }

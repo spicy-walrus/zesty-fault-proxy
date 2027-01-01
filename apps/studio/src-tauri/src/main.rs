@@ -1024,6 +1024,16 @@ async fn or_say<T>(work: impl Future<Output = T>, say: impl FnOnce()) -> T {
     work.await
 }
 
+/// Beside the journal: what the next start is to say, once, of a quit that didn't hear that all was undone.
+const UNCONFIRMED: &str = "unconfirmed";
+
+/// The journal has the app's own; what others armed has no other trace here.
+fn leave_word(app: &tauri::AppHandle, all: bool) {
+    let what = if all { "all faults, those of others too, were" } else { "what it had armed was" };
+    let words = format!("Last time, zesty Studio quit before zesty confirmed that {what} undone. `zesty-fault-proxy rules armed` shows what is still armed.");
+    let _ = app.path().app_data_dir().and_then(|d| std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(UNCONFIRMED), words)).map_err(Into::into));
+}
+
 /// Undo what was armed here, then quit. `now`: without waiting for it any longer.
 #[tauri::command]
 async fn close(all: bool, now: bool, window: tauri::Window) {
@@ -1041,7 +1051,17 @@ async fn close(all: bool, now: bool, window: tauri::Window) {
         // Often there is nothing to wait for, and then a hidden window stays away.
         let undo = or_say(undo_to_quit(&client, &faults, all, waits), || _ = waits && tell("closing-waits", Value::Null));
         // Not while a phone's bad line is waited for: the window says so, and Quit again leaves.
-        let left = if cfg!(windows) && !waits { tokio::time::timeout_at(by, undo).await.unwrap_or(Left { others: Some(0), ..Left::default() }) } else { undo.await };
+        let had = all || !faults.at(&client).is_empty();
+        let left = if cfg!(windows) && !waits {
+            tokio::time::timeout_at(by, undo).await.unwrap_or_else(|_| {
+                if had {
+                    leave_word(window.app_handle(), all);
+                }
+                Left { others: Some(0), ..Left::default() }
+            })
+        } else {
+            undo.await
+        };
         if left != (Left { others: Some(0), ..Left::default() }) && tell("closing-left", json!(left)) {
             return;
         }
@@ -1367,6 +1387,17 @@ fn main() {
                 let _ = window.set_theme(Some(worn.theme()));
             }
             app.manage(worn);
+            #[cfg(windows)]
+            {
+                let word = app.path().app_data_dir()?.join(UNCONFIRMED);
+                if let Ok(words) = std::fs::read_to_string(&word) {
+                    // Gone only once it was closed: else it is said again.
+                    std::thread::spawn(move || {
+                        zesty_windows::tell("zesty Studio", &words);
+                        let _ = std::fs::remove_file(word);
+                    });
+                }
+            }
             let journal = Journal::open(&app.path().app_data_dir()?.join("armed")).unwrap_or_default();
             let earlier = journal.entries.iter().map(|e| e.id.clone()).collect();
             app.manage(Faults { earlier: Mutex::new(earlier), journal: Mutex::new(journal), ..Default::default() });

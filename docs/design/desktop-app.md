@@ -71,7 +71,7 @@ stops being JSON.
 - An answer that no longer looks like the edited one is passed on as it is. The window says where they differ, and waits for a newer one to edit.
 - It has an id of the app's own, so nobody else's change takes its place, and it takes nobody else's.
 
-**On Windows** the X hides the window at once, and the first time Windows says where the app is. A second start shows the window of the first. What was told to quit is gone within 5 seconds, also when zesty hangs; what couldn’t be undone stays in the journal. The one wait is for a phone’s bad line, which the window shows. `apps/studio/test/windows.ps1` tries this with the built app.
+**On Windows** the X hides the window at once, and the first time Windows says where the app is. A second start shows the window of the first. What was told to quit is gone within 5 seconds, also when zesty hangs; what couldn’t be undone stays in the journal, and the next start says once that zesty hadn’t confirmed it. The one wait is for a phone’s bad line, which the window shows. `apps/studio/test/windows.ps1` tries this with the built app.
 
 **Quitting undoes it, closing the window doesn't.** With its window closed the app goes on in the menu bar, where the icon shows what is armed; the first time it says so. Quit
 takes back every fault this copy of the app armed, and asks first if one is still waiting, or if others have one armed: nothing would show that any more, so it names them and offers
