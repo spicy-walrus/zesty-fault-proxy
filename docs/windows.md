@@ -81,6 +81,9 @@ curl.exe -s -o NUL -w "%{http_code}\n" http://127.0.0.1:8790/v1/health    # 401:
 
 ## The Windows program's trust (not released)
 
+Zesty opens the user's and the machine's certificate stores read-only. If it can't read which roots Windows distrusts,
+it warns at startup and uses only the Windows roots for the system trust list.
+
 It builds from source and nothing is handed out. To a real server it trusts Windows' roots and Mozilla's, as Windows fetches a root only once a program of its own needs it. Not trusted: a certificate in "Untrusted Certificates" that is a root, and a root that Windows keeps with all purposes off or without the one for servers. A certificate in between, or of a single site, that stands in "Untrusted Certificates" is still accepted. Microsoft's own automatic list of the distrusted isn't read; Mozilla's list leaves out what Mozilla distrusts.
 
 ## When you're done

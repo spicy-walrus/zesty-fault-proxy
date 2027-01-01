@@ -107,6 +107,17 @@ async fn upstream(scope: &rama::graceful::Scope, connections: Arc<AtomicUsize>, 
                     let lost = lost.clone();
                     async move {
                         let before = counter.fetch_add(1, Ordering::SeqCst);
+                        if req.uri().request_target() == "/tls-group" {
+                            use rama::extensions::{Extensions, ExtensionsRef, Ingress};
+                            use rama::tls::{ProtocolVersion, SupportedGroup, client::NegotiatedTlsParameters};
+                            let ingress = req.extensions().get_ref::<Ingress<Extensions>>().unwrap();
+                            let tls = ingress.0.get_ref::<NegotiatedTlsParameters>().unwrap();
+                            let label = match (tls.protocol_version, tls.algorithms.key_exchange_group) {
+                                (ProtocolVersion::TLSv1_3, Some(SupportedGroup::X25519MLKEM768)) => "TLS 1.3 X25519MLKEM768".to_owned(),
+                                other => format!("{other:?}"),
+                            };
+                            return Ok::<_, Infallible>(Response::new(Body::from(label)));
+                        }
                         if req.uri().request_target().starts_with("/never") {
                             std::future::pending::<()>().await; // it has the request, and no answer comes
                         }
@@ -403,6 +414,21 @@ async fn unmatched_requests_are_forwarded_upstream() {
     let resp = https(&h, &h.proxy_ca, &get("/v1/bills?page=2")).await.unwrap();
     assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
     assert!(resp.contains(r#""path":"/v1/bills?page=2""#), "{resp}");
+    assert_eq!(h.upstream_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn both_verified_tls_connections_negotiate_hybrid_key_exchange() {
+    let (up, _) = connect_proxy().await;
+    let h = harness_full(TARGET, true, Some(up.to_string()), Verify::UpstreamCa).await;
+    let mut tls = tls_via(h.proxy, h.upstream_port, &h.proxy_ca).await.unwrap();
+    let client = &tls.get_ref().1;
+    assert_eq!(client.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_3));
+    assert_eq!(client.negotiated_key_exchange_group().unwrap().name(), rustls::NamedGroup::X25519MLKEM768);
+    tls.write_all(get("/tls-group").as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    soon(tls.read_to_string(&mut reply)).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200") && reply.contains("TLS 1.3 X25519MLKEM768"), "{reply}");
     assert_eq!(h.upstream_hits.load(Ordering::SeqCst), 1);
 }
 
