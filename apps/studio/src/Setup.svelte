@@ -299,7 +299,7 @@
     border-radius: 9px;
     padding: 7px 12px;
     background: var(--win);
-    font: 500 14px/1.5 "JetBrains Mono", ui-monospace, monospace;
+    font: 500 14px/1.5 var(--mono);
     font-variant-ligatures: none;
     white-space: pre-wrap;
     overflow-wrap: anywhere;

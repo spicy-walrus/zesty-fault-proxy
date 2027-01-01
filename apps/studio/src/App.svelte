@@ -138,7 +138,7 @@
     border-top: 3px solid var(--brand);
     background: var(--win);
     color: var(--text);
-    font: 14px/1.5 Inter, system-ui, sans-serif;
+    font: 14px/1.5 var(--font);
   }
   main {
     display: flex;
@@ -226,7 +226,7 @@
   }
   :global(dd),
   :global(code) {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: var(--mono);
     font-size: 13px;
   }
   :global(code) {
@@ -247,7 +247,7 @@
     padding: 0 14px;
     background: var(--panel);
     color: var(--text);
-    font: 600 14px/1 Inter, system-ui, sans-serif;
+    font: 600 14px/1 var(--font);
     white-space: nowrap;
     cursor: pointer;
     transition: transform 0.16s cubic-bezier(0.3, 1.6, 0.5, 1), border-color 0.16s, color 0.16s;
@@ -336,7 +336,7 @@
       linear-gradient(var(--brand), var(--brand)) bottom / 100% 0 no-repeat,
       var(--panel);
     color: var(--text);
-    font: 600 14px Inter, system-ui, sans-serif;
+    font: 600 14px var(--font);
     text-overflow: ellipsis;
     cursor: pointer;
     transition: background-size 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.16s, color 0.16s;

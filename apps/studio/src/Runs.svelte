@@ -234,7 +234,7 @@
     border-radius: 10px;
     padding: 12px 14px;
     background: var(--side);
-    font: 12.5px/1.55 "JetBrains Mono", ui-monospace, monospace;
+    font: 12.5px/1.55 var(--mono);
     white-space: pre-wrap;
   }
   pre + .quiet {
@@ -254,11 +254,11 @@
   table {
     width: 100%;
     border-collapse: collapse;
-    font: 13px "JetBrains Mono", ui-monospace, monospace;
+    font: 13px var(--mono);
   }
   th {
     color: var(--muted);
-    font: 13px Inter, system-ui, sans-serif;
+    font: 13px var(--font);
     text-align: left;
   }
   td,

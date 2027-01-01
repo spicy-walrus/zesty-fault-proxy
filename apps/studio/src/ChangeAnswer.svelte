@@ -241,7 +241,7 @@
     resize: none;
     background: var(--win);
     color: var(--text);
-    font: 12.5px/1.55 "JetBrains Mono", ui-monospace, monospace;
+    font: 12.5px/1.55 var(--mono);
     tab-size: 2;
   }
   .will {
@@ -257,6 +257,6 @@
     overflow: auto;
     padding: 0;
     list-style: none;
-    font: 12.5px/1.5 "JetBrains Mono", ui-monospace, monospace;
+    font: 12.5px/1.5 var(--mono);
   }
 </style>

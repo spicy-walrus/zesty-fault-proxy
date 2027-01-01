@@ -37,8 +37,10 @@
   const COLUMNS = $derived([...(when ? ["When"] : []), "Outcome", "Method", ...(hosts ? ["Host"] : []), PATH, "Status", ...(tight ? [] : ["Time"])]);
   // How many characters of a path fit: they are all as wide as each other, whichever of the fonts there is.
   const pen = document.createElement("canvas").getContext("2d")!;
-  pen.font = '12px "JetBrains Mono", ui-monospace, monospace';
-  const wide = pen.measureText("0".repeat(100)).width / 100;
+  const face = `12px ${getComputedStyle(document.documentElement).getPropertyValue("--mono")}`; // a canvas knows no var()
+  const measured = () => ((pen.font = face), pen.measureText("0".repeat(100)).width / 100);
+  let wide = $state(measured());
+  void document.fonts.load(face).then(() => (wide = measured())); // until our font is there, another one is measured
   let pathWidth = $state(0);
   const room = $derived(Math.max(8, Math.floor(pathWidth / wide)));
 
@@ -237,7 +239,7 @@
     color: var(--muted);
   }
   .row:not(.head) > span:not(.outcome) {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: var(--mono);
   }
   .head {
     position: sticky;
@@ -251,7 +253,7 @@
     border: 1px solid var(--muted);
     border-radius: 6px;
     padding: 1px 6px;
-    font: 600 11px Inter, system-ui, sans-serif;
+    font: 600 11px var(--font);
   }
   .yours {
     border-color: var(--edge);

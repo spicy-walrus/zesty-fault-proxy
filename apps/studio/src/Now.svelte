@@ -290,7 +290,7 @@
     padding: 0 12px;
     background: var(--side);
     color: var(--text);
-    font: 14px Inter, system-ui, sans-serif;
+    font: 14px var(--font);
   }
   .found {
     margin-top: 8px;

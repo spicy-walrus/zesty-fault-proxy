@@ -1,8 +1,13 @@
+@import "@fontsource-variable/source-code-pro/wght.css";
+/* In the app itself, as it asks nobody on the internet. Allo's own style sheet would bring its italics along, which no page uses. */
+@font-face { font-family: Allo; src: url("allo-font/fonts/webfonts/AlloVariableFriendly.woff2") format("woff2"); font-weight: 100 900; }
 /* Every colour of the app, once: 12 moods and 4 editions, from docs/design/desktop-app.md. A mood colours all that stands in the element that has it, an
    edition the brand. test/look.test.ts does the sums for all 48. */
 :root,
 [data-mood] {
   color-scheme: dark;
+  --font: Allo, system-ui, sans-serif;
+  --mono: "Source Code Pro Variable", ui-monospace, monospace;
   /* Words on the brand, and on what is armed. */
   --ink: #1a1206;
   /* A meaning, not the brand. */

@@ -222,7 +222,7 @@
     padding: 0 10px;
     background: var(--win);
     color: var(--text);
-    font: 13px "JetBrains Mono", ui-monospace, monospace;
+    font: 13px var(--mono);
   }
   .will {
     border-left: 3px solid var(--edge);
