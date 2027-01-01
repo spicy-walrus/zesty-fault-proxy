@@ -438,9 +438,12 @@
   }
 
   async function close() {
+    const was = panel;
     panel = "";
     await tick(); // the sheet may have covered the list
-    list.focus();
+    // Appearance came from the button of the status, and goes back to it.
+    if (was === "look") document.querySelector<HTMLButtonElement>("button.now")!.focus();
+    else list.focus();
   }
 
   const change = (id: string, to: Partial<Armed>) => (faults = faults.map(a => (a.id === id ? { ...a, ...to } : a)));

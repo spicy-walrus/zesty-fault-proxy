@@ -1,3 +1,4 @@
 # Next release
 
 Collected while merging. Short and for people; what only we notice doesn't go in.
+- Appearance has four more moods, Blueberry and Chilli, dark and light, and "Same as the Mac": a light mood and a dark one, as the Mac says. The Dock's icon wears it while the app runs.

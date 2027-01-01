@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { DARK, EDITIONS, LIGHT } from "../src/look.ts";
+import { DARK, EDITIONS, LIGHT, follow, pick, shown, type Look } from "../src/look.ts";
 
 const style = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8").split("<style>")[1] ?? "";
 const files = readdirSync(new URL("../src", import.meta.url)).filter(f => f.endsWith(".svelte"));
@@ -40,7 +40,7 @@ test("words, edges and signs are seen on every ground", () => {
   // Those that are written beside their words.
   const tints = [...new Set(files.flatMap(f => [...style(f).matchAll(/background: (color-mix\(.+?\)\));/g)].map(m => m[1]!)))];
   assert.equal(tints.length, 3, tints.join());
-  assert.equal(LOOKS.length, 48);
+  assert.equal(LOOKS.length, 64);
   for (const { name, light: is, values } of LOOKS) {
     const of = (text: string) => colour(text, values);
     for (const on of [...grounds, ...tints]) {
@@ -48,6 +48,7 @@ test("words, edges and signs are seen on every ground", () => {
       for (const sign of ["edge", "danger", "teal"]) assert.ok(contrast(of(`var(--${sign})`), of(on)) >= 3, `${name}: ${sign} on ${on}`);
     }
     for (const [word, on] of [["on", "accent"], ["ink", "brand"], ["ink", "armed"]]) assert.ok(contrast(of(`var(--${word})`), of(`var(--${on})`)) >= 4.5, `${name}: ${word} on ${on}`);
+    for (const outcome of ["fwd", "srv", "thr", "blk", "fal"]) assert.ok(contrast(of(`var(--${outcome})`), of("var(--win)")) >= 3, `${name}: ${outcome} on win, ${contrast(of(`var(--${outcome})`), of("var(--win)")).toFixed(2)}`);
     assert.deepEqual([values["color-scheme"], light(of("var(--win)")) > light(of("var(--text)"))], [is ? "light" : "dark", is], `${name} is what its group says`);
   }
   assert.equal(contrast("#000000", "#ffffff"), 21);
@@ -65,8 +66,17 @@ test("a field has an edge that is seen", () => {
 });
 
 test("every mood and edition that can be chosen is there, and no other", () => {
-  const there = (what: string) => [...look.matchAll(new RegExp(`\\[data-${what}="(\\w+)"\\] \\{`, "g"))].map(m => m[1]!).sort();
+  const there = (what: string) => [...look.matchAll(new RegExp(`\\[data-${what}="([\\w-]+)"\\] \\{`, "g"))].map(m => m[1]!).sort();
   assert.deepEqual([there("mood"), there("edition")], [[...Object.keys(DARK), ...Object.keys(LIGHT)].sort(), Object.keys(EDITIONS).sort()]);
   const all = readFileSync(new URL("../../../docs/design/desktop-app.md", import.meta.url), "utf8").toLowerCase();
   for (const name of [...Object.values(DARK), ...Object.values(LIGHT), ...Object.values(EDITIONS)]) assert.ok(all.includes(`| ${name.toLowerCase()} |`), name);
+});
+
+test("with Same as the Mac a click fills its own place, and unticked what is seen stays", () => {
+  const cream: Look = { mood: "cream", edition: "lime" };
+  const both = follow(cream, true, true);
+  assert.deepEqual([both.pair, shown(both, false), shown(both, true)], [["cream", "dark"], "cream", "dark"]);
+  assert.deepEqual(follow({ mood: "rust", edition: "lime" }, true, false).pair, ["cream", "rust"]);
+  assert.deepEqual([pick(both, "paper").pair, pick(both, "chilli-dark").pair, pick(cream, "paper").mood], [["paper", "dark"], ["cream", "chilli-dark"], "paper"]);
+  assert.deepEqual(follow(both, false, true), { mood: "dark", edition: "lime" });
 });
