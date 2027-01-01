@@ -110,7 +110,7 @@ impl Picture {
 
     fn color(&self, part: &Part) -> [u8; 3] {
         match part {
-            _ if self.templated() => [0; 3],
+            _ if self.templated() => if cfg!(target_os = "macos") { [0; 3] } else { [128, 128, 132] }, // only macOS colours it
             Part::Brand => self.brand,
             Part::Orange => ORANGE,
             Part::Deep => DEEP,
@@ -320,7 +320,9 @@ mod tests {
             if matches!(p.shows, Shows::Armed(_)) {
                 assert_eq!((plain.drawn().rgba(), plain.templated()), (p.drawn().rgba(), false), "{p:?}");
             } else {
-                assert_eq!((colors(plain), plain.templated()), (BTreeSet::from([[0; 3]]), true), "{p:?}");
+                // Only macOS colours a template; elsewhere black would be lost on a dark taskbar.
+                let ink = if cfg!(target_os = "macos") { [0; 3] } else { [128, 128, 132] };
+                assert_eq!((colors(plain), plain.templated()), (BTreeSet::from([ink]), true), "{p:?}");
             }
         }
     }
