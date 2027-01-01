@@ -482,6 +482,8 @@ before it draws anything. With **Same as the Mac** a light mood and a dark one a
 | `--blk` | `#D62839` | `#A8102C` |
 | `--fal` | `#C04FB0` | `#86268C` |
 
+Where a colour falls short of 3:1 on a mood's window, that mood alone has its own: Blueberry light `--fwd` `#0F9785` and `--srv` `#C47400`, Chilli light `--srv` `#CA7700`, Sunset `--srv` `#CE7A00`, Graphite `--blk` `#DC4857` and `--fal` `#C153B2`.
+
 ### Moods: surfaces
 
 | Mood | `--bg` | `--win` | `--panel` | `--side` | `--line` | `--field` | `--sel` |

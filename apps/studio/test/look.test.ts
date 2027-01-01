@@ -48,6 +48,7 @@ test("words, edges and signs are seen on every ground", () => {
       for (const sign of ["edge", "danger", "teal"]) assert.ok(contrast(of(`var(--${sign})`), of(on)) >= 3, `${name}: ${sign} on ${on}`);
     }
     for (const [word, on] of [["on", "accent"], ["ink", "brand"], ["ink", "armed"]]) assert.ok(contrast(of(`var(--${word})`), of(`var(--${on})`)) >= 4.5, `${name}: ${word} on ${on}`);
+    for (const outcome of ["fwd", "srv", "thr", "blk", "fal"]) assert.ok(contrast(of(`var(--${outcome})`), of("var(--win)")) >= 3, `${name}: ${outcome} on win, ${contrast(of(`var(--${outcome})`), of("var(--win)")).toFixed(2)}`);
     assert.deepEqual([values["color-scheme"], light(of("var(--win)")) > light(of("var(--text)"))], [is ? "light" : "dark", is], `${name} is what its group says`);
   }
   assert.equal(contrast("#000000", "#ffffff"), 21);
