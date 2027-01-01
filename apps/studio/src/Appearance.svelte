@@ -34,7 +34,7 @@
   </fieldset>
 {/snippet}
 
-<label class="switch"><strong>Same as the Mac</strong><input type="checkbox" role="switch" checked={!!now.pair} onchange={e => void choose(follow(now, e.currentTarget.checked, macDark()))} /></label>
+<label class="switch"><strong>Same as the Mac</strong><input {@attach box => box.focus()} type="checkbox" role="switch" checked={!!now.pair} onchange={e => void choose(follow(now, e.currentTarget.checked, macDark()))} /></label>
 {#if now.pair}<p class="quiet">One light mood and one dark one: the Mac says which is seen.</p>{/if}
 {@render moods("Dark moods", DARK, 1)}
 {@render moods("Light moods", LIGHT, 0)}

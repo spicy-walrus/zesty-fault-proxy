@@ -339,6 +339,18 @@ test("with Same as the Mac the window turns with the Mac, between the two moods 
   expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "dark", edition: "orange", pair: ["cream", "blueberry-dark"] });
 });
 
+test("Appearance takes the focus when it opens, and gives it back to the button it came from", async ({ page }) => {
+  await open(page, [HOST]);
+  const status = page.getByRole("button", { name: "Running" });
+  await status.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Appearance…" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("switch", { name: "Same as the Mac" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(status).toBeFocused();
+});
+
 test("the window starts in the mood that was kept, before anything is drawn", async ({ page }) => {
   await page.addInitScript(() => {
     new MutationObserver((_, watch) => {
