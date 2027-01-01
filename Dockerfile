@@ -1,6 +1,6 @@
 # zesty-fault-proxy for CI and services in containers: docs/containers.md. The CA and the control secret are made at first
 # start in the /data volume, never in the image.
-FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+FROM rust:1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake make libclang-dev && rm -rf /var/lib/apt/lists/*
 # Writes the list of crates into the program: docs/install.md.
 RUN cargo install cargo-auditable --version 0.7.8 --locked
