@@ -3,10 +3,9 @@
 //! Each copy has a file of its own and holds its lock while it runs. The system lets go of the lock when the copy ends,
 //! however it ends, so a file that can be locked was left behind, and one that can't belongs to a copy that is still open.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::net::SocketAddr;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::Wanted;
@@ -44,6 +43,27 @@ enum Line {
     NotKeeping(Kept),
 }
 
+/// For this user alone, and what is missing above it too.
+#[cfg(unix)]
+fn folder(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+#[cfg(windows)]
+fn folder(dir: &Path) -> std::io::Result<()> {
+    fault_proxy::private::folder(dir) // refused if others may get at it
+}
+
+/// To read and add to, made if it is missing. On Windows a new file gets the rights of its folder.
+fn private(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
 #[derive(Default)]
 pub struct Journal {
     /// None: nothing can be written there. Closing the app still undoes its faults, a crash doesn't.
@@ -55,8 +75,7 @@ pub struct Journal {
 impl Journal {
     /// This copy's journal, with what copies that are gone left behind.
     pub fn open(dir: &Path) -> std::io::Result<Self> {
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        let private = |path: &Path| OpenOptions::new().read(true).append(true).create(true).mode(0o600).open(path);
+        folder(dir)?;
         // One copy at a time, or one could take over a file that another has made and not locked yet.
         let turn = private(&dir.join("opening"))?;
         turn.lock()?;
@@ -236,6 +255,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn nothing_is_left_on_disk_when_all_was_undone_and_what_is_there_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = Dir::new("private");
@@ -246,6 +266,23 @@ mod tests {
         journal.gone("studio-1");
         drop(journal);
         assert_eq!(dir.files(), Vec::<PathBuf>::new());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nothing_is_left_on_disk_when_all_was_undone_and_only_this_user_may_get_at_what_is_there() {
+        let dir = Dir::new("private");
+        let mut journal = Journal::open(&dir.0).unwrap();
+        journal.armed(entry("studio-1", 7));
+        fault_proxy::private::only_mine(&dir.0).unwrap();
+        fault_proxy::private::only_mine(&dir.files()[0]).unwrap();
+        journal.gone("studio-1");
+        drop(journal);
+        assert_eq!(dir.files(), Vec::<PathBuf>::new());
+        // A folder that everybody signed in may change gets no journal: they could put an undo there, or read what was armed.
+        let out = std::process::Command::new("icacls").arg(&dir.0).args(["/grant", "*S-1-5-11:(OI)(CI)M"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(Journal::open(&dir.0).is_err());
     }
 
     #[test]

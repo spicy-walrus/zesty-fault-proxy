@@ -7056,6 +7056,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "zesty-dock",
+ "zesty-windows",
 ]
 
 [[package]]

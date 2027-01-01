@@ -49,7 +49,9 @@ mod os {
     use schannel::cert_context::ValidUses;
     use schannel::cert_store::CertStoreBuilder;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
+    use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_BUFFER_OVERFLOW, GetLastError, WAIT_OBJECT_0, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
     use windows_sys::Win32::NetworkManagement::IpHelper::{FIXED_INFO_W2KSP1, GetNetworkParams};
     use windows_sys::Win32::Networking::WinSock::{SIO_TCP_INITIAL_RTO, SOCKET, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS, WSAIoctl};
     use windows_sys::Win32::Security::Authorization::{
@@ -259,6 +261,45 @@ mod os {
         // SAFETY: an open socket, a struct that lives until the call is over and its size, a place for a number; nothing goes on after the call.
         let r = unsafe { WSAIoctl(socket.as_raw_socket() as SOCKET, SIO_TCP_INITIAL_RTO, (&raw const once).cast(), size_of_val(&once) as u32, null_mut(), 0, &mut len, null_mut(), None) };
         if r == 0 { Ok(()) } else { Err(Error::last_os_error()) }
+    }
+
+    /// A message of Windows' own, which stays until the person closes it: call it from a thread that may wait.
+    pub fn tell(title: &str, words: &str) {
+        let (Ok(title), Ok(words)) = (wide(title), wide(words)) else { return };
+        // SAFETY: two texts that end with a zero and live until the call is over; no window owns the message.
+        unsafe { MessageBoxW(null_mut(), words.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND) };
+    }
+
+    /// Held by the first copy of a program in this sign-in, to hear of each later one.
+    pub struct First(usize);
+
+    /// The first to ask by this name gets `Some`. Any later one gets `None`, and the first has been told by then.
+    pub fn first(name: &str) -> Result<Option<First>> {
+        let name = wide(name)?;
+        // SAFETY: no attributes of our own, a text that ends with a zero and lives until the call is over.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+        if event.is_null() {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: asks for the error of the call just made.
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return Ok(Some(First(event as usize))); // never closed: it names this copy for as long as it runs
+        }
+        // SAFETY: the handle that was just opened; the first may bring its window to the front, which only we, the one just started, may allow.
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+            SetEvent(event);
+            CloseHandle(event);
+        }
+        Ok(None)
+    }
+
+    impl First {
+        /// Waits for the next later copy. False: nothing more can be heard.
+        pub fn another(&self) -> bool {
+            // SAFETY: the handle is open for as long as the process.
+            unsafe { WaitForSingleObject(self.0 as HANDLE, INFINITE) == WAIT_OBJECT_0 }
+        }
     }
 
     /// The first DNS server that Windows asks itself. It names those with an IPv4 address only.
