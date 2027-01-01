@@ -1,8 +1,8 @@
 name: Release
 # Push a tag like v0.2.0: builds zesty-fault-proxy for macOS (Apple silicon), Linux and Windows (x86_64) and attaches the archives
 # and their SHA-256 sums to a GitHub release, then a Docker image for both kinds of Linux to ghcr.io, and puts the npm client in
-# npm's waiting area. Only GitHub's own actions. Each job's token can do one thing: the release job writes releases, image-tags
-# writes packages, the npm job proves to npm which workflow it is, those that build only read.
+# npm's waiting area. Only GitHub's own actions. Each job's token does its own part: the release job writes releases and signs where the
+# archives were built, image-tags writes packages and signs the image, the npm job proves to npm which workflow it is, those that build only read.
 # Before the tag, when the version in Cargo.toml goes up: run `cargo update fault-proxy` in apps/studio/src-tauri too, or the
 # app's check refuses its old Cargo.lock.
 on:
@@ -82,7 +82,7 @@ jobs:
             name="$prefix-${GITHUB_REF_NAME}-${{ matrix.target }}"
             mkdir "$name"
             # The README links into these: ship them, so its links work from the tarball too.
-            cp -R target/release/zesty-fault-proxy README.md LICENSE-MIT LICENSE-APACHE SECURITY.md docs examples schema adapters skills "$name/"
+            cp -R target/release/zesty-fault-proxy README.md LICENSE-MIT LICENSE-APACHE SECURITY.md CONTRIBUTING.md docs examples schema adapters skills "$name/"
             ln "$name/zesty-fault-proxy" "$name/fault-proxy" # old name; a hard link: each goes on working when the other is left behind
             tar czf "$name.tar.gz" "$name"
             shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
@@ -96,12 +96,19 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
-    permissions: { contents: write }
+    permissions: { contents: write, id-token: write, attestations: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: "{aarch64,x86_64}-*", merge-multiple: true, path: archives }
+      # GitHub signs that a workflow of this repository built each archive, and from which commit. The sum beside a file says nothing of that.
+      # To check one: `gh attestation verify` (docs/install.md).
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            archives/*.tar.gz
+            archives/*.zip
       # Its text is docs/releases/VERSION.md, with links that also lead somewhere from there. Without that file there is no release: a test looks for it
       # before the tag. One with a dash (v0.7.0-beta) is a trial: GitHub doesn't call it the latest.
       - run: |
@@ -147,11 +154,12 @@ jobs:
     # Both are pushed, then one name for the two: `docker pull` takes the right one. `latest` moves only to the highest version, and never to a trial.
     needs: [release, image] # no image of a version whose tests or release failed
     runs-on: ubuntu-latest
-    permissions: { packages: write }
+    permissions: { packages: write, id-token: write, attestations: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { pattern: "image-*", merge-multiple: true }
-      - run: |
+      - id: pushed
+        run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/$GITHUB_REPOSITORY"; v="${GITHUB_REF_NAME#v}"
           for arch in amd64 arm64; do docker load -i "image-$arch.tar"; docker push "$image:$v-$arch"; done
@@ -160,7 +168,11 @@ jobs:
           names=(-t "$image:$v"); [ "$v" != "$highest" ] || names+=(-t "$image:latest")
           docker buildx imagetools create "${names[@]}" "$image:$v-amd64" "$image:$v-arm64"
           docker buildx imagetools inspect "$image:$v"
+          echo "digest=$(docker buildx imagetools inspect "$image:$v" --format '{{json .Manifest}}' | jq -er .digest)" >> "$GITHUB_OUTPUT"
         env: { GH_TOKEN: "${{ github.token }}" }
+      # The same word for the image, by the digest that both tags stand for.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: { subject-name: "ghcr.io/${{ github.repository }}", subject-digest: "${{ steps.pushed.outputs.digest }}" }
   # The npm client. Nobody can install it until its owner approves it on npmjs.com, or with `npm stage approve ID`. No token is
   # stored: npm trusts this workflow by name (the package's settings, Trusted publishing). It adds the proof of where it was built.
   npm:

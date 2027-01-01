@@ -36,6 +36,12 @@ only gives an error, which says nothing about the file:
 gh release verify-asset $v $n.tar.gz --repo spicy-walrus/zesty-fault-proxy
 ```
 
+**Was it built from this repository?** From 0.7.2 on GitHub signs where each archive and the Docker image were built, and `gh` checks that (for the image: `oci://ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2` in place of the file):
+
+```sh
+gh attestation verify $n.tar.gz --repo spicy-walrus/zesty-fault-proxy
+```
+
 **Is a fault known in one of its libraries?** From 0.6 on the program carries the list of them. This asks what is known today, also years later:
 
 ```sh

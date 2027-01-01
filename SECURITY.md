@@ -8,7 +8,7 @@ without journaling it.
 **On a computer that several people use,** don't leave the desktop app or an agent running while zesty-fault-proxy is off: another user who takes its control port then gets the control secret. To make a new one, stop zesty-fault-proxy,
 delete `control-secret` in its folder (`~/.config/fault-proxy`) and start it again. What was started before has to read the new one.
 
-Report privately through GitHub: **Security → Report a vulnerability** on this repository. Please don't open
+Report privately: [report a vulnerability](https://github.com/spicy-walrus/zesty-fault-proxy/security/advisories/new) (**Security → Report a vulnerability** on this repository). Please don't open
 a public issue for a security problem.
 
 Supported: the latest release (binaries on the Releases page, each with a SHA-256 sum) and `main`. Fixes go
