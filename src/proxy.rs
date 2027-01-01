@@ -1167,12 +1167,7 @@ async fn handle(req: Request, host: String, port: u16, at: Option<String>, share
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
                 // Not `served`: the app gets nothing that the rule describes, and a dropped connection would look like a planned one.
-                let made = if answer.body_file.is_some() {
-                    let dir = shared.config.rules_dir.clone();
-                    tokio::task::spawn_blocking(move || respond(&answer, &dir)).await.unwrap_or_else(|e| Err(e.into())) // it may lie on a slow disk
-                } else {
-                    respond(&answer, &shared.config.rules_dir)
-                };
+                let made = respond_off_thread(answer, shared.config.rules_dir.clone(), respond).await;
                 let (resp, outcome, reason) = match made {
                     Ok(resp) => (resp, "served", None),
                     Err(e) => {
@@ -1352,6 +1347,17 @@ fn fail_name(kind: FailKind) -> &'static str {
         FailKind::SlowBody => "slow_body",
         FailKind::Malformed => "malformed",
         FailKind::Cut => "cut",
+    }
+}
+
+async fn respond_off_thread<F>(answer: Answer, rules_dir: PathBuf, read: F) -> Result<Response>
+where
+    F: FnOnce(&Answer, &Path) -> Result<Response> + Send + 'static,
+{
+    if answer.body_file.is_some() {
+        tokio::task::spawn_blocking(move || read(&answer, &rules_dir)).await.unwrap_or_else(|e| Err(e.into()))
+    } else {
+        read(&answer, &rules_dir)
     }
 }
 
@@ -2046,27 +2052,35 @@ mod tests {
         assert!(futures_util::FutureExt::now_or_never(pause(Duration::from_millis(1))).is_none());
     }
 
-    /// A file on a slow disk keeps no other request waiting. A pipe plays that disk: whoever reads it waits until somebody writes.
-    #[cfg(unix)] // Windows has no pipe with a place in a folder
+    /// A slow fixture read keeps no other request waiting; the watchdog ends the stand-in wait even if this runs inline.
     #[tokio::test]
     async fn a_file_that_takes_long_to_read_holds_nobody_else_up() {
         let dir = tempfile::tempdir().unwrap();
-        let pipe = dir.path().join("slow.json");
-        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-        let doc = crate::rules::parse("version: 1\ntargets: [h.test]\nrules: [{ match: { path: /slow }, respond: { status: 200, body_file: slow.json } }, { match: {}, respond: { status: 201 } }]\n").unwrap();
+        std::fs::write(dir.path().join("slow.json"), "{}").unwrap();
+        let doc = crate::rules::parse("version: 1\ntargets: [h.test]\nrules: [{ match: {}, respond: { status: 201 } }]\n").unwrap();
         let ca = Arc::new(Ca::from_pem(&crate::ca::generate_pem("slow disk CA").unwrap()).unwrap());
         let shared = Arc::new(Shared::new(Sessions::new(&doc, 1, Instant::now()).unwrap(), ca, ProxyConfig { rules_dir: dir.path().into(), ..Default::default() }, rama::graceful::Scope::new().clone_weak()));
-        let ask = |path: &str| {
-            let client = Client { source: "203.0.113.1".parse().unwrap(), wireguard_peer: None, port: None };
-            handle(Request::builder().uri(path).body(Body::empty()).unwrap(), "h.test".into(), 443, None, shared.clone(), (client, None), Arc::default())
-        };
         let (done, other_is_done) = std::sync::mpsc::channel();
-        // Without that word the disk answers after 5 seconds, so that this ends.
-        let disk = std::thread::spawn(move || { let word = other_is_done.recv_timeout(Duration::from_secs(5)); std::fs::write(pipe, "{}").unwrap(); word });
-        let other = async { let status = ask("/other").await.unwrap().status(); let _ = done.send(()); status };
-        let (slow, other) = tokio::join!(ask("/slow"), other);
+        let (release, released) = std::sync::mpsc::channel();
+        let disk = std::thread::spawn(move || {
+            let other_finished = other_is_done.recv_timeout(Duration::from_secs(1)).is_ok();
+            let _ = release.send(());
+            other_finished
+        });
+        let answer = Answer { status: Some(200), body_file: Some("slow.json".into()), ..Default::default() };
+        let slow = respond_off_thread(answer, dir.path().to_path_buf(), move |answer, root| {
+            let _ = released.recv_timeout(Duration::from_secs(2));
+            respond(answer, root)
+        });
+        let other = async {
+            let client = Client { source: "203.0.113.1".parse().unwrap(), wireguard_peer: None, port: None };
+            let status = handle(Request::builder().uri("/other").body(Body::empty()).unwrap(), "h.test".into(), 443, None, shared, (client, None), Arc::default()).await.unwrap().status();
+            let _ = done.send(());
+            status
+        };
+        let (slow, other) = tokio::join!(slow, other);
         assert_eq!((slow.unwrap().status().as_u16(), other.as_u16()), (200, 201));
-        assert!(disk.join().unwrap().is_ok(), "the other request waited for the file");
+        assert!(disk.join().unwrap(), "the other request waited for the file");
     }
 
     /// Only what is half sent counts, for each address, and nothing of this machine's own.
