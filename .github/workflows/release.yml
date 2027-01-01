@@ -176,6 +176,7 @@ jobs:
   # The npm client. Nobody can install it until its owner approves it on npmjs.com, or with `npm stage approve ID`. No token is
   # stored: npm trusts this workflow by name (the package's settings, Trusted publishing). It adds the proof of where it was built.
   npm:
+    if: ${{ !contains(github.ref_name, '-') }} # a trial doesn't go to npm
     needs: release
     runs-on: ubuntu-latest
     permissions: { contents: read, id-token: write }
