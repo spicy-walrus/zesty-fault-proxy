@@ -40,7 +40,7 @@ jobs:
             name="$prefix-${GITHUB_REF_NAME}-${{ matrix.target }}"
             mkdir "$name"
             # The README links into these: ship them, so its links work from the tarball too.
-            cp -R target/release/zesty-fault-proxy README.md LICENSE-MIT LICENSE-APACHE SECURITY.md docs examples schema adapters skills "$name/"
+            cp -R target/release/zesty-fault-proxy README.md LICENSE-MIT LICENSE-APACHE SECURITY.md CONTRIBUTING.md docs examples schema adapters skills "$name/"
             ln "$name/zesty-fault-proxy" "$name/fault-proxy" # old name; a hard link: each goes on working when the other is left behind
             tar czf "$name.tar.gz" "$name"
             shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"

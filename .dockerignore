@@ -1,5 +1,7 @@
 *
 !Cargo.toml
+!LICENSE-MIT
+!LICENSE-APACHE
 !Cargo.lock
 !src
 !vendor
