@@ -18,7 +18,7 @@ brew install spicy-walrus/tap/zesty-fault-proxy                   # Apple silico
 docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.1    # or in containers and CI
 ```
 
-[By hand, from source, or from an older version](docs/install.md) · [The Docker guide](docs/containers.md) · [On Windows, through WSL 2](docs/windows.md)
+[By hand, from source, or from an older version](docs/install.md) · [The Docker guide](docs/containers.md) · [On Windows](docs/windows.md): a zip in the releases, not signed, so Windows may warn
 
 ## Try it
 
