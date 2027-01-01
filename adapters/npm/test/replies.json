@@ -865,14 +865,45 @@
             "minimum": 0
           },
           "latency_ms": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0,
+            "$ref": "#/$defs/Latency",
             "default": 0
           }
         },
         "required": [
           "latency_ms"
+        ]
+      },
+      "Latency": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/$defs/Between"
+          }
+        ],
+        "description": "A wait: always the same, or another one each time, evenly spread from `min` to `max`."
+      },
+      "Between": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "min": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "min",
+          "max"
         ]
       },
       "Block": {
@@ -1546,14 +1577,45 @@
             "minimum": 0
           },
           "latency_ms": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0,
+            "$ref": "#/$defs/Latency",
             "default": 0
           }
         },
         "required": [
           "latency_ms"
+        ]
+      },
+      "Latency": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/$defs/Between"
+          }
+        ],
+        "description": "A wait: always the same, or another one each time, evenly spread from `min` to `max`."
+      },
+      "Between": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "min": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "min",
+          "max"
         ]
       },
       "Block": {
@@ -2778,14 +2840,45 @@
             "minimum": 0
           },
           "latency_ms": {
-            "type": "integer",
-            "format": "uint64",
-            "minimum": 0,
+            "$ref": "#/$defs/Latency",
             "default": 0
           }
         },
         "required": [
           "latency_ms"
+        ]
+      },
+      "Latency": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/$defs/Between"
+          }
+        ],
+        "description": "A wait: always the same, or another one each time, evenly spread from `min` to `max`."
+      },
+      "Between": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "min": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "min",
+          "max"
         ]
       },
       "Block": {

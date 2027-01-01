@@ -176,7 +176,14 @@ export interface Fail {
 export interface Throttle {
   down_kbps?: number | null;
   up_kbps?: number | null;
-  latency_ms?: number;
+  /**
+   * A wait: always the same, or another one each time, evenly spread from `min` to `max`.
+   */
+  latency_ms?: number | Between;
+}
+export interface Between {
+  min: number;
+  max: number;
 }
 export interface Block {
   status?: number | null;

@@ -180,6 +180,9 @@ An option that its `kind` doesn't use is refused: `for_ms` is only for `hang`, `
 
 ### `throttle`
 
+`latency_ms` is a number, or `{ min: 100, max: 300 }` for another wait each time, evenly spread between the two (`max` at most 600000). It is drawn from the
+session's seed, the rule and how many requests the rule has taken, so the same requests to a rule wait the same again, after a `reset` too, whatever others do.
+
 `throttle: { latency_ms: 300, up_kbps: 64, down_kbps: 256 }`: waits `latency_ms`, holds the request for as
 long as its body takes to upload at `up_kbps`, forwards it, then streams the response body at `down_kbps` as it
 arrives (kilobits a second; each at least 1, both optional: absent or `null` leaves that direction unpaced), so a

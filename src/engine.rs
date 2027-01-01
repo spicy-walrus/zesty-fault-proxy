@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Match, PathPattern, Phase, QueryMatch, Respond, Rule, WriteAllowance, climbs, host_matches,
+    Action, Between, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, WriteAllowance, climbs, host_matches,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -86,6 +86,17 @@ impl SplitMix64 {
         z ^= z >> 31;
         (z >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// A wait between the two ends for the `hit`th request that rule `id` takes: by the seed, the rule and that number alone, so
+/// that other requests in between change nothing.
+fn drawn(seed: u64, id: &str, hit: u64, between: Between) -> u64 {
+    // FNV-1a, to tell the rules apart.
+    let rule = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let mut of_rule = SplitMix64(seed ^ rule);
+    of_rule.0 = of_rule.0.wrapping_add(hit.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let span = between.max - between.min + 1;
+    between.min + ((of_rule.next_f64() * span as f64) as u64).min(span - 1)
 }
 
 #[derive(Debug, Clone)]
@@ -1436,6 +1447,13 @@ impl Engine {
                 Action::Respond(resp) if !resp.sequence.is_empty() => {
                     let idx = (r.hits as usize - 1).min(resp.sequence.len() - 1); // the last entry repeats
                     Action::Respond(Respond { answer: resp.sequence[idx].clone(), sequence: Vec::new() })
+                }
+                Action::Throttle(t) => {
+                    let mut t = t.clone();
+                    if let Latency::Between(b) = t.latency_ms {
+                        t.latency_ms = Latency::Fixed(drawn(self.seed, &r.id, r.hits, b));
+                    }
+                    Action::Throttle(t)
                 }
                 action => action.clone(),
             };

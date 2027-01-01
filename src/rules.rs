@@ -321,6 +321,37 @@ pub struct Fail {
     pub code: Option<u16>,
 }
 
+/// A wait: always the same, or another one each time, evenly spread from `min` to `max`.
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "latency_ms is a number, or {min: 100, max: 300}")]
+pub enum Latency {
+    Fixed(u64),
+    Between(Between),
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Between {
+    pub min: u64,
+    pub max: u64,
+}
+
+impl Default for Latency {
+    fn default() -> Self {
+        Self::Fixed(0)
+    }
+}
+
+impl Latency {
+    /// The longest it can be. Once the engine has decided on a request it is what that one waits.
+    pub fn most(self) -> u64 {
+        match self {
+            Self::Fixed(ms) => ms,
+            Self::Between(b) => b.max,
+        }
+    }
+}
+
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Throttle {
@@ -329,7 +360,7 @@ pub struct Throttle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up_kbps: Option<u64>,
     #[serde(default)]
-    pub latency_ms: u64,
+    pub latency_ms: Latency,
     // No loss_pct: a proxy sees requests, not packets. deny_unknown_fields refuses it, even as null.
 }
 
@@ -602,7 +633,10 @@ fn check_rule(rule: &Rule, place: &str) -> Vec<String> {
         Action::Block(b) if b.status.is_some_and(|s| !(400..=599).contains(&s)) => say("block.status is 400 to 599".into()),
         Action::Pass(false) => say("pass must be true".into()),
         Action::Throttle(t) if t.down_kbps == Some(0) || t.up_kbps == Some(0) => say("throttle down_kbps and up_kbps must be at least 1".into()),
-        Action::Throttle(t) if t.down_kbps.is_none() && t.up_kbps.is_none() && t.latency_ms == 0 => {
+        Action::Throttle(Throttle { latency_ms: Latency::Between(b), .. }) if b.min > b.max || b.max == 0 || b.max > MAX_WAIT_MS => {
+            say(format!("throttle.latency_ms: min is at most max, and max is 1 to {MAX_WAIT_MS} (10 minutes)"));
+        }
+        Action::Throttle(t) if t.down_kbps.is_none() && t.up_kbps.is_none() && t.latency_ms.most() == 0 => {
             say("throttle does nothing: set latency_ms (at least 1), up_kbps or down_kbps".into());
         }
         _ => {}

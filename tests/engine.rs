@@ -1837,3 +1837,45 @@ fn the_hosts_of_all_phases_are_read_from_the_start_and_a_limit_counts_over_the_w
     assert_eq!(status(&e.decide(&get("/x"), after(now, 2))), Some(503));
     assert_eq!(status(&e.decide(&get("/x"), after(now, 3))), None);
 }
+
+// --- Jitter: `throttle.latency_ms: {min, max}` ---
+
+const JITTER: &str = "version: 1\ntargets: [api.example.com]\nrules:\n  - { id: slow, match: { path: /slow }, throttle: { latency_ms: { min: 100, max: 300 } } }\n  - { id: other, match: { path: /other }, throttle: { latency_ms: { min: 100, max: 300 } } }\n";
+
+fn waits(e: &mut Engine, now: Instant, path: &str, n: usize) -> Vec<u64> {
+    let one = |d: Decision| match d {
+        Decision::Rule { action: Action::Throttle(t), .. } => match t.latency_ms {
+            rules::Latency::Fixed(ms) => ms,
+            rules::Latency::Between(_) => panic!("not drawn"),
+        },
+        d => panic!("{d:?}"),
+    };
+    (0..n).map(|_| one(e.decide(&get(path), now))).collect()
+}
+
+#[test]
+fn a_wait_is_drawn_between_the_two_ends_and_is_the_same_for_the_same_seed() {
+    let (mut e, now) = engine(JITTER);
+    let first = waits(&mut e, now, "/slow", 1000);
+    assert!(first.iter().all(|ms| (100..=300).contains(ms)));
+    let mean = first.iter().sum::<u64>() / 1000;
+    assert!(*first.iter().min().unwrap() < 110 && *first.iter().max().unwrap() > 290 && (185..=215).contains(&mean), "{mean}");
+    // Again after a reset, and in another session with this seed, whatever else is asked in between.
+    e.reset(now);
+    assert_eq!(waits(&mut e, now, "/slow", 5), first[..5]);
+    let (mut again, now) = engine(JITTER);
+    for (i, ms) in first[..5].iter().enumerate() {
+        waits(&mut again, now, "/other", i);
+        assert_eq!(waits(&mut again, now, "/slow", 1), [*ms]);
+    }
+    let (mut fresh, now) = engine(JITTER);
+    assert_ne!(waits(&mut fresh, now, "/other", 5), first[..5], "each rule has its own, from its first request");
+    let mut seeded = Engine::new(&rules::parse(JITTER).unwrap(), 43, now).unwrap();
+    assert_ne!(waits(&mut seeded, now, "/slow", 5), first[..5]);
+}
+
+#[test]
+fn a_rule_says_the_two_ends_of_its_wait() {
+    let (e, _) = engine(JITTER);
+    assert!(e.rules()[0].says.contains("0.1 to 0.3 s late"), "{}", e.rules()[0].says);
+}

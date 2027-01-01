@@ -293,7 +293,7 @@ rules:                                # the first match wins; one action each
   - match: { path: /v1/user }
     forward: { delay_ms: 500, rewrite: { status: 200, merge: { name: Ann }, set: [{ pointer: /tags, value: [] }] } }   # or to: "http://localhost:3000"
   - match: { path: "/v1/**" }
-    throttle: { latency_ms: 300, down_kbps: 256 }   # or block: { status: 403 }, or pass: true
+    throttle: { latency_ms: 300, down_kbps: 256 }   # latency_ms also {min: 100, max: 300}; or block: { status: 403 }, or pass: true
 phases:                               # faults by time, on top of rules, from the app's first request to a target, or the one `start_on` (a match) names
   - { name: well, for_ms: 10000 }
   - { name: down, rules: [{ match: { path: "/v2/**" }, respond: { status: 503 } }] }   # only the last may do without for_ms

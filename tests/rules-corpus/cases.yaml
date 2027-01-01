@@ -135,6 +135,9 @@ invalid:
   - { rejects: "for_ms is 1 to", doc: { version: 1, phases: [{ name: a, for_ms: 0 }] } }
   - { rejects: "name", doc: { version: 1, phases: [{ name: "a b", for_ms: 5 }] } }
   - { rejects: "missing field `name`", doc: { version: 1, phases: [{ for_ms: 5 }] } }
+  - { rejects: "min is at most max", rule: { match: {}, throttle: { latency_ms: { min: 0, max: 0 } } } }
+  - { rejects: "min is at most max", rule: { match: {}, throttle: { latency_ms: { min: 1, max: 600001 } } } }
+  - { rejects: "latency_ms", rule: { match: {}, throttle: { latency_ms: { min: 1 } } } }
 # How an unquoted value may be written, read as the value of a key in an answer's body: it arrives as it was written, or the
 # file is refused. Only the daemon is asked (tests/engine.rs): the schema sees what Python's YAML made of it, which is older and
 # reads NO as false, 12:30 as 750 and a date as a date.
