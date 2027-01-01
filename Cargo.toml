@@ -1,6 +1,6 @@
 [package]
 name = "fault-proxy"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT OR Apache-2.0"
@@ -28,6 +28,8 @@ qrcode = "0.15.0"
 # Its "http-full" without what we don't use: QUIC, MASQUE, multipart, HTML, RSS (2.5 MB of the program). With "quic" its client also asks DNS for a
 # host's HTTPS record before it connects, and may go to another server by that: zesty goes where the app pointed.
 rama = { version = "0.5.0", features = ["http-backend", "tcp", "dns", "ws", "idna", "compression", "rustls", "aws-lc"] }
+# The name Android gives a user CA is an MD5 of its subject. Already in the program, through rama.
+md5 = "0.8.1"
 x509-parser = "0.18.1"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex = "1.13.2"

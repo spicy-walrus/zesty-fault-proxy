@@ -47,7 +47,7 @@ cargo deny --locked check                                            # only if a
 ```
 
 **On Windows** its firewall may ask about the tests: some start WireGuard, and one listens at the machine's public address. Choose Cancel: they pass all the same.
-The npm package is built, and `npm run check` run, on macOS or Linux. The one of its tests that builds it is red on Windows.
+`npm run check` is run on macOS or Linux: on Windows its file patterns find nothing. `npm test` runs on Windows too.
 
 For the app, on a Mac, and also when `src/` changed what it uses. The page first, as the program embeds it:
 

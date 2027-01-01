@@ -328,3 +328,11 @@ fn what_is_held_only_for_a_moment_fools_nobody() {
     assert!(code == Some(0) && said.contains(" started: "), "{said}");
     moment.join().unwrap();
 }
+
+/// A clean PC may lack the Visual C++ runtime, and the program then doesn't start: .cargo/config.toml builds it in.
+#[test]
+fn the_program_needs_no_visual_cpp_runtime() {
+    let mut program = std::fs::read(env!("CARGO_BIN_EXE_zesty-fault-proxy")).unwrap();
+    program.make_ascii_lowercase();
+    assert!(!program.windows(12).any(|w| w == b"vcruntime140"), "it asks for VCRUNTIME140.dll");
+}

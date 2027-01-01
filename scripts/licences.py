@@ -19,7 +19,7 @@ NAMED = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)[^/]*$", re.
 # zstd is to be had under the BSD licence or the GPL; zstd-sys takes it under the first, and so do we.
 LEFT_OUT = {("rama", "docs/thirdparty/licenses/pagpeter-trackme"), ("zstd-sys", "zstd/COPYING")}
 # What is released, archives and image.
-TARGETS = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
+TARGETS = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
 
 
 def inside(target, root=ROOT):
@@ -34,7 +34,7 @@ def inside(target, root=ROOT):
         if id not in seen and not any("proc-macro" in t["kind"] for t in packages[id]["targets"]):
             seen.add(id)
             todo += deps[id]
-    return [packages[id] for id in seen - {all["resolve"]["root"]}]
+    return [packages[id] for id in seen - set(all["workspace_members"])]  # our own are under our own licences
 
 
 def notices(name_of_ours="zesty-fault-proxy", root=ROOT, targets=TARGETS, left=LEFT_OUT, kept=OURS):

@@ -15,10 +15,10 @@ Make the first HTTPS request fail and the retry succeed: `zesty-fault-proxy` sho
 
 ```sh
 brew install spicy-walrus/tap/zesty-fault-proxy                   # Apple silicon Mac, or x86_64 Linux
-docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.1    # or in containers and CI
+docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2    # or in containers and CI
 ```
 
-[By hand, from source, or from an older version](docs/install.md) · [The Docker guide](docs/containers.md) · [On Windows, through WSL 2](docs/windows.md)
+[By hand, from source, or from an older version](docs/install.md) · [The Docker guide](docs/containers.md) · [On Windows](docs/windows.md): a zip in the releases, not signed, so Windows may warn
 
 ## Try it
 
@@ -142,6 +142,6 @@ Use test accounts. These are the ways a write can still reach it:
 
 [How it works, in diagrams](docs/flows.md) · [Commands](docs/spec/04-cli.md), also for a chain with Proxyman or Charles · [Examples](examples/) ·
 [Control API](docs/spec/02-control-api.md) · [Security checks with ZAP](docs/zap.md) · [Tried on real devices](docs/verification.md) ·
-[How we write Rust here](docs/rust.md) · [Report a security problem](SECURITY.md)
+[How we write Rust here](docs/rust.md) · [Contributing](CONTRIBUTING.md) · [Report a security problem](SECURITY.md)
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), as you like. Contributions use the same terms. The libraries inside have [licences of their own](docs/libraries.txt), and so has [Rust's own library](docs/libraries-rust.html).

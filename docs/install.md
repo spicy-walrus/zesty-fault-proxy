@@ -4,8 +4,9 @@
 |---|---|
 | Homebrew, or a download | Apple silicon Macs with macOS 11 or later. x86_64 Linux with glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13 |
 | [Docker](containers.md) | x86_64 and arm64 Linux, an older one too |
-| [WSL 2](windows.md) | Windows 11 on an Intel or AMD processor, with Ubuntu 24.04 or later in it. There is no Windows program yet |
-| From source | The same systems, with Rust and CMake. Linux needs libclang too |
+| [A download for Windows](windows.md) | Windows 11 on an Intel or AMD processor, from the first release that has the zip. Not signed: Windows may warn |
+| [WSL 2](windows.md#or-through-wsl-2) | The same, with Ubuntu 24.04 or later in WSL |
+| From source | The same systems, with Rust and CMake. Linux needs libclang too, Windows Microsoft's C++ build tools |
 
 Use the whole name with Homebrew, `spicy-walrus/tap/zesty-fault-proxy`. If you have a copy of your own, remove it: whichever comes first in your `PATH` is
 the one that runs.
@@ -20,7 +21,7 @@ are real from the moment it runs. `start` takes the options that you gave to `se
 ## By hand
 
 ```sh
-v=v0.7.1; n=zesty-fault-proxy-$v-aarch64-apple-darwin    # on Linux: n=zesty-fault-proxy-$v-x86_64-unknown-linux-gnu
+v=v0.7.2; n=zesty-fault-proxy-$v-aarch64-apple-darwin    # on Linux: n=zesty-fault-proxy-$v-x86_64-unknown-linux-gnu
 u=https://github.com/spicy-walrus/zesty-fault-proxy/releases/download/$v/$n.tar.gz
 curl -fsSLO $u -O $u.sha256
 shasum -a 256 -c $n.tar.gz.sha256 && tar -xzf $n.tar.gz    # on Linux: sha256sum -c $n.tar.gz.sha256 && tar -xzf $n.tar.gz
@@ -35,6 +36,12 @@ only gives an error, which says nothing about the file:
 gh release verify-asset $v $n.tar.gz --repo spicy-walrus/zesty-fault-proxy
 ```
 
+**Was it built from this repository?** From 0.7.2 on GitHub signs where each archive and the Docker image were built, and `gh` checks that (for the image: `oci://ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2` in place of the file):
+
+```sh
+gh attestation verify $n.tar.gz --repo spicy-walrus/zesty-fault-proxy
+```
+
 **Is a fault known in one of its libraries?** From 0.6 on the program carries the list of them. This asks what is known today, also years later:
 
 ```sh
@@ -45,7 +52,7 @@ cargo audit bin "$(command -v zesty-fault-proxy)"
 For the Docker image, take the program out first, and name the version you use:
 
 ```sh
-docker create --name zesty-audit ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.1
+docker create --name zesty-audit ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2
 docker cp zesty-audit:/usr/local/bin/zesty-fault-proxy ./zesty-from-image
 docker rm -v zesty-audit
 cargo audit bin ./zesty-from-image
@@ -82,4 +89,4 @@ cargo install --locked --path .
 
 ## From 0.3.0
 
-[Five steps](releases/0.4.0.md), with `v=v0.7.1` in the second, and what changed. Then [what 0.5.0 refuses](releases/0.5.0.md#before-you-update-rule-files-that-are-now-refused).
+[Five steps](releases/0.4.0.md), with `v=v0.7.2` in the second, and what changed. Then [what 0.5.0 refuses](releases/0.5.0.md#before-you-update-rule-files-that-are-now-refused).

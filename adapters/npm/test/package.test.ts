@@ -21,7 +21,9 @@ test("the built package holds only what is needed, and works once installed", ()
   for (const [folder, name] of [["dist", "@spicy-walrus/zesty-fault-proxy"], ["dist-old", "@spicy-walrus/fault-proxy"]] as const) { // old name
     const dir = mkdtempSync(join(tmpdir(), "fp-package-"));
     try {
-      const npm = (...args: string[]) => execFileSync("npm", args, { cwd: dir, encoding: "utf8" });
+      // On Windows `npm` is a script that cannot be started by itself: `npm test` says where its JavaScript is.
+      const cli = process.env.npm_execpath;
+      const npm = (...args: string[]) => execFileSync(cli ? process.execPath : "npm", cli ? [cli, ...args] : args, { cwd: dir, encoding: "utf8" });
       // npm 12 names each package in its reply, earlier ones list them.
       const [packed] = Object.values(JSON.parse(npm("pack", join(here, folder), "--json"))) as { filename: string; files: { path: string }[] }[];
       assert.deepEqual(packed.files.map((f) => f.path).sort(), ["LICENSE-APACHE", "LICENSE-MIT", "README.md", "contract.d.ts", "contract.js", "index.d.ts", "index.js", "package.json"]);
