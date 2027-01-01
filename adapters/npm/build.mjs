@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 process.chdir(fileURLToPath(new URL(".", import.meta.url)));
 rmSync("dist", { recursive: true, force: true });
 const options = ["--strict", "--declaration", "--rewriteRelativeImportExtensions", "--module", "nodenext", "--target", "es2022", "--types", "node", "--rootDir", "src", "--outDir", "dist"];
-execFileSync("node_modules/.bin/tsc", [...options, "src/index.ts"], { stdio: "inherit" });
+// TypeScript's own entry, not node_modules/.bin/tsc: on Windows that is a script that cannot be started by itself.
+execFileSync(process.execPath, ["node_modules/typescript/bin/tsc", ...options, "src/index.ts"], { stdio: "inherit" });
 // "private" stays in this folder, so that only dist/ can be published.
 const { private: _, scripts, devDependencies, ...published } = JSON.parse(readFileSync("package.json", "utf8"));
 writeFileSync("dist/package.json", JSON.stringify({
