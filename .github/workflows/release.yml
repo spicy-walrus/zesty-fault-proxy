@@ -14,11 +14,12 @@ jobs:
   build:
     strategy:
       matrix:
+        # program, download: the most bytes that the program and its archive may have. About 15 % over v0.7.1.
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin, auditable: 1bbebe331e6e3f97e9dbfdf9394b2604c725b80aafa66c5c991b89478f92f3c7 }
+          - { os: macos-latest, target: aarch64-apple-darwin, program: 20000000, download: 9500000, auditable: 1bbebe331e6e3f97e9dbfdf9394b2604c725b80aafa66c5c991b89478f92f3c7 }
           # Not ubuntu-latest: built on 24.04 it can't need a newer glibc than docs/install.md says.
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, auditable: b45933cd4e6ad7be0b70bf62de81efd7ff33c6d254bfba059137aa0a6a9b6783 }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, auditable: c6c104a0f9d9ca84d907eff894a07ac8d21072fd30b243b989849548da46904f }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, program: 25300000, download: 11400000, auditable: b45933cd4e6ad7be0b70bf62de81efd7ff33c6d254bfba059137aa0a6a9b6783 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, program: 30000000, download: 12400000, auditable: c6c104a0f9d9ca84d907eff894a07ac8d21072fd30b243b989849548da46904f }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +88,13 @@ jobs:
             tar czf "$name.tar.gz" "$name"
             shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           done
+      # A limit that is missing is red too.
+      - name: Not bigger than its limits
+        shell: bash
+        run: |
+          within() { n=$(wc -c < "$1"); echo "$1: $n bytes, at most $2"; [ "$n" -le "$2" ] || { echo "::error::$1 has $n bytes, its limit is '$2'"; exit 1; }; }
+          within target/release/zesty-fault-proxy${{ runner.os == 'Windows' && '.exe' || '' }} "${{ matrix.program }}"
+          within "zesty-fault-proxy-$GITHUB_REF_NAME-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}" "${{ matrix.download }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
