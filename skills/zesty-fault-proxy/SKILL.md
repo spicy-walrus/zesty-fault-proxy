@@ -104,6 +104,7 @@ expectation with such a match shows whether one was sent.
 
 One action per rule: `respond` (or a `sequence` of answers), `forward` (`delay_ms`, `rewrite`, `to` another server), `fail: { kind: reset }` (or `close`,
 `hang`, `malformed`; `truncate` needs `after_bytes`, `slow_body` needs `bytes_per_sec`), `throttle`, `block`, `pass`. Limits: `times`, `after`, `probability`, `window_ms`. All of it: `docs/spec/01-rules.md`.
+Faults by time, from the app's first request: `phases` in the document (same page, "Phases").
 Check a document with `rules_lint` (`zesty-fault-proxy lint FILE`). Since 0.4.0 it refuses what can't mean what it says: an unknown key, a method that
 doesn't exist, `times: 0`, a rewrite that changes nothing, a pointer without its `/`.
 

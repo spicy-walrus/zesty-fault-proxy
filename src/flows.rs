@@ -37,6 +37,9 @@ pub struct Flow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub rule: Option<String>,
+    /// The phase of the session's rules that it began in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
     /// The server a rule sent this to instead of `host` (`forward.to`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
@@ -380,6 +383,7 @@ impl FlowLog {
             status: f.status,
             outcome: f.outcome,
             rule: f.rule,
+            phase: None,
             to: f.to,
             reason: f.reason,
             reached: f.reached,
@@ -400,6 +404,13 @@ impl FlowLog {
         }
         self.changed.send_replace(None);
         id
+    }
+
+    /// The phase of the row just recorded.
+    pub fn set_phase(&mut self, id: u64, phase: String) {
+        if let Some(f) = self.kept.rows.iter_mut().rev().find(|f| f.id == id) {
+            f.phase = Some(phase);
+        }
     }
 
     pub fn list(&self) -> Vec<Flow> {
@@ -1192,7 +1203,7 @@ mod tests {
             path: Some("/v1/bills/42".into()),
             status: Some(503),
             outcome: "served".into(),
-            rule: Some("bills-down".into()),
+            rule: Some("bills-down".into()), phase: None,
             to: None,
             reached: None,
             duration_ms: 1,

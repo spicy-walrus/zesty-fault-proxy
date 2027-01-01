@@ -215,6 +215,35 @@ A limit without a value (`times:`) is refused: it would mean no limit.
 A browser sends a request again by itself when a used connection breaks (seen in Chromium). So `fail: { kind: reset }` with `times: 1` is used up
 without the page noticing, and if `allow_writes` lets the write through, **the second one is real**. Leave out `times` and remove the rule afterwards.
 
+## Phases
+
+Faults by time. `phases` lies on top of `rules`: one phase is on at a time, and its rules come before the file's, which hold all the while.
+
+```yaml
+version: 1
+targets: [api.example.com]
+phases:
+  - { name: well, for_ms: 10000 }
+  - name: down
+    for_ms: 20000
+    rules:
+      - match: { path: /v2/** }
+        respond: { status: 503 }
+  - { name: recovered, for_ms: 30000 }
+```
+
+- `name` is 1 to 64 letters, digits, `.`, `-` and `_`, each used once. `for_ms` is how long it lasts, at most a day; only the last phase may leave it out, and then it stays.
+  After the last one that ends, only `rules` hold.
+- **The clock starts with the first request to a target,** in the first phase. `start_on`, beside `phases`, is a `match` that names the request that starts it. `OPTIONS` never does.
+- **A request keeps the phase it began in,** also if its body is still arriving when the next begins. What a rule does with it goes on to its end.
+- **A write that was answered or refused is not sent later.** In a session that lets writes through, a write can reach the real API once a phase that answered it has ended:
+  `lint` and arming say which.
+- A phase's rule that would send a write on does not go ahead of a rule in `rules` that answers that write here.
+- A rule in a phase takes the other `limits`, counted over the whole run, but no `window_ms`. The hosts that the phases name are read from the start.
+- A session takes one set of phases. Disarming all its rules takes them along; `reset` goes back to the first phase and waits for a request again.
+- A flow and its HAR entry (`_phase`) name the phase. A session, its summary and its end say which is on, how long it still lasts, and how many requests began in each.
+- An agent arms phases in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
+
 ## Expectations
 
 ```yaml

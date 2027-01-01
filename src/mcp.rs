@@ -294,6 +294,9 @@ rules:                                # the first match wins; one action each
     forward: { delay_ms: 500, rewrite: { status: 200, merge: { name: Ann }, set: [{ pointer: /tags, value: [] }] } }   # or to: "http://localhost:3000"
   - match: { path: "/v1/**" }
     throttle: { latency_ms: 300, down_kbps: 256 }   # or block: { status: 403 }, or pass: true
+phases:                               # faults by time, on top of rules, from the app's first request to a target, or the one `start_on` (a match) names
+  - { name: well, for_ms: 10000 }
+  - { name: down, rules: [{ match: { path: "/v2/**" }, respond: { status: 503 } }] }   # only the last may do without for_ms
 expect:                               # checks, as for expect_add; `verify` looks at them
   - { name: paid once, match: { method: POST, path: /v1/pay }, count: 1 }   # or count: { min: 1, max: 3 }; within_ms, body_keys
 "#;
@@ -700,7 +703,7 @@ impl FaultProxyMcp {
         let name = p.name.clone();
         let doc = doc.unwrap_or_default();
         let through: Vec<String> = doc.iter().flat_map(|d| &d.allow_writes).map(crate::engine::allowance).collect();
-        let nothing_read = p.document.is_none() || doc.as_ref().is_some_and(|d| d.targets.is_empty() && d.rules.iter().all(|r| r.matcher.host.is_none()));
+        let nothing_read = p.document.is_none() || doc.as_ref().is_some_and(|d| d.targets.is_empty() && d.all_rules().all(|r| r.matcher.host.is_none()));
         let mut result = self.api("POST", "/v1/sessions", Some(body.to_string())).await?;
         if result.is_error != Some(true) && !result.structured_content.as_ref().is_some_and(|v| v["name"].is_string()) {
             return Err(unclear("whether the session was made"));

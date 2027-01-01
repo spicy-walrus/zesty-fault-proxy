@@ -171,6 +171,8 @@ pub struct SessionEnded {
     flows: crate::flows::Summary,
     rules: Vec<crate::engine::RuleStatus>,
     expectations: Vec<crate::engine::ExpectationResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phases: Option<crate::engine::Phases>,
     /// What can reach the real API now: writes to hosts that nothing reads any more, and those that the app's next session lets through.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
@@ -214,6 +216,8 @@ pub struct SessionReply {
     capture_bodies: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phases: Option<crate::engine::Phases>,
 }
 
 /// What a session reads, once a target was added or taken away.
@@ -579,7 +583,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 ca_sha256: fingerprint(shared.ca.cert_der()),
                 sessions,
                 orphaned_flows,
-                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own"]
+                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases"]
                     .into_iter().filter(|f| !(cfg!(windows) && *f == "saved_runs_v1")).map(String::from).collect(), // clients go by it before they ask for one
                 agents_allow_writes: May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false),
                 agents_read_answers: May::ReadAnswers.is_on(&shared.config.config_dir).unwrap_or(false),
@@ -663,7 +667,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
         }
         (&Method::GET, ["v1", "ca"]) => reply(StatusCode::OK, json!({"sha256": fingerprint(shared.ca.cert_der()), "der_base64": base64::engine::general_purpose::STANDARD.encode(shared.ca.cert_der())})),
         (&Method::POST, ["v1", "lint"]) => match parse_doc(&body) {
-            Ok(doc) => reply(StatusCode::OK, json!({"valid": true, "rules": doc.rules.len(), "expectations": doc.expect.len(), "warnings": crate::engine::Engine::file_warnings(&doc)})),
+            Ok(doc) => reply(StatusCode::OK, json!({"valid": true, "rules": doc.all_rules().count(), "expectations": doc.expect.len(), "warnings": crate::engine::Engine::file_warnings(&doc)})),
             Err(e) => reply(StatusCode::OK, json!({"valid": false, "problems": e.lines().collect::<Vec<_>>()})),
         },
         (&Method::GET, ["v1", "sessions"]) => reply(StatusCode::OK, json!(SessionsReply { sessions: sessions!().list(now) })),
@@ -683,6 +687,9 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 && (!req.save_run || label.trim().is_empty() || label.chars().count() > 80 || label.chars().any(char::is_control))
             {
                 return problem(StatusCode::BAD_REQUEST, "label needs save_run and 1 to 80 characters on one line");
+            }
+            if agent && !doc.phases.is_empty() && !doc.allow_writes.is_empty() && !May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false) {
+                return problem(StatusCode::CONFLICT, PHASES_LET_OUT);
             }
             let recording = if req.save_run {
                 if req.name == SESSION {
@@ -725,6 +732,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 // By the ids they got.
                 let armed: Vec<Rule> = s.engine.armed_rules().into_iter().map(|(at, rule)| Rule { id: Some(at.id), ..rule }).collect();
                 warnings = s.engine.rule_warnings(&armed);
+                warnings.extend(s.engine.phase_warnings());
                 s.engine.armed_by(&armed.iter().filter_map(|r| r.id.clone()).collect::<Vec<_>>(), usize::MAX, by.as_deref(), agent);
                 s.engine.recording = recording;
                 capture_turn = (req.capture_bodies == Some(true)).then(|| s.capture_on(agent));
@@ -772,7 +780,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 let expectations = s.engine.verify();
                 let mut out = SessionEnded {
                     ended: name.to_string(), passed: crate::engine::passed(&expectations), requests: s.engine.requests(), unchecked: unchecked(&s),
-                    flows: s.flows.summary(), rules: s.engine.rules(), expectations,
+                    flows: s.flows.summary(), rules: s.engine.rules(), expectations, phases: s.engine.phases(now),
                     note, har: None, run: None,
                 };
                 if query_param(&query, "har").as_deref() == Some("1") {
@@ -806,6 +814,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 no_cache: s.no_cache,
                 capture_bodies: s.capturing(),
                 run_id: s.engine.recording.as_ref().map(|r| r.id.clone()),
+                phases: s.engine.phases(now),
             }))
         }
         (&Method::POST, ["v1", "sessions", name, "network"]) => {
@@ -988,17 +997,23 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             }
         }
         (&Method::POST, ["v1", "sessions", name, "scenarios"]) => match parse_doc(&body) {
-            Ok(doc) => {
+            Ok(mut doc) => {
                 let mut g = sessions!();
                 let s = session!(g, name);
+                // A phase that ends takes its rules back with nobody asking.
+                if agent && !doc.phases.is_empty() && s.engine.grants_writes() && !May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false) {
+                    return problem(StatusCode::CONFLICT, PHASES_LET_OUT);
+                }
                 let mut warnings = s.engine.arm_warnings(&doc, name);
                 warnings.extend(std::str::from_utf8(&body).map(crate::yaml::warnings).unwrap_or_default());
                 let checks = doc.expect.len();
-                match s.engine.arm_all(doc.rules, doc.expect, now) {
+                let redact = std::mem::take(&mut doc.redact);
+                match s.engine.arm_document(doc, now) {
                     Ok(ids) => {
                         s.engine.armed_by(&ids, checks, by.as_deref(), agent);
+                        warnings.extend(s.engine.phase_warnings());
                         shared.retarget();
-                        crate::capture::add_keys(&mut s.redact, doc.redact);
+                        crate::capture::add_keys(&mut s.redact, redact);
                         let arms: Vec<Option<u64>> = ids.iter().map(|id| s.engine.arm_of(id)).collect();
                         reply(StatusCode::CREATED, json!({"armed": ids, "arms": arms, "warnings": warnings}))
                     }
@@ -1062,6 +1077,10 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             }
             if agent && !s.agent {
                 return problem(StatusCode::CONFLICT, format!("nothing was cleared: session {name} isn't an agent's, and others may count on what it has seen. To count from now on, take a flow_mark and give it to wait_for_flow as `after`"));
+            }
+            // It puts the phases back to the first one, which may hold less than the one that is on.
+            if agent && s.engine.phases_are_agents().is_some_and(|theirs| !theirs || s.engine.grants_writes() && !May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false)) {
+                return problem(StatusCode::CONFLICT, "nothing was cleared: this would start the session's phases again, which can let a write reach the real API, or changes what a person set up. To count from now on, take a flow_mark");
             }
             // Not `now`: a request may have come while this waited for the lock, and is cleared with the rest.
             s.engine.reset(Instant::now());
@@ -1303,6 +1322,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             let s = session!(g, name);
             let mut out = json!({"session": name, "flows": s.flows.summary(), "rules": s.engine.rules(), "expectations": s.engine.verify()});
             unchecked(s).into_iter().for_each(|said| out["unchecked"] = said.into());
+            s.engine.phases(now).into_iter().for_each(|phases| out["phases"] = json!(phases));
             reply(StatusCode::OK, out)
         }
         (&Method::POST, ["v1", "sessions", name, "mark"]) => {
@@ -1605,6 +1625,8 @@ fn for_agents(method: &Method, segments: &[&str]) -> bool {
 
 /// Why an agent is refused what would take away somebody else's: `what` it is, who made it as far as they said, and the command for the person.
 /// `risk`: what that command lets out. The agent passes on what it reads here, and `session end` doesn't ask by itself.
+const PHASES_LET_OUT: &str = "nothing was armed: a phase ends by itself, and in a session that lets writes through that can let a write reach the real API. Only a person allows agents that (zesty-fault-proxy agents allow-writes on): ask them, or leave phases out";
+
 fn not_an_agents(what: &str, by: Option<&str>, command: &str, risk: Option<&str>) -> String {
     let by = by.map(|b| format!(" ({b})")).unwrap_or_default();
     let app = if command.contains(" disarm ") && !command.contains(" --check ") { ", or with Undo in zesty Studio" } else { "" };

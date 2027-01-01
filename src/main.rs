@@ -1306,7 +1306,7 @@ async fn run(cli: Cli) -> Result<()> {
             });
             match rules::parse(&text) {
                 Ok(doc) => {
-                    println!("{}: valid, {} rules, {} expectations", file.display(), doc.rules.len(), doc.expect.len());
+                    println!("{}: valid, {} rules, {} expectations", file.display(), doc.all_rules().count(), doc.expect.len());
                     fault_proxy::engine::Engine::file_warnings(&doc).iter().for_each(|w| eprintln!("warning: {w}"));
                     Ok(())
                 }
@@ -1657,11 +1657,11 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
         let ids: Vec<String> = s.engine.rules().into_iter().map(|r| r.id).collect();
         s.engine.armed_by(&ids, 0, Some("rules file"), false);
         s.by = Some("rules file".into());
-        for w in s.engine.rule_warnings(&doc.rules) {
+        for w in s.engine.rule_warnings(&doc.all_rules().cloned().collect::<Vec<_>>()).into_iter().chain(s.engine.phase_warnings()) {
             log::err(format!("WARNING: {named}: {w}"));
         }
         // Each answer is made once, to find a missing file now and not in a test. The files are still read when they are served.
-        for (i, rule) in doc.rules.iter().enumerate() {
+        for (i, rule) in doc.all_rules().enumerate() {
             let rules::Action::Respond(r) = &rule.action else { continue };
             for answer in std::iter::once(&r.answer).chain(&r.sequence) {
                 proxy::respond(answer, &rules_dir).with_context(|| format!("{}: {}", f.display(), rule.id.clone().unwrap_or_else(|| format!("rules[{i}]"))))?;

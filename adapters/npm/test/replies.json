@@ -93,6 +93,12 @@
               "null"
             ]
           },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The phase of the session's rules that it began in."
+          },
           "to": {
             "type": [
               "string"
@@ -1720,6 +1726,19 @@
             "minimum": 0,
             "description": "Requests a rule answered, changed, slowed or failed since the session was created or last reset."
           },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The phase that is on now, and how long it still lasts. Absent without phases, before the first request and after the last."
+          },
+          "phase_left_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
           "hosts": {
             "type": "array",
             "items": {
@@ -1878,6 +1897,16 @@
       "run_id": {
         "type": [
           "string"
+        ]
+      },
+      "phases": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Phases"
+          },
+          {
+            "type": "null"
+          }
         ]
       }
     },
@@ -2055,6 +2084,72 @@
               "max"
             ]
           }
+        ]
+      },
+      "Phases": {
+        "type": "object",
+        "properties": {
+          "started": {
+            "type": "boolean",
+            "description": "A request has started the clock."
+          },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The one that is on now. Absent before the first request, and after the last."
+          },
+          "left_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "How long it still lasts. Absent for one that stays."
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/PhaseState"
+            }
+          }
+        },
+        "required": [
+          "started",
+          "phases"
+        ],
+        "description": "Where a session's phases stand."
+      },
+      "PhaseState": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "from_ms": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Counted from the clock's start."
+          },
+          "until_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The requests to targets that began in it."
+          }
+        },
+        "required": [
+          "name",
+          "from_ms",
+          "requests"
         ]
       }
     }
@@ -3131,6 +3226,12 @@
               "null"
             ]
           },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The phase of the session's rules that it began in."
+          },
           "to": {
             "type": [
               "string"
@@ -3470,6 +3571,16 @@
           "$ref": "#/$defs/ExpectationResult"
         }
       },
+      "phases": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Phases"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "note": {
         "type": [
           "string"
@@ -3662,6 +3773,72 @@
               "max"
             ]
           }
+        ]
+      },
+      "Phases": {
+        "type": "object",
+        "properties": {
+          "started": {
+            "type": "boolean",
+            "description": "A request has started the clock."
+          },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The one that is on now. Absent before the first request, and after the last."
+          },
+          "left_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "How long it still lasts. Absent for one that stays."
+          },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/PhaseState"
+            }
+          }
+        },
+        "required": [
+          "started",
+          "phases"
+        ],
+        "description": "Where a session's phases stand."
+      },
+      "PhaseState": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "from_ms": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Counted from the clock's start."
+          },
+          "until_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "requests": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The requests to targets that began in it."
+          }
+        },
+        "required": [
+          "name",
+          "from_ms",
+          "requests"
         ]
       },
       "RunReceipt": {

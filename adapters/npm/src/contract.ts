@@ -399,6 +399,10 @@ export interface Flow {
   reason?: string;
   rule: string | null;
   /**
+   * The phase of the session's rules that it began in.
+   */
+  phase?: string;
+  /**
    * The server a rule sent this to instead of `host` (`forward.to`).
    */
   to?: string;
@@ -573,6 +577,11 @@ export interface SessionInfo {
    */
   faults_served: number;
   /**
+   * The phase that is on now, and how long it still lasts. Absent without phases, before the first request and after the last.
+   */
+  phase?: string;
+  phase_left_ms?: number;
+  /**
    * The hosts it reads, `*.example.com` for all below one: its targets, or without any those that its rules name.
    */
   hosts: string[];
@@ -632,6 +641,7 @@ export interface SessionReply {
   no_cache: boolean;
   capture_bodies: boolean;
   run_id?: string;
+  phases?: Phases | null;
 }
 export interface RuleStatus {
   id: string;
@@ -681,6 +691,36 @@ export interface ExpectationResult {
    * An agent added it, over MCP.
    */
   agent?: boolean;
+}
+/**
+ * Where a session's phases stand.
+ */
+export interface Phases {
+  /**
+   * A request has started the clock.
+   */
+  started: boolean;
+  /**
+   * The one that is on now. Absent before the first request, and after the last.
+   */
+  phase?: string;
+  /**
+   * How long it still lasts. Absent for one that stays.
+   */
+  left_ms?: number;
+  phases: PhaseState[];
+}
+export interface PhaseState {
+  name: string;
+  /**
+   * Counted from the clock's start.
+   */
+  from_ms: number;
+  until_ms?: number;
+  /**
+   * The requests to targets that began in it.
+   */
+  requests: number;
 }
 export interface RulesReply {
   rules: ArmedRule[];
@@ -887,6 +927,7 @@ export interface SessionEnded {
   flows: Summary;
   rules: RuleStatus[];
   expectations: ExpectationResult[];
+  phases?: Phases | null;
   /**
    * What can reach the real API now: writes to hosts that nothing reads any more, and those that the app's next session lets through.
    */

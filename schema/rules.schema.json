@@ -42,6 +42,16 @@
         "$ref": "#/$defs/rule"
       }
     },
+    "phases": {
+      "description": "Faults by time, on top of rules: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/phase"
+      }
+    },
+    "start_on": {
+      "$ref": "#/$defs/match"
+    },
     "expect": {
       "type": "array",
       "items": {
@@ -50,6 +60,16 @@
     }
   },
   "$defs": {
+    "phase": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "for_ms": { "type": "integer", "minimum": 1, "maximum": 86400000 },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } }
+      }
+    },
     "hostPattern": {
       "description": "A host name, *. and a name (its subdomains), or an IP address. No https://, no port.",
       "type": "string",

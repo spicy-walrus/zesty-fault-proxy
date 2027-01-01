@@ -23,8 +23,25 @@ pub struct Document {
     pub redact: Vec<String>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Faults by time, on top of `rules` (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
+    /// The request that starts the phases' clock. Absent: any request to a target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_on: Option<Match>,
     #[serde(default)]
     pub expect: Vec<Expectation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Phase {
+    pub name: String,
+    /// How long it lasts. Only the last one may do without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_ms: Option<u64>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +76,11 @@ pub enum Methods {
 }
 
 impl Document {
+    /// Every rule it names, those of its phases first, as they are tried.
+    pub fn all_rules(&self) -> impl Iterator<Item = &Rule> {
+        self.phases.iter().flat_map(|p| &p.rules).chain(&self.rules)
+    }
+
     /// What its `allow_writes` gives leave for, in words. A file may be somebody else's.
     pub fn lets_through(&self) -> Option<String> {
         let one = |a: &WriteAllowance| {
@@ -438,6 +460,10 @@ pub fn parse(text: &str) -> Result<Document, RulesError> {
     let raw: Value = crate::yaml::read(text).map_err(RulesError::Parse)?;
     let each = |list: &str| raw.get(list).and_then(Value::as_array).cloned().unwrap_or_default().into_iter().enumerate();
     let mut problems: Vec<String> = each("rules").flat_map(|(i, r)| raw_problems(&r, &format!("rules[{i}]"))).collect();
+    for (p, phase) in each("phases") {
+        let rules = phase.get("rules").and_then(Value::as_array).into_iter().flatten().enumerate();
+        problems.extend(rules.flat_map(|(i, r)| raw_problems(r, &format!("phases[{p}].rules[{i}]"))));
+    }
     for (i, entry) in each("allow_writes") {
         // Read as "no host given", which allows the write to every target.
         problems.extend(empty_keys(&entry, &["host"]).map(|_| format!("allow_writes[{i}]: host is empty: write the host, or leave the line out to allow every target")));
@@ -477,14 +503,18 @@ pub fn validate(doc: &Document) -> Vec<String> {
     for (i, host) in doc.targets.iter().enumerate() {
         out.extend(host_problem(host).map(|p| format!("targets[{i}]: {p}")));
     }
-    for (i, rule) in doc.rules.iter().enumerate() {
-        out.extend(check_rule(rule, &format!("rules[{i}]")));
+    let mut ids = std::collections::BTreeSet::new();
+    let places = doc.rules.iter().enumerate().map(|(i, r)| (format!("rules[{i}]"), r));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.rules.iter().enumerate().map(move |(i, r)| (format!("phases[{p}].rules[{i}]"), r)));
+    for (at, rule) in places.chain(phased) {
+        out.extend(check_rule(rule, &at));
         if let Some(id) = &rule.id
-            && doc.rules[..i].iter().any(|r| r.id.as_ref() == Some(id))
+            && !ids.insert(id)
         {
-            out.push(format!("rules[{i}]: id {id} is used twice in this document"));
+            out.push(format!("{at}: id {id} is used twice in this document"));
         }
     }
+    out.extend(check_phases(doc));
     for (i, a) in doc.allow_writes.iter().enumerate() {
         let host = a.host.as_deref().and_then(host_problem).map(|p| format!("allow_writes[{i}].host: {p}"));
         let rest = [method_problem(&a.method), PathPattern::parse(&a.path).err()].into_iter().flatten().map(|p| format!("allow_writes[{i}]: {p}"));
@@ -498,6 +528,38 @@ pub fn validate(doc: &Document) -> Vec<String> {
     out.extend(check_expectations(&doc.expect));
     out
 }
+
+fn check_phases(doc: &Document) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (p, phase) in doc.phases.iter().enumerate() {
+        let at = format!("phases[{p}]");
+        if !valid_id(&phase.name) {
+            out.push(format!("{at}: name {:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit", phase.name));
+        } else if !names.insert(&phase.name) {
+            out.push(format!("{at}: name {} is used twice", phase.name));
+        }
+        match phase.for_ms {
+            Some(ms) if !(1..=MAX_PHASE_MS).contains(&ms) => out.push(format!("{at}: for_ms is 1 to {MAX_PHASE_MS} (a day)")),
+            None if p + 1 < doc.phases.len() => out.push(format!("{at}: for_ms is missing: only the last phase may do without")),
+            _ => {}
+        }
+        for (i, rule) in phase.rules.iter().enumerate() {
+            if rule.limits.window_ms.is_some() {
+                out.push(format!("{at}.rules[{i}]: limits.window_ms is not for a rule in a phase: the phase's for_ms says how long it holds"));
+            }
+        }
+    }
+    match &doc.start_on {
+        Some(_) if doc.phases.is_empty() => out.push("start_on starts the clock of phases, and there are none".into()),
+        Some(m) => out.extend(check_match(m).into_iter().map(|p| format!("start_on: {p}"))),
+        None => {}
+    }
+    out
+}
+
+/// The longest one phase can last.
+pub const MAX_PHASE_MS: u64 = 86_400_000;
 
 pub fn check_expectations(list: &[Expectation]) -> Vec<String> {
     let mut out = Vec::new();

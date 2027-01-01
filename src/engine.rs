@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Match, PathPattern, QueryMatch, Respond, Rule, WriteAllowance, climbs, host_matches,
+    Action, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Match, PathPattern, Phase, QueryMatch, Respond, Rule, WriteAllowance, climbs, host_matches,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -134,10 +134,103 @@ struct Armed {
     hits: u64,
     /// For `cut`: open WebSockets that it will cut, unless they end before. It is used up by those it did cut.
     waiting: u64,
+    /// A rule of a phase: the only time at which it acts.
+    window: Option<Window>,
+}
+
+/// When the phases' clock started. None: no request has started it.
+type Clock = Arc<Mutex<Option<Instant>>>;
+
+fn began(clock: &Clock) -> Option<Instant> {
+    *clock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One phase's time, counted from the clock's start. `until` None: it stays.
+#[derive(Debug, Clone)]
+struct Window {
+    clock: Clock,
+    name: Arc<str>,
+    from: Duration,
+    until: Option<Duration>,
+}
+
+impl Window {
+    /// Whether a request that started at `at` is in this phase. One that started before the clock did, and is judged after it,
+    /// counts as begun with it.
+    fn at(&self, at: Instant) -> Option<Skip> {
+        let Some(began) = began(&self.clock) else { return Some(Skip::NotNow) };
+        let after = at.saturating_duration_since(began);
+        if self.until.is_some_and(|until| after >= until) {
+            Some(Skip::Expired)
+        } else {
+            (after < self.from).then_some(Skip::NotNow)
+        }
+    }
+}
+
+/// The phases of a session: at most one such plan.
+struct Plan {
+    windows: Vec<Window>,
+    /// The requests that began in each, in this run.
+    came: Vec<u64>,
+    clock: Clock,
+    start_on: Option<(Match, Compiled)>,
+    /// As for a rule.
+    agent: bool,
+}
+
+impl Plan {
+    fn new(doc_phases: &[Phase], start_on: Option<&Match>) -> Result<Self, String> {
+        let clock = Clock::default();
+        let mut from = Duration::ZERO;
+        let windows: Vec<Window> = doc_phases
+            .iter()
+            .map(|p| {
+                let until = p.for_ms.map(|ms| from + Duration::from_millis(ms));
+                let window = Window { clock: clock.clone(), name: p.name.as_str().into(), from, until };
+                from = until.unwrap_or(from);
+                window
+            })
+            .collect();
+        let start_on = start_on.map(|m| Compiled::new(m).map(|c| (m.clone(), c))).transpose()?;
+        Ok(Self { came: vec![0; windows.len()], windows, clock, start_on, agent: false })
+    }
+
+    /// The phase that a request which started at `at` is in, by its place.
+    fn phase(&self, at: Instant) -> Option<usize> {
+        self.windows.iter().position(|w| w.at(at).is_none())
+    }
+}
+
+/// Where a session's phases stand.
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
+pub struct Phases {
+    /// A request has started the clock.
+    pub started: bool,
+    /// The one that is on now. Absent before the first request, and after the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// How long it still lasts. Absent for one that stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_ms: Option<u64>,
+    pub phases: Vec<PhaseState>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
+pub struct PhaseState {
+    pub name: String,
+    /// Counted from the clock's start.
+    pub from_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    /// The requests to targets that began in it.
+    pub requests: u64,
 }
 
 /// Why an armed rule passes over a request that matches it.
 enum Skip {
+    /// Its phase is yet to come.
+    NotNow,
     Expired,
     UsedUp,
     After,
@@ -155,7 +248,7 @@ impl Armed {
         if only_openings && !rule_for(&self.rule, &Request { method: WEBSOCKET, ..Default::default() }) {
             return false;
         }
-        matches!(self.skip(now), None | Some(Skip::After)) && host && method && self.compiled.path.as_ref().zip(path.as_ref()).is_none_or(|(a, b)| a.overlaps(b))
+        matches!(self.skip(now), None | Some(Skip::After | Skip::NotNow)) && host && method && self.compiled.path.as_ref().zip(path.as_ref()).is_none_or(|(a, b)| a.overlaps(b))
     }
 
     /// Whether it keeps a write, or a WebSocket's opening, from its real backend that both it and `m` match.
@@ -195,7 +288,9 @@ impl Armed {
     /// The limit that makes this rule pass over the next match, if any. `probability` is not one: it is a draw.
     fn skip(&self, now: Instant) -> Option<Skip> {
         let l = &self.rule.limits;
-        if l.window_ms.is_some_and(|w| now.duration_since(self.armed_at) > Duration::from_millis(w)) {
+        if let Some(skip) = self.window.as_ref().and_then(|w| w.at(now)) {
+            Some(skip)
+        } else if l.window_ms.is_some_and(|w| now.duration_since(self.armed_at) > Duration::from_millis(w)) {
             Some(Skip::Expired)
         } else if l.times.is_some_and(|t| self.hits >= t) {
             Some(Skip::UsedUp)
@@ -402,6 +497,7 @@ pub(crate) fn next_arm() -> u64 {
 pub struct Engine {
     pub(crate) recording: Option<crate::runs::Recording>,
     rules: Vec<Armed>,
+    plan: Option<Plan>,
     targets: Vec<String>,
     allow_writes: Vec<(WriteAllowance, PathPattern)>,
     /// Each expectation with its count, kept as requests are decided (never recounted from the history, which
@@ -593,6 +689,7 @@ impl Engine {
         let mut engine = Engine {
             recording: None,
             rules: Vec::new(),
+            plan: None,
             targets: doc.targets.clone(),
             allow_writes: Vec::new(),
             expectations: Vec::new(),
@@ -614,7 +711,7 @@ impl Engine {
         for a in &doc.allow_writes {
             engine.allow_writes.push((a.clone(), PathPattern::parse(&a.path)?));
         }
-        engine.arm_all(doc.rules.clone(), doc.expect.clone(), now)?;
+        engine.arm_document(doc.clone(), now)?;
         Ok(engine)
     }
 
@@ -639,7 +736,7 @@ impl Engine {
         let unnamed = |id: Option<&str>| id.is_some_and(|id| id.starts_with(crate::change::UNNAMED));
         let holds = |r: &&Armed| {
             let replaced = r.from_flow && same_request(&r.rule.matcher, &rule.matcher) && (rule.id.as_deref() == Some(&r.id) || unnamed(Some(&r.id)) && unnamed(rule.id.as_deref()));
-            r.skip(now).is_none() && r.keeps_a_write(&rule.matcher) && (replaced || lets_go_on(&rule.action) && r.may_share(&rule.matcher, now))
+            matches!(r.skip(now), None | Some(Skip::NotNow)) && r.keeps_a_write(&rule.matcher) && (replaced || lets_go_on(&rule.action) && r.may_share(&rule.matcher, now))
         };
         self.rules.iter().find(holds).map(|r| r.id.as_str())
     }
@@ -682,6 +779,64 @@ impl Engine {
         Ok(replaced)
     }
 
+    /// Arm a document's phases, rules and expectations, all or nothing. Its phases' rules go before its own. A session takes
+    /// one set of phases. Returns the rule ids.
+    pub fn arm_document(&mut self, doc: Document, now: Instant) -> Result<Vec<String>, String> {
+        if doc.phases.is_empty() {
+            return self.arm_all(doc.rules, doc.expect, now);
+        }
+        if self.plan.is_some() {
+            return Err("this session has phases already, and takes one set: disarm all its rules first, or make another session".into());
+        }
+        let plan = Plan::new(&doc.phases, doc.start_on.as_ref())?;
+        let windows = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.rules.iter().map(move |_| Some(w.clone())));
+        let windows: Vec<Option<Window>> = windows.collect();
+        let rules = doc.phases.into_iter().flat_map(|p| p.rules).chain(doc.rules).collect();
+        let before = self.rules.len();
+        let ids = self.arm_all(rules, doc.expect, now)?;
+        for (armed, window) in self.rules[before..].iter_mut().zip(windows) {
+            armed.window = window;
+        }
+        self.plan = Some(plan);
+        self.list_changed();
+        Ok(ids)
+    }
+
+    /// Where its phases stand at `now`, if it has any.
+    pub fn phases(&self, now: Instant) -> Option<Phases> {
+        let plan = self.plan.as_ref()?;
+        let on = plan.phase(now).map(|i| &plan.windows[i]);
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        let left = |w: &Window| w.until.zip(began(&plan.clock)).map(|(until, began)| ms(until.saturating_sub(now.saturating_duration_since(began))));
+        Some(Phases {
+            started: began(&plan.clock).is_some(),
+            phase: on.map(|w| w.name.to_string()),
+            left_ms: on.and_then(left),
+            phases: plan.windows.iter().zip(&plan.came).map(|(w, came)| PhaseState { name: w.name.to_string(), from_ms: ms(w.from), until_ms: w.until.map(ms), requests: *came }).collect(),
+        })
+    }
+
+    /// The phase that a request which started at `at` is in.
+    pub fn phase_at(&self, at: Instant) -> Option<&str> {
+        let plan = self.plan.as_ref()?;
+        plan.phase(at).map(|i| &*plan.windows[i].name)
+    }
+
+    /// Whether an agent armed its phases. None: it has none.
+    pub fn phases_are_agents(&self) -> Option<bool> {
+        self.plan.as_ref().map(|p| p.agent)
+    }
+
+    /// What its phases hold back only for a while, in a session that lets such a write through.
+    pub fn phase_warnings(&self) -> Vec<String> {
+        let held = |r: &&Armed| r.window.as_ref().is_some_and(|w| w.until.is_some()) && !lets_go_on(&r.rule.action) && r.rule.matcher.method.as_ref().is_none_or(|m| methods(m).iter().any(|m| is_write(m))) && self.write_may_go(&r.rule.matcher, None);
+        self.rules
+            .iter()
+            .filter(held)
+            .filter_map(|r| r.window.as_ref().map(|w| format!("phase {}: {} answers writes on {} here only until the phase ends. This session lets writes through: after it they may reach the real API.", w.name, r.id, r.rule.matcher.path.as_deref().or(r.rule.matcher.path_regex.as_deref()).unwrap_or("every path"))))
+            .collect()
+    }
+
     /// Arm rules (after the ones already armed) and expectations, all or nothing. Returns the rule ids.
     pub fn arm_all(&mut self, rules: Vec<Rule>, expect: Vec<Expectation>, now: Instant) -> Result<Vec<String>, String> {
         let mut ids: Vec<String> = self.rules.iter().map(|r| r.id.clone()).collect();
@@ -704,7 +859,7 @@ impl Engine {
                 }
             };
             ids.push(id.clone());
-            armed.push(Armed { id, arm: next_arm(), rule, from_flow: false, by_fail: false, by: None, agent: false, compiled, armed_at: now, matches: 0, hits: 0, waiting: 0 });
+            armed.push(Armed { id, arm: next_arm(), rule, from_flow: false, by_fail: false, by: None, agent: false, compiled, armed_at: now, matches: 0, hits: 0, waiting: 0, window: None });
         }
         let expect = expect.into_iter().map(|e| Compiled::new(&e.matcher).map(|compiled| ArmedExpectation { e, compiled, since: now, count: 0, agent: false })).collect::<Result<Vec<_>, _>>()?;
         // Everything checked: now change the engine.
@@ -780,13 +935,17 @@ impl Engine {
     pub fn disarm_all(&mut self, agent: bool) {
         if agent {
             let theirs: Vec<String> = self.rules.iter().filter(|r| r.agent).map(|r| r.id.clone()).collect();
+            if self.plan.as_ref().is_some_and(|p| p.agent) {
+                self.plan = None;
+            }
             return theirs.iter().for_each(|id| { self.disarm(id); });
         }
         self.snapshot_rules(true, None);
-        if !self.rules.is_empty() {
+        if !self.rules.is_empty() || self.plan.is_some() {
             self.list_changed();
         }
         self.rules.clear();
+        self.plan = None;
     }
 
     pub fn rules(&self) -> Vec<RuleStatus> {
@@ -798,14 +957,19 @@ impl Engine {
                 Some(Skip::Expired) if r.waiting == 0 => Some(Spent::Expired),
                 _ => None,
             };
-            let before = if spent.is_some() { Vec::new() } else { self.rules[..i].iter().filter(|o| o.may_share(&r.rule.matcher, now)).map(|o| if o.agent && !r.agent { format!("{} (an agent's)", o.id) } else { o.id.clone() }).collect() };
+            // Rules of two different phases never meet.
+            let meets = |o: &&Armed| o.window.as_ref().zip(r.window.as_ref()).is_none_or(|(a, b)| a.from == b.from);
+            let before = if spent.is_some() { Vec::new() } else { self.rules[..i].iter().filter(|o| meets(o) && o.may_share(&r.rule.matcher, now)).map(|o| if o.agent && !r.agent { format!("{} (an agent's)", o.id) } else { o.id.clone() }).collect() };
             RuleStatus {
                 id: r.id.clone(),
                 arm: r.arm,
                 matches: r.matches,
                 hits: r.hits,
                 remaining,
-                says: says(&r.rule, Now { left: remaining, hits: r.hits, spent, waiting: r.waiting, writes: self.writes(&r.rule), matches: r.matches, hosts: self.acts_on(&r.rule.matcher), before, unseen: self.unseen(&r.rule.matcher) }),
+                says: {
+                    let said = says(&r.rule, Now { left: remaining, hits: r.hits, spent, waiting: r.waiting, writes: self.writes(&r.rule), matches: r.matches, hosts: self.acts_on(&r.rule.matcher), before, unseen: self.unseen(&r.rule.matcher) });
+                    r.window.as_ref().map_or_else(|| said.clone(), |w| format!("In phase {}: {said}", w.name))
+                },
                 by: r.by.clone(),
                 agent: r.agent,
                 spent: spent.is_some(),
@@ -840,10 +1004,10 @@ impl Engine {
 
     /// What a rules file on its own would warn of, for `lint`: with targets in it, or a session's own may fit.
     pub fn file_warnings(doc: &Document) -> Vec<String> {
-        if doc.targets.is_empty() {
-            return Vec::new();
-        }
-        Self::new(doc, 1, Instant::now()).map(|e| e.rule_warnings(&doc.rules)).unwrap_or_default()
+        let Ok(engine) = Self::new(doc, 1, Instant::now()) else { return Vec::new() };
+        let mut out = if doc.targets.is_empty() { Vec::new() } else { engine.rule_warnings(&doc.all_rules().cloned().collect::<Vec<_>>()) };
+        out.extend(engine.phase_warnings());
+        out
     }
 
     /// Why no request ever gets to a rule for `m`.
@@ -885,6 +1049,9 @@ impl Engine {
             (r.by, r.agent) = (by.map(str::to_string), agent);
         }
         self.expectations.iter_mut().rev().take(checks).for_each(|x| x.agent = agent);
+        if let Some(plan) = self.plan.as_mut().filter(|_| self.rules.iter().any(|r| r.window.is_some() && ids.contains(&r.id))) {
+            plan.agent = agent;
+        }
     }
 
     /// For the agent that has just armed `id`: which rules of a person's wait behind it now.
@@ -911,7 +1078,7 @@ impl Engine {
 
     /// How many rules can still handle a request.
     pub fn armed(&self, now: Instant) -> usize {
-        self.rules.iter().filter(|r| matches!(r.skip(now), None | Some(Skip::After))).count()
+        self.rules.iter().filter(|r| matches!(r.skip(now), None | Some(Skip::After | Skip::NotNow))).count()
     }
 
     /// What arming `doc` into this running session would not do, in words: the session keeps its own targets and
@@ -926,7 +1093,7 @@ impl Engine {
         if !doc.allow_writes.is_empty() {
             out.push("allow_writes not applied (a running session keeps its write allowances; create the session with this document to use them)".into());
         }
-        out.extend(self.rule_warnings(&doc.rules));
+        out.extend(self.rule_warnings(&doc.all_rules().cloned().collect::<Vec<_>>()));
         out
     }
 
@@ -1211,9 +1378,24 @@ impl Engine {
         }
     }
 
+    /// Starts the phases' clock with the first request that may, and counts `req` in its phase. `now`: when the request began.
+    fn count_phase(&mut self, req: &Request<'_>, now: Instant) {
+        if self.before_reset(now) || req.method.eq_ignore_ascii_case("OPTIONS") || !self.is_target(req.host) {
+            return;
+        }
+        let Some(plan) = &mut self.plan else { return };
+        if began(&plan.clock).is_none() && plan.start_on.as_ref().is_none_or(|(m, c)| matches(m, c, req)) {
+            *plan.clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+        }
+        if let Some(i) = plan.phase(now) {
+            plan.came[i] += 1;
+        }
+    }
+
     /// Decide what happens to `req`, and record it.
     pub fn decide(&mut self, req: &Request<'_>, now: Instant) -> Decision {
         self.note(req, now);
+        self.count_phase(req, now);
         // The write block comes first: a rule that would send a write to the real backend applies only when
         // allow_writes lets that write through. Rules that answer locally still apply to writes.
         let write_blocked = self.write_blocked(req);
@@ -1223,9 +1405,14 @@ impl Engine {
             if !rule_for(&r.rule, req) || !matches(&r.rule.matcher, &r.compiled, req) || (write_blocked && to.is_none() && contacts_backend(&r.rule.action)) {
                 continue;
             }
+            // A phase's rule never sends a write past a rule of the file that answers it here.
+            let held = |o: &Armed| o.window.is_none() && !contacts_backend(&o.rule.action) && o.skip(now).is_none() && rule_for(&o.rule, req) && matches(&o.rule.matcher, &o.compiled, req);
+            if r.window.is_some() && contacts_backend(&r.rule.action) && writes(req) && self.rules[i + 1..].iter().any(held) {
+                continue;
+            }
             let probability = r.rule.limits.probability;
             match r.skip(now) {
-                Some(Skip::Expired | Skip::UsedUp) => continue, // evaluation moves on
+                Some(Skip::NotNow | Skip::Expired | Skip::UsedUp) => continue, // evaluation moves on
                 after => {
                     self.rules[i].matches += 1;
                     self.rules_rev = crate::flows::next_change();
@@ -1287,7 +1474,7 @@ impl Engine {
             let here = to.as_ref().map_or(!contacts_backend(&r.rule.action), |to| !self.may_send_to(&req, to));
             // One that can run out may be gone when the request comes, and that would then be real without the server's word.
             let limits = &r.rule.limits;
-            let sure = seen == r.rule.matcher && limits.probability.is_none_or(|p| p >= 1.0) && limits.times.is_none() && limits.window_ms.is_none();
+            let sure = seen == r.rule.matcher && limits.probability.is_none_or(|p| p >= 1.0) && limits.times.is_none() && limits.window_ms.is_none() && r.window.is_none();
             if sure && !here && !ends_here && let Some(to) = to {
                 let action = Action::Forward(Forward { to: Some(to.to_string()), ..Default::default() });
                 return Decision::Rule { arm: r.arm, rule_id: r.id.clone(), action, from_flow: false };
@@ -1364,6 +1551,8 @@ impl Engine {
                 "matches, but would send a write to the backend that allow_writes doesn't allow: skipped".into()
             } else if let Some(skip) = r.skip(now) {
                 match skip {
+                    Skip::NotNow => format!("passed over: waits for phase {}", r.window.as_ref().map_or("", |w| &w.name)),
+                    Skip::Expired if let Some(w) = &r.window => format!("passed over: phase {} is over", w.name),
                     Skip::Expired => "passed over: its window_ms is over".into(),
                     Skip::UsedUp => format!("passed over: used up ({} of {})", r.hits, l.times.unwrap_or_default()),
                     Skip::After if let Some(to) = to.as_ref().filter(|to| !self.may_send_to(req, to)) =>
@@ -1471,6 +1660,10 @@ impl Engine {
         self.seen.clear();
         self.openings.clear();
         self.last_armed = now;
+        if let Some(plan) = &mut self.plan {
+            *plan.clock.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            plan.came.fill(0);
+        }
         for r in &mut self.rules {
             r.matches = 0;
             r.hits = 0;
