@@ -1328,7 +1328,7 @@ fn main() {
             app.manage(settings::Settings::open(app.path().app_data_dir()?));
             let worn = worn::Worn::open(&app.path().app_data_dir()?);
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_theme(Some(worn.theme()));
+                let _ = window.set_theme(worn.theme());
             }
             app.manage(worn);
             let journal = Journal::open(&app.path().app_data_dir()?.join("armed")).unwrap_or_default();

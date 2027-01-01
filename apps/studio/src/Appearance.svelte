@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import Icon from "./Icon.svelte";
-  import { DARK, EDITIONS, LIGHT, called, wear, worn, type Look } from "./look.ts";
+  import { DARK, EDITIONS, LIGHT, called, follow, macDark, pick, wear, worn, type Look } from "./look.ts";
   import type { Setting } from "./Now.svelte";
   import Outcome from "./Outcome.svelte";
 
@@ -21,12 +21,12 @@
   }
 </script>
 
-{#snippet moods(title: string, names: Record<string, string>)}
+{#snippet moods(title: string, names: Record<string, string>, place: 0 | 1)}
   <fieldset>
     <legend>{title}</legend>
     {#each Object.entries(names) as [mood, name] (mood)}
       <label data-mood={mood}>
-        <input type="radio" name="mood" checked={now.mood === mood} onchange={() => void choose({ ...now, mood })} />
+        <input type="radio" name={now.pair ? `mood-${place}` : "mood"} checked={(now.pair ? now.pair[place] : now.mood) === mood} onchange={() => void choose(pick(now, mood))} />
         <span class="name">{name}<span class="tick"><Icon name="check" /></span></span>
         <span class="shapes" aria-hidden="true"><Outcome name="served" bare /><Outcome name="throttled" bare /><Outcome name="blocked" bare /></span>
       </label>
@@ -34,8 +34,10 @@
   </fieldset>
 {/snippet}
 
-{@render moods("Dark moods", DARK)}
-{@render moods("Light moods", LIGHT)}
+<label class="switch"><strong>Same as the Mac</strong><input type="checkbox" role="switch" checked={!!now.pair} onchange={e => void choose(follow(now, e.currentTarget.checked, macDark()))} /></label>
+{#if now.pair}<p class="quiet">One light mood and one dark one: the Mac says which is seen.</p>{/if}
+{@render moods("Dark moods", DARK, 1)}
+{@render moods("Light moods", LIGHT, 0)}
 <fieldset class="two">
   <legend>Edition</legend>
   {#each Object.entries(EDITIONS) as [edition, name] (edition)}
@@ -50,7 +52,7 @@
   <label class="switch"><strong>{plain.name}</strong><input type="checkbox" role="switch" checked={plain.on === true} disabled={plain.on === null} onchange={e => { const box = e.currentTarget, on = box.checked; box.checked = plain.on === true; onplain(on); }} /></label>
 {/if}
 {#if unkept}<p role="alert">This couldn’t be kept: the next start of the app has the old one again.</p>{/if}
-{#if now.mood !== before.mood || now.edition !== before.edition}<p><button onclick={() => void choose(before)}><Icon name="back" />Back to {called(before)}</button></p>{/if}
+{#if JSON.stringify(now) !== JSON.stringify(before)}<p><button onclick={() => void choose(before)}><Icon name="back" />Back to {called(before)}</button></p>{/if}
 
 <style>
   fieldset {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import { DARK, EDITIONS, LIGHT } from "../src/look.ts";
+import { DARK, EDITIONS, LIGHT, follow, pick, shown, type Look } from "../src/look.ts";
 
 const style = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8").split("<style>")[1] ?? "";
 const files = readdirSync(new URL("../src", import.meta.url)).filter(f => f.endsWith(".svelte"));
@@ -69,4 +69,13 @@ test("every mood and edition that can be chosen is there, and no other", () => {
   assert.deepEqual([there("mood"), there("edition")], [[...Object.keys(DARK), ...Object.keys(LIGHT)].sort(), Object.keys(EDITIONS).sort()]);
   const all = readFileSync(new URL("../../../docs/design/desktop-app.md", import.meta.url), "utf8").toLowerCase();
   for (const name of [...Object.values(DARK), ...Object.values(LIGHT), ...Object.values(EDITIONS)]) assert.ok(all.includes(`| ${name.toLowerCase()} |`), name);
+});
+
+test("with Same as the Mac a click fills its own place, and unticked what is seen stays", () => {
+  const cream: Look = { mood: "cream", edition: "lime" };
+  const both = follow(cream, true, true);
+  assert.deepEqual([both.pair, shown(both, false), shown(both, true)], [["cream", "dark"], "cream", "dark"]);
+  assert.deepEqual(follow({ mood: "rust", edition: "lime" }, true, false).pair, ["cream", "rust"]);
+  assert.deepEqual([pick(both, "paper").pair, pick(both, "chilli-dark").pair, pick(cream, "paper").mood], [["paper", "dark"], ["cream", "chilli-dark"], "paper"]);
+  assert.deepEqual(follow(both, false, true), { mood: "dark", edition: "lime" });
 });

@@ -463,7 +463,7 @@ words, 3:1 for edges and signs, also on the tinted grounds, for all 64.
 
 "Appearance…" in the status sheet opens a sheet with a tile for each mood, painted in its own colours, and one for each edition. **A choice is worn and kept at once,** as any setting of a Mac, and the window beside the sheet
 shows what it does. For as long as the sheet is open, a button leads back to the look from before. The choice is one small file in the app's folder, `look`, and not the page's own, as the menu bar is there without a window. The page asks for it
-before it draws anything. A file that says nothing known counts as Zest dark and Orange. The mark at the top is drawn in the colours that are worn; the one beside an armed fault stays orange.
+before it draws anything. With **Same as the Mac** a light mood and a dark one are chosen (at first Cream and Zest dark), each click filling its own place, and the window and its title bar turn with the Mac. It is off until it is ticked. A file that says nothing known counts as Zest dark and Orange. The mark at the top is drawn in the colours that are worn; the one beside an armed fault stays orange.
 
 | Edition | `--brand` |
 |---|---|
@@ -578,4 +578,3 @@ The app can't do these through the control API on `main` today. Each is daemon w
 7. **A daemon on another control port** isn't found. The CLI has `FAULT_PROXY_CONTROL`, which an app opened from the Dock doesn't see.
 8. **Read-only mode:** what exactly still works with an older daemon.
 9. **The key that signs updates:** where it lives, and how it is backed up. If it is lost, installed copies can't be updated any more. The rest is [decided](#decisions), and not built.
-10. **Following the system's light and dark setting,** and which two moods that would use. Not in 0.7.

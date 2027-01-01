@@ -320,6 +320,22 @@ test("a mood is worn and kept at once, by the whole window, and there is a way b
   await expect(sheet.getByRole("alert")).toContainText("This couldn’t be kept");
 });
 
+test("with Same as the Mac the window turns with the Mac, between the two moods chosen", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page, [HOST]);
+  const mood = () => page.evaluate(() => document.documentElement.dataset.mood);
+  await page.getByRole("button", { name: "Running" }).click();
+  await page.getByRole("button", { name: "Appearance…" }).click();
+  const sheet = page.getByRole("complementary", { name: "Appearance" });
+  await sheet.getByRole("switch", { name: "Same as the Mac" }).check();
+  await expect.poll(mood).toBe("cream");
+  await sheet.getByRole("radio", { name: "Blueberry dark" }).check({ force: true });
+  await expect(sheet.getByRole("radio", { name: "Cream" }), "the light place keeps its own").toBeChecked();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(mood).toBe("blueberry-dark");
+  expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "dark", edition: "orange", pair: ["cream", "blueberry-dark"] });
+});
+
 test("the window starts in the mood that was kept, before anything is drawn", async ({ page }) => {
   await page.addInitScript(() => {
     new MutationObserver((_, watch) => {
