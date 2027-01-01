@@ -1028,6 +1028,8 @@ async fn or_say<T>(work: impl Future<Output = T>, say: impl FnOnce()) -> T {
 #[tauri::command]
 async fn close(all: bool, now: bool, window: tauri::Window) {
     let (client, faults) = (client(), window.state::<Faults>());
+    // On Windows what was told to quit is gone within 5 s: with a zesty that hangs, what couldn't be undone stays in the journal.
+    let by = tokio::time::Instant::now() + Duration::from_millis(2500);
     // From here on quitting again doesn't wait.
     faults.closing.store(true, Ordering::Relaxed);
     let tell = |event: &str, detail: Value| {
@@ -1037,7 +1039,9 @@ async fn close(all: bool, now: bool, window: tauri::Window) {
     if !now {
         let waits = bad_line(&client).await == Ok(true);
         // Often there is nothing to wait for, and then a hidden window stays away.
-        let left = or_say(undo_to_quit(&client, &faults, all, waits), || _ = waits && tell("closing-waits", Value::Null)).await;
+        let undo = or_say(undo_to_quit(&client, &faults, all, waits), || _ = waits && tell("closing-waits", Value::Null));
+        // Not while a phone's bad line is waited for: the window says so, and Quit again leaves.
+        let left = if cfg!(windows) && !waits { tokio::time::timeout_at(by, undo).await.unwrap_or(Left { others: Some(0), ..Left::default() }) } else { undo.await };
         if left != (Left { others: Some(0), ..Left::default() }) && tell("closing-left", json!(left)) {
             return;
         }
@@ -1062,15 +1066,27 @@ fn editing(on: bool, faults: State<'_, Faults>) {
 /// Closing the window isn't quitting: the icon goes on, and shows the faults. That is said once.
 fn goes_on(window: &tauri::Window) {
     let said = window.app_handle().path().app_data_dir().map(|d| d.join("closing-said"));
-    if !said.as_ref().is_ok_and(|p| p.exists()) && let Some(page) = window.webviews().first() {
-        // Kept before it is said: a page that hangs can't keep the window open a second time.
-        let kept = said.is_ok_and(|p| p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
-        let count = window.state::<Faults>().at(&client()).len();
-        if kept && page.eval(format!("dispatchEvent(new CustomEvent('goes-on', {{ detail: {count} }}))")).is_ok() {
-            return;
+    // On Windows the window goes at once, and Windows says where the app is.
+    #[cfg(windows)]
+    {
+        let news = said.is_ok_and(|p| !p.exists() && p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
+        let _ = window.hide();
+        if news {
+            std::thread::spawn(|| zesty_windows::tell("zesty Studio", "zesty Studio goes on beside the clock. Quit it there."));
         }
     }
-    let _ = window.hide();
+    #[cfg(not(windows))]
+    {
+        if !said.as_ref().is_ok_and(|p| p.exists()) && let Some(page) = window.webviews().first() {
+            // Kept before it is said: a page that hangs can't keep the window open a second time.
+            let kept = said.is_ok_and(|p| p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
+            let count = window.state::<Faults>().at(&client()).len();
+            if kept && page.eval(format!("dispatchEvent(new CustomEvent('goes-on', {{ detail: {count} }}))")).is_ok() {
+                return;
+            }
+        }
+        let _ = window.hide();
+    }
 }
 
 #[tauri::command]
@@ -1311,6 +1327,12 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn main() {
+    // One copy: a second start shows the window of the first.
+    #[cfg(windows)]
+    let first = match zesty_windows::first("Local\\dev.zesty.studio") {
+        Ok(None) => return,
+        first => first.ok().flatten(), // can't be told: better two than none
+    };
     let zoom = Mutex::new(1.0);
     tauri::Builder::default()
         .manage(Watching::default())
@@ -1338,7 +1360,7 @@ fn main() {
                 if window.try_state::<icon::There>().is_some() { goes_on(window) } else { quit(window) }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
             app.manage(settings::Settings::open(app.path().app_data_dir()?));
             let worn = worn::Worn::open(&app.path().app_data_dir()?);
             if let Some(window) = app.get_webview_window("main") {
@@ -1348,6 +1370,15 @@ fn main() {
             let journal = Journal::open(&app.path().app_data_dir()?.join("armed")).unwrap_or_default();
             let earlier = journal.entries.iter().map(|e| e.id.clone()).collect();
             app.manage(Faults { earlier: Mutex::new(earlier), journal: Mutex::new(journal), ..Default::default() });
+            #[cfg(windows)]
+            if let Some(first) = first {
+                let app = app.handle().clone();
+                std::thread::spawn(move || {
+                    while first.another() {
+                        icon::open(&app, "");
+                    }
+                });
+            }
             if let Err(e) = icon::show(app.handle()) {
                 eprintln!("no icon in the menu bar: {e}");
             }

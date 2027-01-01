@@ -51,3 +51,7 @@ jobs:
         working-directory: apps/studio
       - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
         working-directory: apps/studio/src-tauri
+      # What only a running app shows: its window's X, a second start, quitting.
+      - run: cargo build --locked
+      - run: npx tauri build --debug --no-bundle && pwsh test/windows.ps1 -App src-tauri/target/debug/zesty-studio.exe -Zesty ../../target/debug/zesty-fault-proxy.exe
+        working-directory: apps/studio
