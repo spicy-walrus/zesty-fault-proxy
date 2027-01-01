@@ -389,7 +389,7 @@ fn undo(e: &Entry) -> Result<Option<String>> {
         // What an attach cut off before its link left. Android's own files have no such name.
         adb(&e.serial, &["shell", &format!("rm -f {f}{STAGED}*")])?;
         let read = read_slot(&e.serial, f)?;
-        let check = |why: &str| format!("{f} left in place ({why}); the device may still trust it. To see whose it is: adb -s {s} shell cat {f} | openssl x509 -noout -subject -fingerprint -sha256", s = crate::flows::for_shell(&e.serial));
+        let check = |why: &str| format!("{f} left in place ({why}); the device may still trust it. To see whose it is: {}", whose_command(&crate::flows::for_shell(&e.serial), f));
         note = if !e.ca_placed && ca_slot(&read, "") != Slot::Free {
             Some(check("zesty-fault-proxy's install was never confirmed"))
         } else if removable(&read, e.ca_cert.as_deref()) {
@@ -414,6 +414,15 @@ fn undo(e: &Entry) -> Result<Option<String>> {
     let unsaved = flush(&e.serial).err().map(|why| format!("it may not be on the device's disk ({why:#}): an emulator that is killed right now can come up with our proxy or CA again"));
     let all: Vec<String> = [note, left, unsaved].into_iter().flatten().collect();
     Ok((!all.is_empty()).then(|| all.join("; ")))
+}
+
+/// How a person reads a CA on the device. Windows has no openssl, and its certutil reads a file only.
+fn whose_command(serial: &str, file: &str) -> String {
+    if cfg!(windows) {
+        format!("adb -s {serial} pull {file} ca.cer, then: certutil -dump ca.cer")
+    } else {
+        format!("adb -s {serial} shell cat {file} | openssl x509 -noout -subject -fingerprint -sha256")
+    }
 }
 
 /// What to put back: an unset proxy reads back as "" or "null", and is cleared with ":0".
@@ -481,25 +490,13 @@ fn restore_locked(devices: &Path, dir: &Path) -> Vec<(String, Result<Option<Stri
     report
 }
 
-/// Android names user CAs by OpenSSL's old subject hash: `/data/misc/user/0/cacerts-added/<hash>.0`.
+/// Android names user CAs by OpenSSL's old subject hash: `/data/misc/user/0/cacerts-added/<hash>.0`. The hash is the
+/// first 4 bytes of the MD5 of the subject's DER, read little-endian.
 fn ca_user_store_path(pem: &str) -> Result<String> {
-    let out = Command::new("openssl")
-        .args(["x509", "-noout", "-subject_hash_old"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            let cert = cert_only(pem).map_err(std::io::Error::other)?;
-            child.stdin.take().map(|mut s| s.write_all(cert.as_bytes()));
-            child.wait_with_output()
-        })
-        .context(if cfg!(windows) { "run openssl, which gives the CA its name on a device. It isn't part of Windows" } else { "run openssl" })?;
-    let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if hash.len() != 8 {
-        bail!("couldn't hash the CA certificate");
-    }
-    Ok(format!("{CA_FOLDER}/{hash}.0"))
+    let der = crate::ca::pem_certificate_der(pem)?;
+    let (_, cert) = x509_parser::parse_x509_certificate(&der).map_err(|e| anyhow!("parse certificate: {e}"))?;
+    let md5::Digest([a, b, c, d, ..]) = md5::compute(cert.subject().as_raw());
+    Ok(format!("{CA_FOLDER}/{:08x}.0", u32::from_le_bytes([a, b, c, d])))
 }
 
 /// Where Android keeps the CAs a user added.
@@ -898,7 +895,21 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[cfg(not(windows))] // openssl, which reads the name, isn't part of Windows: without it, no CA is put on a device
+    #[test]
+    fn the_android_file_name_is_openssls_old_subject_hash() {
+        // CN=zesty test ä, and the name `openssl x509 -subject_hash_old` (4.1.0) gives it.
+        let pem = "-----BEGIN CERTIFICATE-----\n\
+            MIIBMTCB2KADAgECAhROTs8eD4gZ5X7nlF2+4HdunaHksjAKBggqhkjOPQQDAjAY\n\
+            MRYwFAYDVQQDDA16ZXN0eSB0ZXN0IMOkMCAXDTI3MDEwMTIwMjkzN1oYDzIxMjYx\n\
+            MjA4MjAyOTM3WjAYMRYwFAYDVQQDDA16ZXN0eSB0ZXN0IMOkMFkwEwYHKoZIzj0C\n\
+            AQYIKoZIzj0DAQcDQgAEEc72q3ZlOIoXGXezcJXdiN3jXUQbwaF65hmCMamcL8Rv\n\
+            a1WboHVlVY+mRdvqWXG/ua1UqvlxjgL1fHi2/u8EyjAKBggqhkjOPQQDAgNIADBF\n\
+            AiEAgxJwb4vaid2aipSGnhQBNv+NXArag5qtR0sLN0lHcfYCIAQkdjsZQn3OMHBP\n\
+            K3onG3OqD9PACi7TUobc/ugyAJaN\n\
+            -----END CERTIFICATE-----\n";
+        assert_eq!(ca_user_store_path(pem).unwrap(), format!("{CA_FOLDER}/5871ffb5.0"));
+    }
+
     #[test]
     fn two_new_cas_get_different_android_file_names() {
         let dir = std::env::temp_dir().join(format!("fp-ca-names-{}", std::process::id()));
