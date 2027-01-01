@@ -47,7 +47,7 @@ mod os {
     use std::ptr::null_mut;
 
     use schannel::cert_context::ValidUses;
-    use schannel::cert_store::CertStore;
+    use schannel::cert_store::CertStoreBuilder;
 
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation};
     use windows_sys::Win32::NetworkManagement::IpHelper::{FIXED_INFO_W2KSP1, GetNetworkParams};
@@ -287,10 +287,13 @@ mod os {
     /// keeps with all purposes off or without the one for servers. Each as DER.
     pub fn distrusted() -> Result<Vec<Vec<u8>>> {
         let mut all = Vec::new();
-        for store in [CertStore::open_current_user("Disallowed")?, CertStore::open_local_machine("Disallowed")?] {
+        // A user who can read the machine's certificates may have no right to change them.
+        let mut stores = CertStoreBuilder::new();
+        stores.read_only();
+        for store in [stores.open_current_user("Disallowed")?, stores.open_local_machine("Disallowed")?] {
             all.extend(store.certs().map(|c| c.to_der().to_vec()));
         }
-        for store in [CertStore::open_current_user("ROOT")?, CertStore::open_local_machine("ROOT")?] {
+        for store in [stores.open_current_user("ROOT")?, stores.open_local_machine("ROOT")?] {
             // Purposes that can't be read count as none, as they do for the system's list.
             let kept_from_servers = store.certs().filter(|c| match c.valid_uses() {
                 Ok(ValidUses::All) => false,
@@ -325,8 +328,8 @@ mod tests {
     #[test]
     fn a_root_that_windows_keeps_for_other_things_only_counts_as_distrusted() {
         use schannel::cert_context::ValidUses;
-        use schannel::cert_store::CertStore;
-        let store = CertStore::open_local_machine("ROOT").unwrap();
+        use schannel::cert_store::CertStoreBuilder;
+        let store = CertStoreBuilder::new().read_only().open_local_machine("ROOT").unwrap();
         let others: Vec<_> = store.certs().filter(|c| matches!(c.valid_uses(), Ok(ValidUses::Oids(p)) if !super::for_servers(Some(&p)))).collect();
         assert!(!others.is_empty(), "none here, so nothing was tried");
         let no = super::distrusted().unwrap();
