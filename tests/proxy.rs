@@ -464,6 +464,33 @@ async fn a_method_that_a_header_names_needs_leave_too() {
 }
 
 #[tokio::test]
+async fn unanswered_get_method_overrides_count_as_writes() {
+    let mut counts = Vec::new();
+    for (path, query, header) in [
+        ("/never-header", "", "X-HTTP-Method-Override: DELETE\r\n"),
+        ("/never-query", "?_method=DELETE", ""),
+    ] {
+        let h = harness(&format!("{TARGET}allow_writes: [{{ method: DELETE, path: {path} }}]\n"), false).await;
+        let request = format!("GET {path}{query} HTTP/1.1\r\nHost: localhost\r\n{header}Connection: close\r\n\r\n");
+        let waiting = async {
+            loop {
+                let reply = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+                if reply["waiting"].as_array().is_some_and(|rows| rows.iter().any(|row| row["path"] == path)) {
+                    assert!(reply["waiting"][0].get("write").is_none(), "internal classification is not exposed: {reply}");
+                    break reply["waiting_writes"].as_u64().unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            response = https(&h, &h.proxy_ca, &request) => panic!("{path} unexpectedly answered: {response:?}"),
+            count = waiting => counts.push(count),
+        }
+    }
+    assert_eq!(counts, [1, 1], "header override and _method query each count while unanswered");
+}
+
+#[tokio::test]
 async fn a_path_that_a_header_names_needs_leave_too() {
     let h = harness(&format!("{TARGET}allow_writes:\n  - {{ method: [POST, WEBSOCKET], path: /login }}\n  - {{ method: POST, path: \"/api/{{id}}\" }}\n  - {{ method: PUT, path: /pay }}\n"), false).await;
     let send = async |method: &str, headers: &str| https(&h, &h.proxy_ca, &get("/login").replacen("GET", method, 1).replace("\r\n\r\n", &format!("\r\n{headers}\r\n\r\n"))).await.unwrap();
@@ -2397,7 +2424,7 @@ async fn an_agent_gets_each_reply_once_and_every_error_in_one_shape() {
     }
     let raw = agent.ask("tools/call", json!({"name": "flows_list", "arguments": {}})).await["result"].take();
     let flows = raw["structuredContent"]["flows"].as_array().unwrap();
-    assert_eq!((flows.len(), raw["content"].as_array().unwrap().len(), raw["content"][0]["text"].as_str()), (20, 1, Some("flows: 20")));
+    assert_eq!((flows.len(), raw["content"].as_array().unwrap().len(), raw["content"][0]["text"].as_str()), (20, 1, Some("flows: 20, waiting_writes: 0")));
     assert!(flows.iter().all(|f| f.as_object().unwrap().values().all(|v| !v.is_null()) && f["path"] == "/v1/json"), "{}", flows[0]);
     let checked = agent.ask("tools/call", json!({"name": "verify", "arguments": {}})).await["result"].take();
     assert!(checked["structuredContent"]["passed"].is_null() && checked["content"][0]["text"].as_str().unwrap().contains("passed: null"), "nothing was checked: {checked}");
@@ -7019,7 +7046,7 @@ async fn an_agent_sees_what_waits_what_came_and_what_is_armed() {
         (seen, agent.call("wait_for_flow", json!({"rule": "late"})).await.unwrap())
     })
     .await;
-    assert_eq!((&seen.0["flows"], &seen.0["waiting"][0]["rule"]), (&json!([]), &json!("late")), "{}", seen.0);
+    assert_eq!((&seen.0["flows"], &seen.0["waiting"][0]["rule"], &seen.0["waiting_writes"]), (&json!([]), &json!("late"), &json!(0)), "{}", seen.0);
     let row = &seen.1["flows"][0];
     assert_eq!((&row["status"], &row["outcome"], &row["rule"], &row["path"]), (&json!(200), &json!("throttled"), &json!("late"), &json!("/v1/bills")), "{row}");
     assert!(row["duration_ms"].as_u64().unwrap() >= 600 && row.get("host").is_none() && seen.1.get("rows").is_none(), "{}", seen.1);

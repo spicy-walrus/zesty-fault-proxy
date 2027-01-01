@@ -230,6 +230,10 @@ pub struct Waiting {
     pub method: String,
     pub host: String,
     pub path: String,
+    /// Whether this whole request counts as a write, including method overrides.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub write: bool,
     /// The rule it met, which may be holding it back. Absent: the API has not answered yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
@@ -285,6 +289,11 @@ impl FlowLog {
         let mut all = self.waiting_since(|_| true);
         all.truncate(100);
         all
+    }
+
+    /// The writes without an answer yet, before the listing is cut to 100.
+    pub fn waiting_writes(&self) -> usize {
+        self.waiting.iter().filter(|(_, w)| w.write).count()
     }
 
     /// Those of them that started when `meant` says.
@@ -755,17 +764,38 @@ mod tests {
     fn the_newest_of_many_waiting_are_not_cut_off() {
         let (mut log, t0) = (FlowLog::default(), Instant::now());
         for n in 0..130 {
-            log.begin(Waiting { method: "GET".into(), host: "h".into(), path: format!("/n{n}"), rule: None, waiting_ms: 0 }, t0 + std::time::Duration::from_millis(n));
+            log.begin(Waiting { method: "GET".into(), host: "h".into(), path: format!("/n{n}"), write: false, rule: None, waiting_ms: 0 }, t0 + std::time::Duration::from_millis(n));
         }
         assert_eq!(log.waiting_since(|_| true).last().unwrap().path, "/n129");
         assert_eq!((log.waiting().len(), log.waiting()[0].path.as_str()), (100, "/n0"), "a listing stays short");
     }
 
     #[test]
+    fn counts_waiting_writes_before_the_listing_cut() {
+        for count in [99, 100, 101] {
+            let (mut log, now) = (FlowLog::default(), Instant::now());
+            for n in 0..count {
+                log.begin(Waiting { method: (if count == 101 && n == 100 { "POST" } else { "GET" }).into(), host: "h".into(), path: format!("/{n}"), write: count == 101 && n == 100, rule: None, waiting_ms: 0 }, now);
+            }
+            assert_eq!(log.waiting().len(), count.min(100));
+            assert_eq!(log.waiting_writes(), usize::from(count == 101), "count={count}");
+        }
+    }
+
+    #[test]
+    fn waiting_write_count_uses_the_saved_request_decision() {
+        let mut log = FlowLog::default();
+        for (method, write) in [("GET", false), ("HEAD", false), ("OPTIONS", false), ("GET", true), ("WEBSOCKET", true)] {
+            log.begin(Waiting { method: method.into(), host: "h".into(), path: "/".into(), write, rule: None, waiting_ms: 0 }, Instant::now());
+        }
+        assert_eq!(log.waiting_writes(), 2);
+    }
+
+    #[test]
     fn a_request_without_an_answer_says_how_long_it_has_waited() {
         let (mut log, now) = (FlowLog::default(), Instant::now());
         let started = now.checked_sub(std::time::Duration::from_millis(1500)).unwrap();
-        log.begin(Waiting { method: "GET".into(), host: "h".into(), path: "/a".into(), rule: None, waiting_ms: 0 }, started);
+        log.begin(Waiting { method: "GET".into(), host: "h".into(), path: "/a".into(), write: false, rule: None, waiting_ms: 0 }, started);
         assert!((1500..60_000).contains(&log.waiting()[0].waiting_ms), "{:?}", log.waiting());
         log.forget(started);
         assert!(log.waiting().is_empty());

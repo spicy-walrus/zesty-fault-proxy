@@ -314,6 +314,9 @@ pub struct FlowsReply {
     /// the stream.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<crate::flows::Waiting>,
+    /// The writes without an answer yet, before the waiting list is cut to 100. Absent in the stream and from older daemons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_writes: Option<usize>,
 }
 
 /// One event of `flows/stream`: `event` is the SSE event name and `data` its JSON.
@@ -1073,7 +1076,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                     let page = {
                         let mut g = sessions!();
                         let log = &session!(g, name).flows;
-                        FlowsReply { flows: filter.pick(log.iter()), waiting: log.waiting() }
+                        FlowsReply { flows: filter.pick(log.iter()), waiting: log.waiting(), waiting_writes: Some(log.waiting_writes()) }
                     };
                     reply(StatusCode::OK, json!(page))
                 }
@@ -1483,7 +1486,7 @@ fn flow_events(shared: Arc<Shared>, instance: u64, cursor: Option<u64>, batch: D
                     if !read.flows.is_empty() || !out.is_empty() {
                         // Always the last event of the read, and the only one with an id: a client cut off before it
                         // resumes from its old cursor and is told of the reset or the gap again.
-                        out += &FlowEvent::Flows(FlowsReply { flows: read.flows, waiting: Vec::new() }).text(Some(read.cursor));
+                        out += &FlowEvent::Flows(FlowsReply { flows: read.flows, waiting: Vec::new(), waiting_writes: None }).text(Some(read.cursor));
                     }
                     r.cursor = Some(read.cursor);
                 }
