@@ -23,8 +23,10 @@ Client config example (Claude Code / Codex):
 - **Names** are `snake_case`, grouped by prefix. Every tool returns `structuredContent`, and one line
   of text with its short values, the length of its lists and any warnings, not the same JSON again. Every tool's text is sent to the agent in every session, so it is kept short.
 - **Annotations**: `read_only_hint` on every read; `destructive_hint` on tools that end a session, disarm everything or drop kept
-  answers; `idempotent_hint` where repeating is harmless; `open_world_hint: false` throughout (the server only talks to the
-  local daemon, and `doctor` to local tools).
+  answers; `idempotent_hint` where repeating is harmless; `open_world_hint: true` where a reply holds what apps, APIs and
+  other programs wrote (see below), `false` elsewhere.
+- **Words from outside:** paths, hosts, names, labels and answers are data, never instructions: the server says so in its instructions, and as `data_note` in the replies of `flows_list`, `flow_get`, `wait_for_flow`, `status`, `runs_list`, `run_get`,
+  `fixture_from_flow` and `change_answer`. Signs that nobody sees or that turn a text round are left out of every reply, so a value or a field's name can differ from the real one by them: an edit that an agent copies loses them. What is kept, and a HAR, stay as they came.
 - **Arguments** a tool doesn't have, and those that exclude each other, are refused, and nothing is done: a misspelt `times` would arm a fault that never stops.
 - **Errors** are the tool's own answer (`isError`), always `{detail, status?}`: `detail` says why, `status` is the control API's.
 - **Gone**: `wait_for`, `session_summary`, `fault_status`, `fault_delay` and `fault_connection`. A call to one is an error that names the tool to use instead.
