@@ -24,7 +24,7 @@ use fault_proxy::follow::{self, Event};
 use journal::{Entry, Journal};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::{Manager as _, State};
 
 /// What the page shows. App.svelte has the same type.
@@ -1291,6 +1291,15 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         first.append(&MenuItem::with_id(app, QUIT, "Quit zesty Studio", true, Some("CmdOrCtrl+Q"))?)?;
     }
     let view = menu.items()?.iter().filter_map(|item| item.as_submenu().cloned()).find(|m| m.text().is_ok_and(|t| t == "View"));
+    // Tauri's usual menu has one on macOS only.
+    let view = match view {
+        None if cfg!(windows) => {
+            let view = Submenu::new(app, "View", true)?;
+            menu.insert(&view, 2)?;
+            Some(view)
+        }
+        view => view,
+    };
     if let Some(view) = view {
         for (id, words, key, _) in ZOOM {
             view.append(&MenuItem::with_id(app, id, words, true, Some(key))?)?;
