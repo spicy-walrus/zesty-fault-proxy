@@ -70,6 +70,17 @@ pub fn look_kept(worn: State<'_, Worn>) -> Option<Look> {
     worn.kept()
 }
 
+/// The Dock's icon while the app runs, as the page drew it. `None`: the one the app was built with. If it can't be set, the Dock keeps what it has.
+#[tauri::command]
+pub fn dock(png: Option<Vec<u8>>, app: tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(move || {
+        zesty_dock::set_icon(png.as_deref());
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, png);
+}
+
 /// Whether the next start has it too.
 #[tauri::command]
 pub fn look_keep(look: Look, worn: State<'_, Worn>, window: tauri::Window) -> bool {

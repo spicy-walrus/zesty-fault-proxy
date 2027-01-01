@@ -310,10 +310,13 @@ test("a mood is worn and kept at once, by the whole window, and there is a way b
   await expect.poll(ground).toBe("rgb(255, 248, 232)");
   await sheet.getByRole("radio", { name: "Lime" }).check({ force: true });
   expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "cream", edition: "lime" });
+  // The Dock gets a PNG of these colours.
+  await expect.poll(() => page.evaluate(() => window.zesty.dock?.slice(0, 4))).toEqual([137, 80, 78, 71]);
   // A tile is painted as its own mood, whatever is worn.
   expect(await sheet.locator("[data-mood=navy]").evaluate(e => getComputedStyle(e).backgroundColor)).toBe("rgb(19, 40, 64)");
   await sheet.getByRole("button", { name: "Back to Zest dark, Orange" }).click();
   await expect.poll(ground).toBe("rgb(18, 22, 28)");
+  await expect.poll(() => page.evaluate(() => window.zesty.dock), "as built again").toBeNull();
   expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "dark", edition: "orange" });
   await page.evaluate(() => (window.zesty.full = true));
   await sheet.getByRole("radio", { name: "Paper" }).check({ force: true });

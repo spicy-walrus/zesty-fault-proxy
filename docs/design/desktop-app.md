@@ -445,6 +445,8 @@ once in 4 seconds at most, and nothing is drawn into "not running" or "?". The m
 for each bar when it draws it, and there is no answer for all. The half of the orange has the edition's colour; what is armed is orange in
 every edition, with the logo dark in it. "Icon like macOS's own" makes it one colour, the menu bar's, but for the armed one: that is the same in both. Nothing in it moves, and the Dock icon doesn't either.
 
+**The Dock's icon** is the mark in the colours that are worn, for as long as the app runs; with Zest dark and Orange it is the one the app was built with. Once the app has quit, the Dock shows that one again: nothing in the installed app is changed.
+
 **Reduce Motion**, or motion turned off in Settings, stops every animation on this page. Each state is then a still picture, and no
 information is lost: the words, shapes, fills and counts still tell the states apart.
 

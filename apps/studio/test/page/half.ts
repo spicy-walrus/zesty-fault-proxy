@@ -35,6 +35,8 @@ export interface Zesty {
   ended: object[];
   /** What is worn, and whether a choice can be kept. */
   look?: object;
+  /** The picture the Dock last got. */
+  dock?: number[] | null;
   full?: boolean;
   /** Why ending a line fails. */
   not_ended?: string;
@@ -61,6 +63,7 @@ export async function open(page: Page, hosts: string[], flows: object[] = []) {
         return "";
       },
       look_kept: () => (window as { kept?: object }).kept ?? null,
+      dock: ({ png }: { png: number[] | null }) => void (z.dock = png),
       look_keep: ({ look }: { look: object }) => !z.full && ((z.look = look), true),
       make_bad: (which: object) => (z.made.push(which), z.not_bad ? Promise.reject(z.not_bad) : null),
       end_line: (which: object) => (z.ended.push(which), z.not_ended ? Promise.reject(z.not_ended) : true),
