@@ -14,6 +14,6 @@ Whatever you send is under the same terms as the project, [MIT](LICENSE-MIT) or 
 
 ## Who looks after it
 
-One person: [@spicy-walrus](https://github.com/spicy-walrus), who alone can merge, release, publish and change the repository's settings. Nobody else gets such access without having contributed here first and been looked at for it.
+One person: [@spicy-walrus](https://github.com/spicy-walrus), who alone can merge, release, publish and change the repository's settings.
 
 The other repository of the project is [homebrew-tap](https://github.com/spicy-walrus/homebrew-tap), the Homebrew formula.
