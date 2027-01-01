@@ -60,7 +60,7 @@ pub async fn dial_one_of_several(upstream: Option<&str>, target: SocketAddr) -> 
 }
 
 /// A connection to `target`. If that is this machine, a no is heard at once on Windows too, as everywhere else.
-pub(crate) async fn connect_once(target: SocketAddr) -> std::io::Result<TcpStream> {
+pub async fn connect_once(target: SocketAddr) -> std::io::Result<TcpStream> {
     #[cfg(windows)]
     if target.ip().is_loopback() {
         let socket = if target.is_ipv4() { tokio::net::TcpSocket::new_v4() } else { tokio::net::TcpSocket::new_v6() }?;

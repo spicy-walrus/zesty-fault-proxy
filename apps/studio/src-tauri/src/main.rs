@@ -1,6 +1,8 @@
 //! zesty Studio: a window that finds the zesty-fault-proxy daemon, shows one session's flows as they happen and can make one
 //! request fail. The control secret stays on this side: the page gets typed replies, never an error as the daemon wrote it.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod answer;
 mod begin;
 mod icon;
@@ -71,7 +73,8 @@ fn page(send: impl Fn(Event) -> bool) -> impl FnMut(Event) -> bool {
 
 async fn find(client: &Client, limit: Duration) -> Daemon {
     let address = client.addr.to_string();
-    let (status, health) = match tokio::time::timeout(limit, client.call("GET", "/v1/health", None)).await {
+    // Windows takes 2 s to say that nobody listens, which is no silence.
+    let (status, health) = match tokio::time::timeout(limit + fault_proxy::start::REFUSED, client.call("GET", "/v1/health", None)).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(e)) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => return Daemon::Missing { address, begin: begin::begin(client).await },
         _ => return Daemon::Silent { address },
@@ -556,7 +559,7 @@ async fn look_at(client: &Client, session: &str, id: &str, arm: u64) -> Look {
             None => Look::Unknown,
         },
         Ok((404, _)) => Look::Gone,
-        Err(_) if tokio::net::TcpStream::connect(client.addr).await.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => Look::Nobody,
+        Err(_) if fault_proxy::upstream::connect_once(client.addr).await.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => Look::Nobody,
         _ => Look::Unknown,
     }
 }

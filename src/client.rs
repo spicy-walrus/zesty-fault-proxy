@@ -79,8 +79,8 @@ fn elsewhere(other: Option<SocketAddr>) -> String {
 }
 
 async fn connect(addr: SocketAddr) -> Result<TcpStream> {
-    // Linux would try for two minutes.
-    let e = match tokio::time::timeout(std::time::Duration::from_secs(10), TcpStream::connect(addr)).await {
+    // Linux would try for two minutes. Windows would take two seconds to say that nobody here listens: `connect_once`.
+    let e = match tokio::time::timeout(std::time::Duration::from_secs(10), crate::upstream::connect_once(addr)).await {
         Ok(Ok(sock)) => return Ok(sock),
         Ok(Err(e)) => e,
         Err(_) => std::io::ErrorKind::TimedOut.into(),
