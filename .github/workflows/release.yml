@@ -1,5 +1,5 @@
 name: Release
-# Push a tag like v0.2.0: builds zesty-fault-proxy for macOS (Apple silicon) and Linux (x86_64) and attaches the archives
+# Push a tag like v0.2.0: builds zesty-fault-proxy for macOS (Apple silicon), Linux and Windows (x86_64) and attaches the archives
 # and their SHA-256 sums to a GitHub release, then a Docker image for both kinds of Linux to ghcr.io, and puts the npm client in
 # npm's waiting area. Only GitHub's own actions. Each job's token can do one thing: the release job writes releases, image-tags
 # writes packages, the npm job proves to npm which workflow it is, those that build only read.
@@ -18,22 +18,64 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin, auditable: 1bbebe331e6e3f97e9dbfdf9394b2604c725b80aafa66c5c991b89478f92f3c7 }
           # Not ubuntu-latest: built on 24.04 it can't need a newer glibc than docs/install.md says.
           - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, auditable: b45933cd4e6ad7be0b70bf62de81efd7ff33c6d254bfba059137aa0a6a9b6783 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, auditable: c6c104a0f9d9ca84d907eff894a07ac8d21072fd30b243b989849548da46904f }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: rustup toolchain install # the version in rust-toolchain.toml
-      - run: cargo test --locked
+      # As in windows.yml: neither Windows' curl nor Git's knows HTTP/2, and some tests need one that does.
+      - name: a curl with HTTP/2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          URL: https://curl.se/windows/dl-8.24.0_4/curl-8.24.0_4-win64-mingw.zip
+          SHA256: 0dde57adcdb805c3eb0a1200d944527c19c16bddc84c5465ce3efdad7b4e4064
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'curl.zip'
+          Invoke-WebRequest $env:URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:SHA256) { throw 'this is not the curl that was looked at' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'curl')
+          $curl = Join-Path $env:RUNNER_TEMP 'curl\curl-8.24.0_4-win64-mingw\bin\curl.exe'
+          & $curl --version
+          if ($LASTEXITCODE) { throw 'it does not run' }
+          "ZESTY_TEST_CURL=$curl" | Add-Content $env:GITHUB_ENV
+      # On Windows also the tests of win/, as in windows.yml.
+      - run: cargo test --locked ${{ runner.os == 'Windows' && '--workspace' || '' }}
         env: { CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_INCREMENTAL: 0 } # as in rust.yml
       # The program carries the list of its crates, so that `cargo audit bin zesty-fault-proxy` can ask years later what is known of them.
       # Its finished file. After a new version: compare the checksums above with those at its release.
-      - run: |
+      - if: runner.os != 'Windows'
+        run: |
           curl -sSfL --retry 3 -o auditable.tar.xz https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-${{ matrix.target }}.tar.xz
           echo "${{ matrix.auditable }}  auditable.tar.xz" | shasum -a 256 --check
           mkdir -p ~/.cargo/bin # GitHub's Mac has none; cargo looks there by itself
           tar -xf auditable.tar.xz -C ~/.cargo/bin --strip-components 1 cargo-auditable-${{ matrix.target }}/cargo-auditable
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-${{ matrix.target }}.zip -OutFile auditable.zip
+          if ((Get-FileHash auditable.zip -Algorithm SHA256).Hash -ne '${{ matrix.auditable }}') { throw 'this is not the cargo-auditable that was looked at' }
+          Expand-Archive auditable.zip (Join-Path $env:RUNNER_TEMP 'auditable')
+          Get-ChildItem (Join-Path $env:RUNNER_TEMP 'auditable') -Recurse -Filter cargo-auditable.exe | Copy-Item -Destination "$env:USERPROFILE\.cargo\bin"
       - run: cargo auditable build --release --locked
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "zesty-fault-proxy-$env:GITHUB_REF_NAME-${{ matrix.target }}" # no copy under the old name: there never was one for Windows
+          New-Item -ItemType Directory $name | Out-Null
+          # The README links into these, as in the other package.
+          Copy-Item -Recurse -Destination $name -Path target\release\zesty-fault-proxy.exe, README.md, LICENSE-MIT, LICENSE-APACHE, SECURITY.md, docs, examples, schema, adapters, skills
+          Compress-Archive $name "$name.zip"
+          # As shasum writes it, with no Windows line end: `sha256sum -c` reads it anywhere.
+          $sum = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          Set-Content "$name.zip.sha256" "$sum  $name.zip`n" -NoNewline -Encoding ascii
       - name: Package
+        if: runner.os != 'Windows'
         run: |
           # Until 0.8 also as fault-proxy-..., its old name, for whoever builds that address by hand.
           for prefix in zesty-fault-proxy fault-proxy; do # old name
@@ -48,7 +90,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
-          path: "*fault-proxy-*.tar.gz*" # both names
+          path: |
+            *fault-proxy-*.tar.gz*
+            *fault-proxy-*.zip*
   release:
     needs: build
     runs-on: ubuntu-latest

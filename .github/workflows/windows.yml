@@ -1,6 +1,6 @@
 name: Windows
 # In a file of its own: the other jobs wait for nothing here, also while no machine comes. A run took 11 and a half minutes on 25 December 2026:
-# 5 for clippy, 6 to build and run the tests. No program for Windows is released: docs/windows.md.
+# 5 for clippy, 6 to build and run the tests. The release builds and tests it again: release.yml.
 on:
   push: { branches: [main] }
   pull_request:
