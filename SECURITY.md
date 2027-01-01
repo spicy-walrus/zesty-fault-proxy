@@ -9,7 +9,7 @@ without journaling it.
 delete `control-secret` in its folder (`~/.config/fault-proxy`) and start it again. What was started before has to read the new one.
 
 Report privately: [report a vulnerability](https://github.com/spicy-walrus/zesty-fault-proxy/security/advisories/new) (**Security → Report a vulnerability** on this repository). Please don't open
-a public issue for a security problem.
+a public issue for a security problem. You get a first answer within 7 days.
 
 Supported: the latest release (binaries on the Releases page, each with a SHA-256 sum) and `main`. Fixes go
 into `main` and the next release; older releases don't get backports while the project is at 0.x.
