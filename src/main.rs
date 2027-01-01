@@ -278,6 +278,9 @@ enum Command {
         /// The id of the rule that handled it.
         #[arg(long)]
         rule: Option<String>,
+        /// The phase it began in.
+        #[arg(long)]
+        phase: Option<String>,
         /// Only flows after this flow id.
         #[arg(long)]
         since: Option<u64>,
@@ -375,6 +378,9 @@ enum Command {
         /// The id of the rule that handled it.
         #[arg(long)]
         rule: Option<String>,
+        /// The phase it began in.
+        #[arg(long)]
+        phase: Option<String>,
         /// The API host.
         #[arg(long)]
         host: Option<String>,
@@ -419,6 +425,11 @@ enum Command {
     /// Start a new run in the session: forget its requests and counts, keep its rules. One that was used up is armed again. A request still on its way counts for
     /// nothing afterwards, and a write that is still arriving or held back is not sent. A session with a saved run can't: end it.
     Reset,
+    /// The phases of the session's rules: faults by time.
+    Phase {
+        #[command(subcommand)]
+        command: PhaseCommand,
+    },
     /// A mark in the session's time, to take right before an action; then `wait-flow --after MARK` counts only
     /// requests that started after it.
     Mark,
@@ -441,6 +452,12 @@ enum Command {
         #[command(subcommand)]
         action: CaAction,
     },
+}
+
+#[derive(Subcommand)]
+enum PhaseCommand {
+    /// Start the phases' stopped clock, or end the phase that is on.
+    Next,
 }
 
 #[derive(Subcommand)]
@@ -1432,7 +1449,7 @@ async fn run(cli: Cli) -> Result<()> {
                 Command::Disarm { anyway, .. } => undo(&c, &format!("{session}/rules"), vec![], anyway).await?,
                 Command::Read { host, stop: true, anyway } => undo(&c, &format!("{session}/targets/{}", client::encode(&host)), vec![], anyway).await?,
                 Command::Read { host, .. } => disarmed(&c.ok("POST", &format!("{session}/targets"), Some(&json!({"host": host}).to_string())).await?),
-                Command::Flows { limit, host, outcome, path, method, status, rule, since, follow, json } => {
+                Command::Flows { limit, host, outcome, path, method, status, rule, phase, since, follow, json } => {
                     let q = fault_proxy::client::query(&[
                         ("limit", Some(limit.to_string())),
                         ("host", host),
@@ -1441,6 +1458,7 @@ async fn run(cli: Cli) -> Result<()> {
                         ("method", method),
                         ("status", status.map(|s| s.to_string())),
                         ("rule", rule),
+                        ("phase", phase),
                         ("since", since.map(|s| s.to_string())),
                     ]);
                     if follow {
@@ -1574,13 +1592,15 @@ async fn run(cli: Cli) -> Result<()> {
                     print(&v);
                 }
                 Command::Reset => print(&c.ok("POST", &format!("{session}/reset"), None).await?),
+                Command::Phase { command: PhaseCommand::Next } => print(&c.ok("POST", &format!("{session}/phase/next"), None).await?),
                 Command::Mark => print(&c.ok("POST", &format!("{session}/mark"), None).await?),
-                Command::WaitFlow { rule, host, status, outcome, path, method, since, after, count, timeout_ms } => {
+                Command::WaitFlow { rule, phase, host, status, outcome, path, method, since, after, count, timeout_ms } => {
                     let q = client::query(&[
                         ("host", host),
                         ("since", since.map(|s| s.to_string())),
                         ("after", after.map(|s| s.to_string())),
                         ("rule", rule),
+                        ("phase", phase),
                         ("status", status.map(|s| s.to_string())),
                         ("outcome", outcome),
                         ("path", path),

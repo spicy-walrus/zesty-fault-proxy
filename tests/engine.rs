@@ -1818,7 +1818,6 @@ fn a_phase_that_holds_a_write_for_a_while_is_said_where_writes_are_let_through()
 fn what_phases_cannot_mean_is_refused() {
     for (doc, says) in [
         ("phases: [{ name: a, rules: [{ match: {}, block: {}, limits: { window_ms: 5 } }] }]", "window_ms is not for a rule in a phase"),
-        ("phases: [{ name: a }, { name: b }]", "only the last phase may do without"),
         ("phases: [{ name: a, for_ms: 1 }, { name: a }]", "used twice"),
         ("phases: [{ name: a, for_ms: 0 }]", "for_ms is 1 to"),
         ("start_on: { path: /a }", "there are none"),
@@ -1836,6 +1835,24 @@ fn the_hosts_of_all_phases_are_read_from_the_start_and_a_limit_counts_over_the_w
     e.decide(&get("/x"), now);
     assert_eq!(status(&e.decide(&get("/x"), after(now, 2))), Some(503));
     assert_eq!(status(&e.decide(&get("/x"), after(now, 3))), None);
+}
+
+#[test]
+fn a_phase_without_a_time_waits_for_next_which_also_starts_a_stopped_clock() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: a }\n  - name: b\n    rules: [{ match: {}, respond: { status: 503 } }]\n  - { name: c, for_ms: 1000 }\n");
+    let at = |e: &mut Engine, secs| status(&e.decide(&get("/x"), after(now, secs)));
+    e.next_phase(now).unwrap();
+    assert_eq!((e.phases(now).unwrap().phase.as_deref(), at(&mut e, 100)), (Some("a"), None));
+    e.next_phase(after(now, 101)).unwrap();
+    // One that began before the word stays where it began.
+    assert_eq!((at(&mut e, 100), at(&mut e, 101), at(&mut e, 5000)), (None, Some(503), Some(503)));
+    e.next_phase(after(now, 5001)).unwrap();
+    assert_eq!(e.phases(after(now, 5001)).unwrap().left_ms, Some(1000));
+    assert!(e.next_phase(after(now, 5003)).unwrap_err().contains("is over"));
+    e.reset(after(now, 5004));
+    assert_eq!((e.phases(after(now, 5004)).unwrap().started, at(&mut e, 5005)), (false, None));
+    assert_eq!(e.phase_at(after(now, 5005)), Some("a"), "the first phase again, and the words before it are forgotten");
+    assert!(engine("version: 1\n").0.next_phase(now).unwrap_err().contains("no phases"));
 }
 
 // --- Jitter: `throttle.latency_ms: {min, max}` ---

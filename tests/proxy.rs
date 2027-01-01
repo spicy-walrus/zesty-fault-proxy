@@ -8212,3 +8212,22 @@ async fn an_agent_arms_no_phase_where_writes_are_let_through_unless_a_person_all
     let (status, no) = h.control.call("POST", "/v1/sessions/lane/reset?agent=1", None).await.unwrap();
     assert_eq!(status, 409, "{no}");
 }
+
+#[tokio::test]
+async fn next_ends_a_phase_and_a_wait_names_one_and_an_agent_moves_only_an_agents() {
+    let h = harness("version: 1\ntargets: [localhost]\nphases:\n  - name: down\n    rules: [{ match: {}, respond: { status: 503 } }]\n  - { name: up }\n", true).await;
+    let get = "GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    assert!(https(&h, &h.proxy_ca, get).await.unwrap().starts_with("HTTP/1.1 503"));
+    let (status, no) = h.control.call("POST", "/v1/sessions/default/phase/next?agent=1", None).await.unwrap();
+    assert_eq!(status, 409, "a person's phases: {no}");
+    let moved = h.control.ok("POST", "/v1/sessions/default/phase/next", None).await.unwrap();
+    assert_eq!(moved["phases"]["phase"], "up", "{moved}");
+    assert!(https(&h, &h.proxy_ca, get).await.unwrap().starts_with("HTTP/1.1 200"));
+    for (phase, status) in [("down", 503), ("up", 200)] {
+        let came = h.control.ok("POST", &format!("/v1/sessions/default/flows/wait?phase={phase}&timeout_ms=1000"), None).await.unwrap();
+        assert_eq!(came["rows"][0]["status"], status, "{came}");
+    }
+    h.control.ok("POST", "/v1/sessions?agent=1", Some(r#"{"name": "lane", "document": "version: 1\ntargets: [localhost]\nphases: [{ name: only }]\n"}"#)).await.unwrap();
+    let moved = h.control.ok("POST", "/v1/sessions/lane/phase/next?agent=1", None).await.unwrap();
+    assert_eq!(moved["phases"]["phase"], "only", "its own, whose clock it starts: {moved}");
+}

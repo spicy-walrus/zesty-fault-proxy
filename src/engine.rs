@@ -149,32 +149,60 @@ struct Armed {
     window: Option<Window>,
 }
 
-/// When the phases' clock started. None: no request has started it.
-type Clock = Arc<Mutex<Option<Instant>>>;
-
-fn began(clock: &Clock) -> Option<Instant> {
-    *clock.lock().unwrap_or_else(PoisonError::into_inner)
+/// How far the phases have got.
+#[derive(Default)]
+struct Run {
+    /// When the clock started. None: no request has started it, nor `next`.
+    began: Option<Instant>,
+    /// For each phase, when `next` ended it.
+    cut: Vec<Option<Instant>>,
+    /// For each phase, how long it lasts. None: until `next`.
+    lasts: Vec<Option<Duration>>,
 }
 
-/// One phase's time, counted from the clock's start. `until` None: it stays.
-#[derive(Debug, Clone)]
+impl Run {
+    /// When phase `i` began and when it ends, if anybody knows. None: nothing has led to it yet.
+    fn bounds(&self, i: usize) -> Option<(Instant, Option<Instant>)> {
+        let mut from = self.began?;
+        for j in 0..i {
+            from = self.end(j, from)?;
+        }
+        Some((from, self.end(i, from)))
+    }
+
+    fn end(&self, i: usize, from: Instant) -> Option<Instant> {
+        self.cut[i].or_else(|| self.lasts[i].map(|lasts| from + lasts))
+    }
+}
+
+type Clock = Arc<Mutex<Run>>;
+
+fn run_of(clock: &Clock) -> std::sync::MutexGuard<'_, Run> {
+    clock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One phase, by its place.
+#[derive(Clone)]
 struct Window {
     clock: Clock,
     name: Arc<str>,
-    from: Duration,
-    until: Option<Duration>,
+    place: usize,
+}
+
+impl std::fmt::Debug for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "phase {}", self.name)
+    }
 }
 
 impl Window {
     /// Whether a request that started at `at` is in this phase. One that started before the clock did, and is judged after it,
     /// counts as begun with it.
     fn at(&self, at: Instant) -> Option<Skip> {
-        let Some(began) = began(&self.clock) else { return Some(Skip::NotNow) };
-        let after = at.saturating_duration_since(began);
-        if self.until.is_some_and(|until| after >= until) {
-            Some(Skip::Expired)
-        } else {
-            (after < self.from).then_some(Skip::NotNow)
+        match run_of(&self.clock).bounds(self.place) {
+            None => Some(Skip::NotNow),
+            Some((_, Some(until))) if at >= until => Some(Skip::Expired),
+            Some((from, _)) => (at < from && self.place > 0).then_some(Skip::NotNow),
         }
     }
 }
@@ -192,17 +220,9 @@ struct Plan {
 
 impl Plan {
     fn new(doc_phases: &[Phase], start_on: Option<&Match>) -> Result<Self, String> {
-        let clock = Clock::default();
-        let mut from = Duration::ZERO;
-        let windows: Vec<Window> = doc_phases
-            .iter()
-            .map(|p| {
-                let until = p.for_ms.map(|ms| from + Duration::from_millis(ms));
-                let window = Window { clock: clock.clone(), name: p.name.as_str().into(), from, until };
-                from = until.unwrap_or(from);
-                window
-            })
-            .collect();
+        let lasts = doc_phases.iter().map(|p| p.for_ms.map(Duration::from_millis)).collect();
+        let clock: Clock = Arc::new(Mutex::new(Run { began: None, cut: vec![None; doc_phases.len()], lasts }));
+        let windows: Vec<Window> = doc_phases.iter().enumerate().map(|(place, p)| Window { clock: clock.clone(), name: p.name.as_str().into(), place }).collect();
         let start_on = start_on.map(|m| Compiled::new(m).map(|c| (m.clone(), c))).transpose()?;
         Ok(Self { came: vec![0; windows.len()], windows, clock, start_on, agent: false })
     }
@@ -216,12 +236,12 @@ impl Plan {
 /// Where a session's phases stand.
 #[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct Phases {
-    /// A request has started the clock.
+    /// The clock runs: a request or `phase next` has started it.
     pub started: bool,
-    /// The one that is on now. Absent before the first request, and after the last.
+    /// The one that is on now. Absent before the clock starts, and after the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
-    /// How long it still lasts. Absent for one that stays.
+    /// How long it still lasts. Absent for one that waits for `phase next`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left_ms: Option<u64>,
     pub phases: Vec<PhaseState>,
@@ -230,8 +250,9 @@ pub struct Phases {
 #[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct PhaseState {
     pub name: String,
-    /// Counted from the clock's start.
-    pub from_ms: u64,
+    /// Counted from the clock's start. Absent while nobody knows when it will begin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<u64>,
     /// The requests to targets that began in it.
@@ -816,21 +837,46 @@ impl Engine {
     /// Where its phases stand at `now`, if it has any.
     pub fn phases(&self, now: Instant) -> Option<Phases> {
         let plan = self.plan.as_ref()?;
-        let on = plan.phase(now).map(|i| &plan.windows[i]);
+        let on = plan.phase(now).filter(|_| run_of(&plan.clock).began.is_some());
         let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
-        let left = |w: &Window| w.until.zip(began(&plan.clock)).map(|(until, began)| ms(until.saturating_sub(now.saturating_duration_since(began))));
+        let run = run_of(&plan.clock);
+        let since = |at: Instant| run.began.map(|began| ms(at.saturating_duration_since(began)));
+        let phases = plan.windows.iter().zip(&plan.came).map(|(w, came)| {
+            let bounds = run.bounds(w.place);
+            PhaseState { name: w.name.to_string(), from_ms: bounds.and_then(|(from, _)| since(from)), until_ms: bounds.and_then(|(_, until)| until).and_then(since), requests: *came }
+        });
         Some(Phases {
-            started: began(&plan.clock).is_some(),
-            phase: on.map(|w| w.name.to_string()),
-            left_ms: on.and_then(left),
-            phases: plan.windows.iter().zip(&plan.came).map(|(w, came)| PhaseState { name: w.name.to_string(), from_ms: ms(w.from), until_ms: w.until.map(ms), requests: *came }).collect(),
+            started: run.began.is_some(),
+            phase: on.map(|i| plan.windows[i].name.to_string()),
+            left_ms: on.and_then(|i| run.bounds(i)).and_then(|(_, until)| until).map(|until| ms(until.saturating_duration_since(now))),
+            phases: phases.collect(),
         })
+    }
+
+    /// Start a stopped clock, or end the phase that is on.
+    pub fn next_phase(&mut self, now: Instant) -> Result<(), String> {
+        let plan = self.plan.as_ref().ok_or("this session has no phases")?;
+        if run_of(&plan.clock).began.is_none() {
+            run_of(&plan.clock).began = Some(now);
+        } else {
+            let on = plan.phase(now).ok_or("the last phase is over: `reset` starts them again")?;
+            run_of(&plan.clock).cut[on] = Some(now);
+        }
+        self.rules_rev = crate::flows::next_change();
+        Ok(())
     }
 
     /// The phase that a request which started at `at` is in.
     pub fn phase_at(&self, at: Instant) -> Option<&str> {
         let plan = self.plan.as_ref()?;
         plan.phase(at).map(|i| &*plan.windows[i].name)
+    }
+
+    /// An agent's tools armed its phases, which may have no rules to tell it by.
+    pub fn phases_armed_by(&mut self, agent: bool) {
+        if let Some(plan) = &mut self.plan {
+            plan.agent = agent;
+        }
     }
 
     /// Whether an agent armed its phases. None: it has none.
@@ -840,7 +886,8 @@ impl Engine {
 
     /// What its phases hold back only for a while, in a session that lets such a write through.
     pub fn phase_warnings(&self) -> Vec<String> {
-        let held = |r: &&Armed| r.window.as_ref().is_some_and(|w| w.until.is_some()) && !lets_go_on(&r.rule.action) && r.rule.matcher.method.as_ref().is_none_or(|m| methods(m).iter().any(|m| is_write(m))) && self.write_may_go(&r.rule.matcher, None);
+        let ends = |w: &Window| { let run = run_of(&w.clock); w.place + 1 < run.lasts.len() || run.lasts[w.place].is_some() };
+        let held = |r: &&Armed| r.window.as_ref().is_some_and(ends) && !lets_go_on(&r.rule.action) && r.rule.matcher.method.as_ref().is_none_or(|m| methods(m).iter().any(|m| is_write(m))) && self.write_may_go(&r.rule.matcher, None);
         self.rules
             .iter()
             .filter(held)
@@ -969,7 +1016,7 @@ impl Engine {
                 _ => None,
             };
             // Rules of two different phases never meet.
-            let meets = |o: &&Armed| o.window.as_ref().zip(r.window.as_ref()).is_none_or(|(a, b)| a.from == b.from);
+            let meets = |o: &&Armed| o.window.as_ref().zip(r.window.as_ref()).is_none_or(|(a, b)| a.place == b.place);
             let before = if spent.is_some() { Vec::new() } else { self.rules[..i].iter().filter(|o| meets(o) && o.may_share(&r.rule.matcher, now)).map(|o| if o.agent && !r.agent { format!("{} (an agent's)", o.id) } else { o.id.clone() }).collect() };
             RuleStatus {
                 id: r.id.clone(),
@@ -1060,9 +1107,6 @@ impl Engine {
             (r.by, r.agent) = (by.map(str::to_string), agent);
         }
         self.expectations.iter_mut().rev().take(checks).for_each(|x| x.agent = agent);
-        if let Some(plan) = self.plan.as_mut().filter(|_| self.rules.iter().any(|r| r.window.is_some() && ids.contains(&r.id))) {
-            plan.agent = agent;
-        }
     }
 
     /// For the agent that has just armed `id`: which rules of a person's wait behind it now.
@@ -1395,8 +1439,11 @@ impl Engine {
             return;
         }
         let Some(plan) = &mut self.plan else { return };
-        if began(&plan.clock).is_none() && plan.start_on.as_ref().is_none_or(|(m, c)| matches(m, c, req)) {
-            *plan.clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+        if run_of(&plan.clock).began.is_none() && plan.start_on.as_ref().is_none_or(|(m, c)| matches(m, c, req)) {
+            run_of(&plan.clock).began = Some(now);
+        }
+        if run_of(&plan.clock).began.is_none() {
+            return;
         }
         if let Some(i) = plan.phase(now) {
             plan.came[i] += 1;
@@ -1679,7 +1726,10 @@ impl Engine {
         self.openings.clear();
         self.last_armed = now;
         if let Some(plan) = &mut self.plan {
-            *plan.clock.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            let mut run = run_of(&plan.clock);
+            run.began = None;
+            run.cut.fill(None);
+            drop(run);
             plan.came.fill(0);
         }
         for r in &mut self.rules {

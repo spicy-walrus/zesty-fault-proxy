@@ -1394,3 +1394,18 @@ fn each_file_is_looked_at_by_the_mutants_or_named_with_the_reason() {
     let missing: Vec<String> = all.filter(|f| !named.contains(&f.as_str())).collect();
     assert!(missing.is_empty(), "neither in examine_globs of .cargo/mutants.toml nor under 'Not looked at' there: {missing:?}");
 }
+
+#[test]
+fn phase_next_moves_on_and_the_flow_commands_take_a_phase() {
+    let tmp = tempfile::tempdir().expect("home");
+    with_daemon(tmp.path(), &["--target", "api.example.test"], |run| {
+        let file = tmp.path().join("p.yaml");
+        std::fs::write(&file, "version: 1\nphases: [{ name: first }, { name: second }]\n").expect("write");
+        printed(&run(&["arm", file.to_str().expect("utf-8")]));
+        assert_eq!(printed(&run(&["phase", "next"]))["phases"]["phase"], "first");
+        assert_eq!(printed(&run(&["phase", "next"]))["phases"]["phase"], "second");
+        let none = run(&["flows", "--phase", "first"]);
+        assert!(stderr(&none).contains("no such request"), "{none:?}");
+        assert_eq!(run(&["wait-flow", "--phase", "second", "--timeout-ms", "50"]).status.code(), Some(1), "nothing came in it");
+    });
+}

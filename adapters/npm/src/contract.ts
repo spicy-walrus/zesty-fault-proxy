@@ -704,15 +704,15 @@ export interface ExpectationResult {
  */
 export interface Phases {
   /**
-   * A request has started the clock.
+   * The clock runs: a request or `phase next` has started it.
    */
   started: boolean;
   /**
-   * The one that is on now. Absent before the first request, and after the last.
+   * The one that is on now. Absent before the clock starts, and after the last.
    */
   phase?: string;
   /**
-   * How long it still lasts. Absent for one that stays.
+   * How long it still lasts. Absent for one that waits for `phase next`.
    */
   left_ms?: number;
   phases: PhaseState[];
@@ -720,9 +720,9 @@ export interface Phases {
 export interface PhaseState {
   name: string;
   /**
-   * Counted from the clock's start.
+   * Counted from the clock's start. Absent while nobody knows when it will begin.
    */
-  from_ms: number;
+  from_ms?: number;
   until_ms?: number;
   /**
    * The requests to targets that began in it.

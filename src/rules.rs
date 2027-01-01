@@ -37,7 +37,7 @@ pub struct Document {
 #[serde(deny_unknown_fields)]
 pub struct Phase {
     pub name: String,
-    /// How long it lasts. Only the last one may do without.
+    /// How long it lasts. Without it, until `phase next`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_ms: Option<u64>,
     #[serde(default)]
@@ -570,10 +570,8 @@ fn check_phases(doc: &Document) -> Vec<String> {
         } else if !names.insert(&phase.name) {
             out.push(format!("{at}: name {} is used twice", phase.name));
         }
-        match phase.for_ms {
-            Some(ms) if !(1..=MAX_PHASE_MS).contains(&ms) => out.push(format!("{at}: for_ms is 1 to {MAX_PHASE_MS} (a day)")),
-            None if p + 1 < doc.phases.len() => out.push(format!("{at}: for_ms is missing: only the last phase may do without")),
-            _ => {}
+        if phase.for_ms.is_some_and(|ms| !(1..=MAX_PHASE_MS).contains(&ms)) {
+            out.push(format!("{at}: for_ms is 1 to {MAX_PHASE_MS} (a day)"));
         }
         for (i, rule) in phase.rules.iter().enumerate() {
             if rule.limits.window_ms.is_some() {

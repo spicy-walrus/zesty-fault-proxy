@@ -55,6 +55,7 @@ Client config example (Claude Code / Codex):
 | `session_use` | idempotent | Make every other tool act on this session. The reply names its `targets`, rules and checks |
 | `session_list` | read-only | Sessions with rule and flow counts, and which one this connection uses (`current`, null with a `note` once that one has ended) |
 | `session_reset` | idempotent | Clear counters and flows, keep rules, in a session [that an agent made](#only-what-agents-made). Elsewhere take a `flow_mark`. Requests that began before it count for nothing afterwards |
+| `phase_next` | | In a session whose [phases](01-rules.md#phases) an agent armed: start their clock, or end the phase that is on |
 | `session_end` | destructive | Only one [that an agent made](#only-what-agents-made). Disarm everything in it and return the final summary; `har_path` (+ `har_share`) also writes its HAR to a new file, and a failed write keeps the summary with `detail` saying why. [Refused where a write could get out](#what-only-a-person-can-allow). `note`: a write may reach the real API from now on. A session that records a [saved run](02-control-api.md#saved-runs) needs its `run_id`; `run` then says whether it was saved |
 | `runs_list` | read-only | Saved runs on this machine, newest first: `{limit?: 20}` → `{runs, skipped, left_out}` |
 | `run_get` | read-only | One saved run: header, rules and checks. `flows: N` adds its newest N; `flows_left_out` counts the rest |

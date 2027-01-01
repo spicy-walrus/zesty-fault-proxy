@@ -734,6 +734,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 warnings = s.engine.rule_warnings(&armed);
                 warnings.extend(s.engine.phase_warnings());
                 s.engine.armed_by(&armed.iter().filter_map(|r| r.id.clone()).collect::<Vec<_>>(), usize::MAX, by.as_deref(), agent);
+                s.engine.phases_armed_by(agent);
                 s.engine.recording = recording;
                 capture_turn = (req.capture_bodies == Some(true)).then(|| s.capture_on(agent));
                 crate::capture::add_keys(&mut s.redact, req.redact.unwrap_or_default());
@@ -1008,9 +1009,13 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 warnings.extend(std::str::from_utf8(&body).map(crate::yaml::warnings).unwrap_or_default());
                 let checks = doc.expect.len();
                 let redact = std::mem::take(&mut doc.redact);
+                let phased = !doc.phases.is_empty();
                 match s.engine.arm_document(doc, now) {
                     Ok(ids) => {
                         s.engine.armed_by(&ids, checks, by.as_deref(), agent);
+                        if phased {
+                            s.engine.phases_armed_by(agent);
+                        }
                         warnings.extend(s.engine.phase_warnings());
                         shared.retarget();
                         crate::capture::add_keys(&mut s.redact, redact);
@@ -1079,7 +1084,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 return problem(StatusCode::CONFLICT, format!("nothing was cleared: session {name} isn't an agent's, and others may count on what it has seen. To count from now on, take a flow_mark and give it to wait_for_flow as `after`"));
             }
             // It puts the phases back to the first one, which may hold less than the one that is on.
-            if agent && s.engine.phases_are_agents().is_some_and(|theirs| !theirs || s.engine.grants_writes() && !May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false)) {
+            if agent && !may_move_phases(shared, &s.engine) {
                 return problem(StatusCode::CONFLICT, "nothing was cleared: this would start the session's phases again, which can let a write reach the real API, or changes what a person set up. To count from now on, take a flow_mark");
             }
             // Not `now`: a request may have come while this waited for the lock, and is cleared with the rest.
@@ -1088,6 +1093,22 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             s.close_sockets();
             s.captures.clear();
             reply(StatusCode::OK, json!({"reset": true}))
+        }
+        (&Method::POST, ["v1", "sessions", name, "phase", "next"]) => {
+            let mut g = sessions!();
+            let s = session!(g, name);
+            if agent && !may_move_phases(shared, &s.engine) {
+                return problem(StatusCode::CONFLICT, "the phase goes on: ending it can let a write reach the real API, or changes what a person set up. Ask them to: zesty-fault-proxy phase next");
+            }
+            let now = Instant::now(); // not `now`: as for a reset
+            match s.engine.next_phase(now) {
+                Ok(()) => {
+                    let mut out = json!({"phases": s.engine.phases(now)});
+                    s.engine.grants_writes().then(|| out["note"] = "This session lets writes through: a write that the phase before answered may reach the real API now.".into());
+                    reply(StatusCode::OK, out)
+                }
+                Err(why) => problem(StatusCode::CONFLICT, why),
+            }
         }
         (&Method::GET, ["v1", "sessions", name, "flows"]) => {
             match crate::flows::FlowFilter::from_query(&query) {
@@ -1565,13 +1586,13 @@ fn parse_doc(body: &[u8]) -> Result<rules::Document, String> {
 
 /// The query keys each route reads; any other key, a key without `=`, or a key given twice is an error.
 fn check_query(method: &Method, segments: &[&str], query: &str) -> Result<(), String> {
-    const FILTERS: [&str; 8] = ["host", "outcome", "path", "method", "status", "rule", "since", "limit"];
+    const FILTERS: [&str; 9] = ["host", "outcome", "path", "method", "status", "rule", "phase", "since", "limit"];
     let allowed: &[&str] = match (method, segments) {
         (&Method::DELETE, ["v1", "sessions", _]) => &["har", "share", "run_id", "if_safe", "instance"],
         (&Method::GET, ["v1", "sessions", _, "har"]) => &["share"],
         (&Method::GET, ["v1", "sessions", _, "flows"]) => &FILTERS,
         (&Method::GET, ["v1", "sessions", _, "flows", "stream"]) => &["since", "batch_ms"],
-        (&Method::POST, ["v1", "sessions", _, "flows", "wait"]) => &["host", "outcome", "path", "method", "status", "rule", "since", "after", "count", "timeout_ms"],
+        (&Method::POST, ["v1", "sessions", _, "flows", "wait"]) => &["host", "outcome", "path", "method", "status", "rule", "phase", "since", "after", "count", "timeout_ms"],
         (&Method::POST, ["v1", "sessions", _, "wait"]) => &["since"],
         (&Method::POST, ["v1", "sessions", _, "rules"]) => &["position", "behind_answers"],
         (&Method::DELETE, ["v1", "sessions", _, "rules", _]) => &["arm", "if_safe"],
@@ -1619,12 +1640,18 @@ fn for_agents(method: &Method, segments: &[&str]) -> bool {
     // These only add. What only looks doesn't say who asks.
     let adds = *method == Method::POST && matches!(rest, ["sessions" | "show"] | ["sessions", _, "rules" | "scenarios" | "fail" | "expect"] | ["sessions", _, "flows", _, "cut"]);
     // These take away or replace. Each looks itself whether it was an agent's, under the lock under which it does it.
-    let takes = if *method == Method::POST { matches!(rest, ["sessions", _, "reset" | "capture" | "network"] | ["sessions", _, "flows", _, "change"]) } else { matches!(rest, ["sessions", _] | ["sessions", _, "rules" | "expect" | "network"] | ["sessions", _, "rules", _]) };
+    let takes = if *method == Method::POST { matches!(rest, ["sessions", _, "reset" | "capture" | "network"] | ["sessions", _, "phase", "next"] | ["sessions", _, "flows", _, "change"]) } else { matches!(rest, ["sessions", _] | ["sessions", _, "rules" | "expect" | "network"] | ["sessions", _, "rules", _]) };
     adds || takes
 }
 
 /// Why an agent is refused what would take away somebody else's: `what` it is, who made it as far as they said, and the command for the person.
 /// `risk`: what that command lets out. The agent passes on what it reads here, and `session end` doesn't ask by itself.
+/// Whether an agent may end a phase, or start them again: only phases that an agent armed, and in a session that lets writes through
+/// only where a person lets agents do that.
+fn may_move_phases(shared: &Shared, engine: &crate::engine::Engine) -> bool {
+    engine.phases_are_agents().is_none_or(|theirs| theirs && (!engine.grants_writes() || May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false)))
+}
+
 const PHASES_LET_OUT: &str = "nothing was armed: a phase ends by itself, and in a session that lets writes through that can let a write reach the real API. Only a person allows agents that (zesty-fault-proxy agents allow-writes on): ask them, or leave phases out";
 
 fn not_an_agents(what: &str, by: Option<&str>, command: &str, risk: Option<&str>) -> String {

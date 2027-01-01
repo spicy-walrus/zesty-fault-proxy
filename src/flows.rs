@@ -678,6 +678,7 @@ pub struct FlowFilter {
     pub method: Option<String>,
     pub status: Option<u16>,
     pub rule: Option<String>,
+    pub phase: Option<String>,
     pub since: Option<u64>,
     /// Most flows returned (default 100, at most 1000).
     pub limit: Option<usize>,
@@ -725,9 +726,10 @@ impl FlowFilter {
                 "method" => f.method = Some(value.to_ascii_uppercase()),
                 "status" => f.status = Some(value.parse().map_err(|_| format!("status must be a number, got {value}"))?),
                 "rule" => f.rule = Some(value),
+                "phase" => f.phase = Some(value),
                 "since" => f.since = Some(value.parse().map_err(|_| format!("since must be a flow id, got {value}"))?),
                 "limit" => f.limit = Some(value.parse().map_err(|_| format!("limit must be a number, got {value}"))?),
-                other => return Err(format!("unknown filter {other:?} (host, outcome, path, method, status, rule, since, limit)")),
+                other => return Err(format!("unknown filter {other:?} (host, outcome, path, method, status, rule, phase, since, limit)")),
             }
         }
         Ok(f)
@@ -740,6 +742,7 @@ impl FlowFilter {
             && self.method.as_deref().is_none_or(|m| flow.method.as_deref().is_some_and(|fm| fm.eq_ignore_ascii_case(m)))
             && self.status.is_none_or(|s| flow.status == Some(s))
             && self.rule.as_deref().is_none_or(|r| flow.rule.as_deref() == Some(r))
+            && self.phase.as_deref().is_none_or(|p| flow.phase.as_deref() == Some(p))
             && self.since.is_none_or(|id| flow.id > id)
     }
 }

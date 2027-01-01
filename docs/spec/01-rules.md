@@ -235,17 +235,18 @@ phases:
   - { name: recovered, for_ms: 30000 }
 ```
 
-- `name` is 1 to 64 letters, digits, `.`, `-` and `_`, each used once. `for_ms` is how long it lasts, at most a day; only the last phase may leave it out, and then it stays.
-  After the last one that ends, only `rules` hold.
-- **The clock starts with the first request to a target,** in the first phase. `start_on`, beside `phases`, is a `match` that names the request that starts it. `OPTIONS` never does.
+- `name` is 1 to 64 letters, digits, `.`, `-` and `_`, each used once. `for_ms` is how long it lasts, at most a day. A phase without it waits for
+  `zesty-fault-proxy phase next` (`POST /v1/sessions/{id}/phase/next`, the tool `phase_next`), so a test can step through without clocks. After the last phase, only `rules` hold.
+- **The clock starts with the first request to a target,** in the first phase. `start_on`, beside `phases`, is a `match` that names the request that starts it. `OPTIONS` never does. `phase next`
+  starts a stopped clock too, and else ends the phase that is on.
 - **A request keeps the phase it began in,** also if its body is still arriving when the next begins. What a rule does with it goes on to its end.
 - **A write that was answered or refused is not sent later.** In a session that lets writes through, a write can reach the real API once a phase that answered it has ended:
   `lint` and arming say which.
 - A phase's rule that would send a write on does not go ahead of a rule in `rules` that answers that write here.
 - A rule in a phase takes the other `limits`, counted over the whole run, but no `window_ms`. The hosts that the phases name are read from the start.
 - A session takes one set of phases. Disarming all its rules takes them along; `reset` goes back to the first phase and waits for a request again.
-- A flow and its HAR entry (`_phase`) name the phase. A session, its summary and its end say which is on, how long it still lasts, and how many requests began in each.
-- An agent arms phases in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
+- A flow and its HAR entry (`_phase`) name the phase, and `flows --phase` and `wait-flow --phase` go by it. A session, its summary and its end say which is on, how long it still lasts, and how many requests began in each.
+- An agent ends or restarts only phases that an agent armed. It arms, ends or restarts them in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
 
 ## Expectations
 

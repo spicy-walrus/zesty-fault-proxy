@@ -295,6 +295,7 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 159. A request keeps the phase it began in, also when it is judged or answered after that phase.
 160. A phase's rules come before the file's, but none sends a write on past a rule of the file that answers it. A write answered in a phase is not sent later.
 161. A session takes one set of phases. A reset goes back to the first one; disarming all rules takes them along.
+165. A phase without a time lasts until `phase next`, which also starts a stopped clock; `wait-flow --phase` takes only requests that began in the phase it names.
 162. Where a session lets writes through, `lint` and arming name the phases that hold one back only for a while, and an agent arms or restarts phases only where a person lets agents let writes through.
 163. A flow, its HAR entry, the session, its summary and its end name the phase.
 164. A wait between two ends stays between them, and is the same again for the same seed, rule and count of its requests.

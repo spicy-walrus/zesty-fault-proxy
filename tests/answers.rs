@@ -162,7 +162,9 @@ const ROWS: &[Row] = &[
     row(r#"tool run_get {"id":"{run}"}"#),
     row("tool rules_explain {\"document\":\"version: 1\\ntargets: [api.example.test]\",\"method\":\"GET\",\"url\":\"https://api.example.test/x\"}"),
     row("runs delete {run}"),
-    Row { rests: &[("/v1/sessions", "/name")], ..row(r#"tool session_create {"name":"agent"}"#) },
+    Row { rests: &[("/v1/sessions", "/name")], ..row(r#"tool session_create {"name":"agent","document":"version: 1\nphases: [{ name: a }, { name: b }, { name: c }]"}"#) },
+    row("--session agent phase next"),
+    row("--session agent tool phase_next {}"),
     row("--session agent tool session_reset {}"), // only in one that an agent made
     Row { rests: &[("/agent?if_safe=1", "/ended"), ("/agent?if_safe=1", "/flows/total"), ("/agent?if_safe=1", "/expectations")], ..row(r#"tool session_end {"name":"agent"}"#) },
     Row { rests: &[("/wired?", "/ended"), ("/wired?", "/expectations")], ..row("session end wired") },

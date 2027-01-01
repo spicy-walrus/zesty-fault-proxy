@@ -2153,13 +2153,13 @@
         "properties": {
           "started": {
             "type": "boolean",
-            "description": "A request has started the clock."
+            "description": "The clock runs: a request or `phase next` has started it."
           },
           "phase": {
             "type": [
               "string"
             ],
-            "description": "The one that is on now. Absent before the first request, and after the last."
+            "description": "The one that is on now. Absent before the clock starts, and after the last."
           },
           "left_ms": {
             "type": [
@@ -2167,7 +2167,7 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "How long it still lasts. Absent for one that stays."
+            "description": "How long it still lasts. Absent for one that waits for `phase next`."
           },
           "phases": {
             "type": "array",
@@ -2189,10 +2189,12 @@
             "type": "string"
           },
           "from_ms": {
-            "type": "integer",
+            "type": [
+              "integer"
+            ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Counted from the clock's start."
+            "description": "Counted from the clock's start. Absent while nobody knows when it will begin."
           },
           "until_ms": {
             "type": [
@@ -2210,7 +2212,6 @@
         },
         "required": [
           "name",
-          "from_ms",
           "requests"
         ]
       }
@@ -3873,13 +3874,13 @@
         "properties": {
           "started": {
             "type": "boolean",
-            "description": "A request has started the clock."
+            "description": "The clock runs: a request or `phase next` has started it."
           },
           "phase": {
             "type": [
               "string"
             ],
-            "description": "The one that is on now. Absent before the first request, and after the last."
+            "description": "The one that is on now. Absent before the clock starts, and after the last."
           },
           "left_ms": {
             "type": [
@@ -3887,7 +3888,7 @@
             ],
             "format": "uint64",
             "minimum": 0,
-            "description": "How long it still lasts. Absent for one that stays."
+            "description": "How long it still lasts. Absent for one that waits for `phase next`."
           },
           "phases": {
             "type": "array",
@@ -3909,10 +3910,12 @@
             "type": "string"
           },
           "from_ms": {
-            "type": "integer",
+            "type": [
+              "integer"
+            ],
             "format": "uint64",
             "minimum": 0,
-            "description": "Counted from the clock's start."
+            "description": "Counted from the clock's start. Absent while nobody knows when it will begin."
           },
           "until_ms": {
             "type": [
@@ -3930,7 +3933,6 @@
         },
         "required": [
           "name",
-          "from_ms",
           "requests"
         ]
       },
