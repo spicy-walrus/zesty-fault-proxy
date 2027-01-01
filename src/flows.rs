@@ -287,6 +287,11 @@ impl FlowLog {
         all
     }
 
+    /// The writes without an answer yet, before the listing is cut to 100.
+    pub fn waiting_writes(&self) -> usize {
+        self.waiting.iter().filter(|(_, w)| crate::engine::is_write(&w.method) || w.method.eq_ignore_ascii_case(crate::engine::WEBSOCKET)).count()
+    }
+
     /// Those of them that started when `meant` says.
     pub fn waiting_since(&self, meant: impl Fn(Instant) -> bool) -> Vec<Waiting> {
         self.waiting.iter().filter(|(t, _)| meant(*t)).map(|(t, w)| Waiting { waiting_ms: t.elapsed().as_millis() as u64, ..w.clone() }).collect()
@@ -759,6 +764,27 @@ mod tests {
         }
         assert_eq!(log.waiting_since(|_| true).last().unwrap().path, "/n129");
         assert_eq!((log.waiting().len(), log.waiting()[0].path.as_str()), (100, "/n0"), "a listing stays short");
+    }
+
+    #[test]
+    fn counts_waiting_writes_before_the_listing_cut() {
+        for count in [99, 100, 101] {
+            let (mut log, now) = (FlowLog::default(), Instant::now());
+            for n in 0..count {
+                log.begin(Waiting { method: (if count == 101 && n == 100 { "POST" } else { "GET" }).into(), host: "h".into(), path: format!("/{n}"), rule: None, waiting_ms: 0 }, now);
+            }
+            assert_eq!(log.waiting().len(), count.min(100));
+            assert_eq!(log.waiting_writes(), usize::from(count == 101), "count={count}");
+        }
+    }
+
+    #[test]
+    fn waiting_write_count_uses_the_write_block_method_rule() {
+        let mut log = FlowLog::default();
+        for method in ["GET", "HEAD", "OPTIONS", "POST", "WEBSOCKET", "CUSTOM"] {
+            log.begin(Waiting { method: method.into(), host: "h".into(), path: "/".into(), rule: None, waiting_ms: 0 }, Instant::now());
+        }
+        assert_eq!(log.waiting_writes(), 3);
     }
 
     #[test]

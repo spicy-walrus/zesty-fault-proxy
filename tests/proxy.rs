@@ -7019,7 +7019,7 @@ async fn an_agent_sees_what_waits_what_came_and_what_is_armed() {
         (seen, agent.call("wait_for_flow", json!({"rule": "late"})).await.unwrap())
     })
     .await;
-    assert_eq!((&seen.0["flows"], &seen.0["waiting"][0]["rule"]), (&json!([]), &json!("late")), "{}", seen.0);
+    assert_eq!((&seen.0["flows"], &seen.0["waiting"][0]["rule"], &seen.0["waiting_writes"]), (&json!([]), &json!("late"), &json!(0)), "{}", seen.0);
     let row = &seen.1["flows"][0];
     assert_eq!((&row["status"], &row["outcome"], &row["rule"], &row["path"]), (&json!(200), &json!("throttled"), &json!("late"), &json!("/v1/bills")), "{row}");
     assert!(row["duration_ms"].as_u64().unwrap() >= 600 && row.get("host").is_none() && seen.1.get("rows").is_none(), "{}", seen.1);

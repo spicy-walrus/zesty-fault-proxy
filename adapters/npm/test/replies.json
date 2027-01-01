@@ -14,6 +14,14 @@
           "$ref": "#/$defs/Waiting"
         },
         "description": "Requests that have no answer yet, whatever the filter: a rule holds them back, or the API does. Absent without any, and in\nthe stream."
+      },
+      "waiting_writes": {
+        "type": [
+          "integer"
+        ],
+        "format": "uint",
+        "minimum": 0,
+        "description": "The writes without an answer yet, before the waiting list is cut to 100. Absent in the stream and from older daemons."
       }
     },
     "required": [
@@ -3046,6 +3054,14 @@
               "$ref": "#/$defs/Waiting"
             },
             "description": "Requests that have no answer yet, whatever the filter: a rule holds them back, or the API does. Absent without any, and in\nthe stream."
+          },
+          "waiting_writes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint",
+            "minimum": 0,
+            "description": "The writes without an answer yet, before the waiting list is cut to 100. Absent in the stream and from older daemons."
           }
         },
         "required": [
