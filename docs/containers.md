@@ -3,7 +3,7 @@
 For CI jobs and services that run in containers. Each release has an image, for x86_64 and arm64:
 
 ```sh
-docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2
+docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2-beta.1
 ```
 
 Name the version: `latest` moves with each release. The image holds one binary, runs as a non-root user (uid 65532) and has no
@@ -30,7 +30,7 @@ the same place in both and nothing is opened to other containers:
 ```yaml
 services:
   zesty:
-    image: ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2
+    image: ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2-beta.1
     volumes: ["zesty:/data"]
   tests:
     image: your-tests
@@ -69,7 +69,7 @@ For an app or a browser that runs on the computer itself, publish the port and h
 
 ```sh
 docker run -d --rm --name zesty -p 127.0.0.1:8899:8899 -v zesty:/data \
-  ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2 serve --bind 0.0.0.0 --target api.example.com
+  ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2-beta.1 serve --bind 0.0.0.0 --target api.example.com
 curl -fsS --retry 9 --retry-delay 1 --retry-all-errors -x http://127.0.0.1:8899 -o zesty.crt http://fault-proxy.test/ca.crt    # the certificate to trust
 docker exec zesty zesty-fault-proxy fail GET /v1/bills 503
 ```
@@ -122,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       zesty:
-        image: ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2
+        image: ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2-beta.1
         command: serve --bind 0.0.0.0
         ports: ["127.0.0.1:8899:8899", "127.0.0.1:8901:8901"]
     env:
