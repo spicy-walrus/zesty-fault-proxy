@@ -1,0 +1,2 @@
+{"list":[[{"my_zzsecret":{"deep":true}}]]}
+{"only_if":[{"pointer":"/list","exists":true}]}
