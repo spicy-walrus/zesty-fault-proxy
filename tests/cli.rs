@@ -1409,3 +1409,37 @@ fn phase_next_moves_on_and_the_flow_commands_take_a_phase() {
         assert_eq!(run(&["wait-flow", "--phase", "second", "--timeout-ms", "50"]).status.code(), Some(1), "nothing came in it");
     });
 }
+
+#[test]
+fn run_ends_by_itself_with_what_the_expectations_say() {
+    let tmp = tempfile::tempdir().expect("home");
+    with_daemon_at(tmp.path(), &["--target", "api.example.test"], |run, addr| {
+        let file = |name: &str, text: &str| {
+            let at = tmp.path().join(name);
+            std::fs::write(&at, text).expect("write");
+            at.to_str().expect("utf-8").to_string()
+        };
+        const PHASE: &str = "version: 1\ntargets: [api.example.test]\nphases:\n  - name: down\n    for_ms: 300\n    rules: [{ match: {}, respond: { status: 503 } }]\n";
+        let untimed = run(&["run", &file("u.yaml", "version: 1\nphases: [{ name: a }]\n")]);
+        assert_eq!(untimed.status.code(), Some(2), "{untimed:?}");
+        let nobody = run(&["run", &file("n.yaml", PHASE), "--start-timeout", "0"]);
+        assert!(nobody.status.code() == Some(3) && stderr(&nobody).contains("no request came"), "{nobody:?}");
+        // With the app's request: 0 when what was expected came, 1 when it didn't, and 1 when nothing was expected.
+        for (expect, code) in [("    expect: [{ name: asked, match: {}, count: 1 }]\n", 0), ("    expect: [{ name: asked, match: {}, count: 2 }]\n", 1), ("", 1)] {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).expect("a port").port().to_string();
+            let path = file("r.yaml", &format!("{PHASE}{expect}"));
+            let out = std::thread::scope(|s| {
+                let ran = s.spawn(|| std::process::Command::new(env!("CARGO_BIN_EXE_zesty-fault-proxy")).args(["run", &path, "--port", &port]).env("FAULT_PROXY_HOME", tmp.path()).env("FAULT_PROXY_CONTROL", addr).env_remove("FAULT_PROXY_SECRET").env_remove("FAULT_PROXY_SESSION").output().expect("run"));
+                let sent = (0..100).any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let curl = std::process::Command::new("curl").arg("--cacert").arg(tmp.path().join("ca.pem")).args(["-sS", "--noproxy", "", "--proxy", &format!("http://127.0.0.1:{port}"), "https://api.example.test/x"]).output().expect("curl");
+                    curl.status.success()
+                });
+                assert!(sent, "the session's port never answered");
+                ran.join().expect("it ran")
+            });
+            assert_eq!(out.status.code(), Some(code), "{expect}: {out:?}");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("phase down"), "{out:?}");
+        }
+    });
+}

@@ -667,7 +667,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
         }
         (&Method::GET, ["v1", "ca"]) => reply(StatusCode::OK, json!({"sha256": fingerprint(shared.ca.cert_der()), "der_base64": base64::engine::general_purpose::STANDARD.encode(shared.ca.cert_der())})),
         (&Method::POST, ["v1", "lint"]) => match parse_doc(&body) {
-            Ok(doc) => reply(StatusCode::OK, json!({"valid": true, "rules": doc.all_rules().count(), "expectations": doc.expect.len(), "warnings": crate::engine::Engine::file_warnings(&doc)})),
+            Ok(doc) => reply(StatusCode::OK, json!({"valid": true, "rules": doc.all_rules().count(), "expectations": doc.all_expect().count(), "warnings": crate::engine::Engine::file_warnings(&doc)})),
             Err(e) => reply(StatusCode::OK, json!({"valid": false, "problems": e.lines().collect::<Vec<_>>()})),
         },
         (&Method::GET, ["v1", "sessions"]) => reply(StatusCode::OK, json!(SessionsReply { sessions: sessions!().list(now) })),
@@ -1007,7 +1007,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 }
                 let mut warnings = s.engine.arm_warnings(&doc, name);
                 warnings.extend(std::str::from_utf8(&body).map(crate::yaml::warnings).unwrap_or_default());
-                let checks = doc.expect.len();
+                let checks = doc.all_expect().count();
                 let redact = std::mem::take(&mut doc.redact);
                 let phased = !doc.phases.is_empty();
                 match s.engine.arm_document(doc, now) {

@@ -122,6 +122,18 @@ impl ServeOptions {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run a rules file's phases once and say whether its expectations held: a session of its own (`--session`, else `run`), which ends after the
+    /// last phase. Needs a daemon: `zesty-fault-proxy start`. Exits 0 if all held, 1 if one failed or there is none, 3 if no request came.
+    Run {
+        /// The rules file. Every phase in it has a `for_ms`.
+        file: PathBuf,
+        /// The proxy port of the session (0 = any free port).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Seconds to wait for the app's first request.
+        #[arg(long, default_value_t = 120)]
+        start_timeout: u64,
+    },
     /// Run the proxy and the control API in the foreground.
     Serve {
         #[command(flatten)]
@@ -1323,7 +1335,7 @@ async fn run(cli: Cli) -> Result<()> {
             });
             match rules::parse(&text) {
                 Ok(doc) => {
-                    println!("{}: valid, {} rules, {} expectations", file.display(), doc.all_rules().count(), doc.expect.len());
+                    println!("{}: valid, {} rules, {} expectations", file.display(), doc.all_rules().count(), doc.all_expect().count());
                     fault_proxy::engine::Engine::file_warnings(&doc).iter().for_each(|w| eprintln!("warning: {w}"));
                     Ok(())
                 }
@@ -1591,6 +1603,7 @@ async fn run(cli: Cli) -> Result<()> {
                     anyhow::ensure!(v["matched"].is_u64(), "whether they came isn't known: the daemon doesn't say");
                     print(&v);
                 }
+                Command::Run { file, port, start_timeout } => run_phases(&c, &cli.session, &file, port, start_timeout).await?,
                 Command::Reset => print(&c.ok("POST", &format!("{session}/reset"), None).await?),
                 Command::Phase { command: PhaseCommand::Next } => print(&c.ok("POST", &format!("{session}/phase/next"), None).await?),
                 Command::Mark => print(&c.ok("POST", &format!("{session}/mark"), None).await?),
@@ -1787,6 +1800,80 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
         Err(e) => log::err(format!("the Simulator's route is NOT undone ({e:#}): zesty-fault-proxy restore")),
     }
     ended
+}
+
+/// `run`: a session for the file's phases, watched to their end, and what its expectations say.
+async fn run_phases(c: &Client, session: &str, file: &std::path::Path, port: u16, start_timeout: u64) -> Result<()> {
+    let (document, said) = client::read_document(file)?;
+    let doc = rules::parse(&document).with_context(|| format!("{}", file.display()))?;
+    anyhow::ensure!(!doc.phases.is_empty(), Usage(format!("{} has no phases: there is nothing that ends by itself", file.display())));
+    anyhow::ensure!(doc.phases.iter().all(|p| p.for_ms.is_some()), Usage("every phase needs for_ms here: nobody is there to say `phase next`".into()));
+    anyhow::ensure!(client::supports(c, "phases").await?, "this daemon is too old for phases: restart it with this version");
+    let name = if session == "default" { "run" } else { session };
+    let body = json!({"name": name, "client": {"port": port}, "document": document}).to_string();
+    let made = c.ok("POST", "/v1/sessions", Some(&body)).await?;
+    said.iter().for_each(|w| eprintln!("{w}"));
+    // Left out when there are none.
+    made["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).for_each(|w| eprintln!("WARNING: {}", fault_proxy::says::plain(w)));
+    let port = made["port"].as_u64().context("the session's port isn't known: the daemon doesn't say")?;
+    println!("session {name}, proxy port {port}. Waiting for the app's first request.");
+    let path = format!("/v1/sessions/{name}");
+    let watched = tokio::select! {
+        watched = watch_phases(c, &path, start_timeout) => watched,
+        _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("stopped")),
+    };
+    let stays = || format!("Session {name} stays, with its rules and write block. To end it: zesty-fault-proxy session end {name}");
+    let came = match watched {
+        Ok(came) => came,
+        Err(e) => return Err(e.context(stays())),
+    };
+    let ended = c.ok("DELETE", &path, None).await.with_context(stays)?;
+    // One may have come between the last look and the end: then the clock ran, and "none" would be wrong.
+    if !came && !ended["phases"]["started"].as_bool().context("whether a request came isn't known: the daemon doesn't say")? {
+        anyhow::bail!("no request came in {start_timeout} s, so nothing was run. Session {name} is ended");
+    }
+    let checks = client::list(&ended, "expectations", "what was checked")?;
+    for check in checks {
+        let (what, passed) = (check["name"].as_str().context("which expectation it is isn't known")?, check["passed"].as_bool().context("whether it passed isn't known")?);
+        let why = if check["never_began"] == true { "its phase never began".into() } else { format!("{} requests", check["count"].as_u64().context("how often it matched isn't known")?) };
+        println!("{} {}: {why}", if passed { "ok    " } else { "failed" }, fault_proxy::says::plain(what));
+    }
+    ended["unchecked"].as_str().iter().for_each(|w| eprintln!("{}", fault_proxy::says::plain(w)));
+    ended["note"].as_str().iter().for_each(|w| eprintln!("WARNING: {w}"));
+    println!("Session {name} is ended. Stop the app: what it sends now meets no rules.");
+    if checks.is_empty() {
+        eprintln!("Error: the file has no expectations, so nothing was checked");
+        std::process::exit(SAID_NO);
+    }
+    if !ended["passed"].as_bool().context("whether they passed isn't known: the daemon doesn't say")? {
+        std::process::exit(SAID_NO);
+    }
+    Ok(())
+}
+
+/// Says each phase as it begins, until the last has ended. False: no request came.
+async fn watch_phases(c: &Client, path: &str, start_timeout: u64) -> Result<bool> {
+    const UNKNOWN: &str = "where the phases stand isn't known: the daemon doesn't say";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(start_timeout);
+    let mut on = String::new();
+    loop {
+        let told = c.ok("GET", path, None).await?;
+        let phases = &told["phases"];
+        if !phases["started"].as_bool().context(UNKNOWN)? {
+            if std::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+        } else if phases["over"].as_bool().context(UNKNOWN)? {
+            return Ok(true);
+        } else {
+            let name = phases["phase"].as_str().context(UNKNOWN)?;
+            if name != on {
+                on = name.to_string();
+                println!("phase {}", fault_proxy::says::plain(name));
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 #[cfg(test)]

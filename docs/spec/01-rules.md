@@ -246,6 +246,9 @@ phases:
 - A rule in a phase takes the other `limits`, counted over the whole run, but no `window_ms`. The hosts that the phases name are read from the start.
 - A session takes one set of phases. Disarming all its rules takes them along; `reset` goes back to the first phase and waits for a request again.
 - A flow and its HAR entry (`_phase`) name the phase, and `flows --phase` and `wait-flow --phase` go by it. A session, its summary and its end say which is on, how long it still lasts, and how many requests began in each.
+- `expect` in a phase is the top level's `expect`, counting the requests that began in that phase, without `within_ms`. One whose phase never began fails.
+- `zesty-fault-proxy run FILE` runs the phases of a file in which each has a `for_ms`, against a daemon that runs: it makes a session, prints the proxy port, waits for the
+  first request, says each phase, and ends the session after the last. Its exit code says whether the expectations held. Stopped with Ctrl+C, it leaves the session as it is.
 - An agent ends or restarts only phases that an agent armed. It arms, ends or restarts them in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
 
 ## Expectations

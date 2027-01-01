@@ -2102,6 +2102,16 @@
           "agent": {
             "type": "boolean",
             "description": "An agent added it, over MCP."
+          },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The phase whose requests it counts."
+          },
+          "never_began": {
+            "type": "boolean",
+            "description": "That phase has not begun, so it fails: nothing was checked."
           }
         },
         "required": [
@@ -2155,6 +2165,10 @@
             "type": "boolean",
             "description": "The clock runs: a request or `phase next` has started it."
           },
+          "over": {
+            "type": "boolean",
+            "description": "The last phase has ended."
+          },
           "phase": {
             "type": [
               "string"
@@ -2178,6 +2192,7 @@
         },
         "required": [
           "started",
+          "over",
           "phases"
         ],
         "description": "Where a session's phases stand."
@@ -3823,6 +3838,16 @@
           "agent": {
             "type": "boolean",
             "description": "An agent added it, over MCP."
+          },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The phase whose requests it counts."
+          },
+          "never_began": {
+            "type": "boolean",
+            "description": "That phase has not begun, so it fails: nothing was checked."
           }
         },
         "required": [
@@ -3876,6 +3901,10 @@
             "type": "boolean",
             "description": "The clock runs: a request or `phase next` has started it."
           },
+          "over": {
+            "type": "boolean",
+            "description": "The last phase has ended."
+          },
           "phase": {
             "type": [
               "string"
@@ -3899,6 +3928,7 @@
         },
         "required": [
           "started",
+          "over",
           "phases"
         ],
         "description": "Where a session's phases stand."
@@ -4037,6 +4067,16 @@
           "agent": {
             "type": "boolean",
             "description": "An agent added it, over MCP."
+          },
+          "phase": {
+            "type": [
+              "string"
+            ],
+            "description": "The phase whose requests it counts."
+          },
+          "never_began": {
+            "type": "boolean",
+            "description": "That phase has not begun, so it fails: nothing was checked."
           }
         },
         "required": [

@@ -1896,3 +1896,25 @@ fn a_rule_says_the_two_ends_of_its_wait() {
     let (e, _) = engine(JITTER);
     assert!(e.rules()[0].says.contains("0.1 to 0.3 s late"), "{}", e.rules()[0].says);
 }
+
+// --- `phases[].expect` ---
+
+#[test]
+fn a_phases_expectation_counts_what_began_in_it_and_fails_if_the_phase_never_began() {
+    let doc = "version: 1\ntargets: [api.example.com]\nphases:\n  - { name: a, for_ms: 60000, expect: [{ name: in-a, match: { path: /x }, count: 1 }] }\n  - { name: b, expect: [{ name: none-in-b, match: { path: /x }, count: 0 }] }\n";
+    let (mut e, now) = engine(doc);
+    let results = |e: &Engine| e.verify().into_iter().map(|r| (r.name, r.count, r.passed, r.never_began)).collect::<Vec<_>>();
+    // Nothing happened: a count of none is no pass either.
+    assert_eq!(results(&e), [("in-a".into(), 0, false, true), ("none-in-b".into(), 0, false, true)]);
+    e.decide(&get("/x"), now);
+    assert_eq!(results(&e)[0], ("in-a".into(), 1, true, false));
+    assert!(results(&e)[1].3, "b is a minute away");
+    assert_eq!(e.verify()[0].phase.as_deref(), Some("a"));
+    e.next_phase(now).unwrap();
+    assert_eq!(results(&e)[1], ("none-in-b".into(), 0, true, false));
+    e.decide(&get("/x"), Instant::now());
+    assert_eq!(results(&e), [("in-a".into(), 1, true, false), ("none-in-b".into(), 1, false, false)]);
+    e.disarm_all(false);
+    assert!(e.verify().is_empty(), "they go with their phases");
+    assert!(rules::parse("version: 1\nphases: [{ name: a, expect: [{ name: n, match: {}, count: 1, within_ms: 5 }] }]\n").unwrap_err().to_string().contains("within_ms is not for"));
+}

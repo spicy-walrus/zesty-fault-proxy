@@ -238,6 +238,8 @@ impl Plan {
 pub struct Phases {
     /// The clock runs: a request or `phase next` has started it.
     pub started: bool,
+    /// The last phase has ended.
+    pub over: bool,
     /// The one that is on now. Absent before the clock starts, and after the last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
@@ -342,6 +344,15 @@ struct ArmedExpectation {
     count: u64,
     /// As for a rule.
     agent: bool,
+    /// One of a phase: it counts the requests that began in it.
+    window: Option<Window>,
+}
+
+impl ArmedExpectation {
+    /// Whether its phase has begun. One that has none is always on.
+    fn reached(&self, now: Instant) -> bool {
+        self.window.as_ref().is_none_or(|w| run_of(&w.clock).bounds(w.place).is_some_and(|(from, _)| from <= now))
+    }
 }
 
 struct Seen {
@@ -482,6 +493,12 @@ pub struct ExpectationResult {
     /// An agent added it, over MCP.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
+    /// The phase whose requests it counts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// That phase has not begun, so it fails: nothing was checked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub never_began: bool,
 }
 
 /// Whether these results are a pass. `None` without any: nothing was checked, which is no pass.
@@ -823,9 +840,19 @@ impl Engine {
         let plan = Plan::new(&doc.phases, doc.start_on.as_ref())?;
         let windows = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.rules.iter().map(move |_| Some(w.clone())));
         let windows: Vec<Option<Window>> = windows.collect();
-        let rules = doc.phases.into_iter().flat_map(|p| p.rules).chain(doc.rules).collect();
+        let of_phases: Vec<Window> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.expect.iter().map(move |_| w.clone())).collect();
+        let (mut rules, mut expect) = (Vec::new(), doc.expect);
+        for phase in doc.phases {
+            rules.extend(phase.rules);
+            expect.extend(phase.expect);
+        }
+        rules.extend(doc.rules);
         let before = self.rules.len();
-        let ids = self.arm_all(rules, doc.expect, now)?;
+        let ids = self.arm_all(rules, expect, now)?;
+        let checks = self.expectations.len() - of_phases.len();
+        for (x, window) in self.expectations[checks..].iter_mut().zip(of_phases) {
+            x.window = Some(window);
+        }
         for (armed, window) in self.rules[before..].iter_mut().zip(windows) {
             armed.window = window;
         }
@@ -847,6 +874,7 @@ impl Engine {
         });
         Some(Phases {
             started: run.began.is_some(),
+            over: run.began.is_some() && on.is_none(),
             phase: on.map(|i| plan.windows[i].name.to_string()),
             left_ms: on.and_then(|i| run.bounds(i)).and_then(|(_, until)| until).map(|until| ms(until.saturating_duration_since(now))),
             phases: phases.collect(),
@@ -919,7 +947,7 @@ impl Engine {
             ids.push(id.clone());
             armed.push(Armed { id, arm: next_arm(), rule, from_flow: false, by_fail: false, by: None, agent: false, compiled, armed_at: now, matches: 0, hits: 0, waiting: 0, window: None });
         }
-        let expect = expect.into_iter().map(|e| Compiled::new(&e.matcher).map(|compiled| ArmedExpectation { e, compiled, since: now, count: 0, agent: false })).collect::<Result<Vec<_>, _>>()?;
+        let expect = expect.into_iter().map(|e| Compiled::new(&e.matcher).map(|compiled| ArmedExpectation { e, compiled, since: now, count: 0, agent: false, window: None })).collect::<Result<Vec<_>, _>>()?;
         // Everything checked: now change the engine.
         let new_ids = armed.iter().map(|a| a.id.clone()).collect();
         self.next_id = next;
@@ -995,6 +1023,7 @@ impl Engine {
             let theirs: Vec<String> = self.rules.iter().filter(|r| r.agent).map(|r| r.id.clone()).collect();
             if self.plan.as_ref().is_some_and(|p| p.agent) {
                 self.plan = None;
+                self.expectations.retain(|x| x.window.is_none() || !x.agent);
             }
             return theirs.iter().for_each(|id| { self.disarm(id); });
         }
@@ -1004,6 +1033,7 @@ impl Engine {
         }
         self.rules.clear();
         self.plan = None;
+        self.expectations.retain(|x| x.window.is_none());
     }
 
     pub fn rules(&self) -> Vec<RuleStatus> {
@@ -1401,7 +1431,8 @@ impl Engine {
             let Some(after) = now.checked_duration_since(x.since) else { continue };
             let in_window = x.e.within_ms.is_none_or(|w| after <= Duration::from_millis(w));
             let has_keys = x.e.body_keys.is_empty() || req.body.and_then(Value::as_object).is_some_and(|o| x.e.body_keys.iter().all(|k| o.contains_key(k)));
-            if in_window && has_keys && counted_by(&x.e.matcher, req) && matches(&x.e.matcher, &x.compiled, req) {
+            let in_phase = x.window.as_ref().is_none_or(|w| w.at(now).is_none());
+            if in_phase && in_window && has_keys && counted_by(&x.e.matcher, req) && matches(&x.e.matcher, &x.compiled, req) {
                 x.count += 1;
             }
         }
@@ -1452,8 +1483,9 @@ impl Engine {
 
     /// Decide what happens to `req`, and record it.
     pub fn decide(&mut self, req: &Request<'_>, now: Instant) -> Decision {
-        self.note(req, now);
+        // The clock first: the request that starts it is one of the first phase.
         self.count_phase(req, now);
+        self.note(req, now);
         // The write block comes first: a rule that would send a write to the real backend applies only when
         // allow_writes lets that write through. Rules that answer locally still apply to writes.
         let write_blocked = self.write_blocked(req);
@@ -1675,8 +1707,9 @@ impl Engine {
     }
 
     /// Every expectation, with its count since it was armed (or the last reset).
-    pub(crate) fn checks(&self) -> impl Iterator<Item = (&Expectation, u64, bool)> {
-        self.expectations.iter().map(|x| (&x.e, x.count, x.agent))
+    pub(crate) fn checks(&self) -> impl Iterator<Item = (&Expectation, u64, bool, bool)> {
+        let now = Instant::now();
+        self.expectations.iter().map(move |x| (&x.e, x.count, x.agent, x.reached(now) && x.e.count.accepts(x.count)))
     }
 
     /// Take back the expectations with this name, or all: how many there were. An `agent` takes back only what agents added.
@@ -1688,14 +1721,19 @@ impl Engine {
 
     /// Every expectation's count, and whether it passes.
     pub fn verify(&self) -> Vec<ExpectationResult> {
-        self.checks().map(|(e, count, agent)| ExpectationResult { name: e.name.clone(), count, wanted: e.count, passed: e.count.accepts(count), agent }).collect()
+        let now = Instant::now();
+        let result = |x: &ArmedExpectation| {
+            let reached = x.reached(now);
+            ExpectationResult { name: x.e.name.clone(), count: x.count, wanted: x.e.count, passed: reached && x.e.count.accepts(x.count), agent: x.agent, phase: x.window.as_ref().map(|w| w.name.to_string()), never_began: !reached }
+        };
+        self.expectations.iter().map(result).collect()
     }
 
     /// What the verdict rests on: how many requests came since the session began or was last reset. A WebSocket's opening counts only
     /// for an expectation that names one. With several expectations, the number for the one that has the fewest.
     pub fn requests(&self) -> u64 {
         let [requests, openings] = self.came;
-        let could_count = |(e, ..): (&Expectation, _, _)| match &e.matcher.method {
+        let could_count = |(e, ..): (&Expectation, _, _, _)| match &e.matcher.method {
             Some(ms) if ms.contains(WEBSOCKET) => openings + if methods(ms).len() > 1 { requests } else { 0 },
             _ => requests,
         };

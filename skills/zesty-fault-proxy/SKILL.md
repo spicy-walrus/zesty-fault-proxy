@@ -106,6 +106,7 @@ One action per rule: `respond` (or a `sequence` of answers), `forward` (`delay_m
 `hang`, `malformed`; `truncate` needs `after_bytes`, `slow_body` needs `bytes_per_sec`), `throttle`, `block`, `pass`. A `throttle`'s `latency_ms` also `{min, max}`. Limits: `times`, `after`, `probability`, `window_ms`. All of it: `docs/spec/01-rules.md`.
 Faults by time, from the app's first request: `phases` in the document (same page, "Phases").
 A phase without `for_ms` waits for `zesty-fault-proxy phase next` (`phase_next`); `flows` and `wait-flow` take `--phase`.
+`zesty-fault-proxy run FILE` runs timed phases once and exits by their `expect`.
 Check a document with `rules_lint` (`zesty-fault-proxy lint FILE`). Since 0.4.0 it refuses what can't mean what it says: an unknown key, a method that
 doesn't exist, `times: 0`, a rewrite that changes nothing, a pointer without its `/`.
 

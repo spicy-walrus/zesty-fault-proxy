@@ -152,6 +152,8 @@ const ROWS: &[Row] = &[
     row(r#"tool rule_disarm {"check":"n"}"#),
     Row { rests: &[("/rules?if_safe=1", "/now")], ..row("tool rule_disarm_all {}") },
     row("reset"),
+    // Nobody asks anything through it, so it ends by itself; what it says then rests on the daemon's word for it.
+    Row { says: "no request came", rests: &[("/v1/health", "/features"), ("/v1/sessions", "/port"), ("/run", "/phases"), ("/run", "/phases/started")], ..row("run {dir}/run.yaml --start-timeout 0") },
     row(r#"tool show {"search":"/x"}"#),
     // Sessions that end, with a saved run and without.
     step("session new kept --save-run"),
@@ -219,6 +221,7 @@ impl Place {
             std::fs::write(bin.join(name), text).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        std::fs::write(place.dir().join("run.yaml"), "version: 1\ntargets: [api.example.test]\nphases: [{ name: only, for_ms: 100 }]\n").unwrap();
         std::fs::write(place.dir().join("rules.yaml"), "version: 1\ntargets: [api.example.test]\nrules:\n  - { id: r, match: { path: /x }, respond: { status: 200 } }\nexpect:\n  - { name: never, match: { path: /never }, count: 0 }\n").unwrap();
         place
     }

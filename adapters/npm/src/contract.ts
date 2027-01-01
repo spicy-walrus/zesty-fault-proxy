@@ -698,6 +698,14 @@ export interface ExpectationResult {
    * An agent added it, over MCP.
    */
   agent?: boolean;
+  /**
+   * The phase whose requests it counts.
+   */
+  phase?: string;
+  /**
+   * That phase has not begun, so it fails: nothing was checked.
+   */
+  never_began?: boolean;
 }
 /**
  * Where a session's phases stand.
@@ -707,6 +715,10 @@ export interface Phases {
    * The clock runs: a request or `phase next` has started it.
    */
   started: boolean;
+  /**
+   * The last phase has ended.
+   */
+  over: boolean;
   /**
    * The one that is on now. Absent before the clock starts, and after the last.
    */

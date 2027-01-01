@@ -42,6 +42,9 @@ pub struct Phase {
     pub for_ms: Option<u64>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Counts the requests that began in this phase. Never reached, it fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expect: Vec<Expectation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +82,11 @@ impl Document {
     /// Every rule it names, those of its phases first, as they are tried.
     pub fn all_rules(&self) -> impl Iterator<Item = &Rule> {
         self.phases.iter().flat_map(|p| &p.rules).chain(&self.rules)
+    }
+
+    /// Every expectation it names, its own first, then those of its phases.
+    pub fn all_expect(&self) -> impl Iterator<Item = &Expectation> {
+        self.expect.iter().chain(self.phases.iter().flat_map(|p| &p.expect))
     }
 
     /// What its `allow_writes` gives leave for, in words. A file may be somebody else's.
@@ -572,6 +580,10 @@ fn check_phases(doc: &Document) -> Vec<String> {
         }
         if phase.for_ms.is_some_and(|ms| !(1..=MAX_PHASE_MS).contains(&ms)) {
             out.push(format!("{at}: for_ms is 1 to {MAX_PHASE_MS} (a day)"));
+        }
+        out.extend(check_expectations(&phase.expect).into_iter().map(|p| format!("{at}: {p}")));
+        for e in phase.expect.iter().filter(|e| e.within_ms.is_some()) {
+            out.push(format!("{at}: expect {}: within_ms is not for a phase's expectation: the phase says which requests count", e.name));
         }
         for (i, rule) in phase.rules.iter().enumerate() {
             if rule.limits.window_ms.is_some() {
