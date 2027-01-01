@@ -4,8 +4,9 @@
 |---|---|
 | Homebrew, or a download | Apple silicon Macs with macOS 11 or later. x86_64 Linux with glibc 2.39 or later, such as Ubuntu 24.04 or Debian 13 |
 | [Docker](containers.md) | x86_64 and arm64 Linux, an older one too |
-| [WSL 2](windows.md) | Windows 11 on an Intel or AMD processor, with Ubuntu 24.04 or later in it. There is no Windows program yet |
-| From source | The same systems, with Rust and CMake. Linux needs libclang too |
+| [A download for Windows](windows.md) | Windows 11 on an Intel or AMD processor, from the first release that has the zip. Not signed: Windows may warn |
+| [WSL 2](windows.md#or-through-wsl-2) | The same, with Ubuntu 24.04 or later in WSL |
+| From source | The same systems, with Rust and CMake. Linux needs libclang too, Windows Microsoft's C++ build tools |
 
 Use the whole name with Homebrew, `spicy-walrus/tap/zesty-fault-proxy`. If you have a copy of your own, remove it: whichever comes first in your `PATH` is
 the one that runs.
