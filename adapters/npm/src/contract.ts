@@ -366,7 +366,9 @@ export interface FlowsReply {
    * the stream.
    */
   waiting?: Waiting[];
-  /** The writes without an answer yet, before the waiting list is cut to 100. Absent in the stream and from older daemons. */
+  /**
+   * The writes without an answer yet, before the waiting list is cut to 100. Absent in the stream and from older daemons.
+   */
   waiting_writes?: number;
 }
 export interface Flow {
