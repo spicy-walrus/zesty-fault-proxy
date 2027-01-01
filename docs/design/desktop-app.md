@@ -520,7 +520,7 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 
 ### Type
 
-Space Grotesk for titles, Inter for reading, and JetBrains Mono for paths, ids and status codes. Terminal uses JetBrains Mono throughout.
+Allo for everything that is read, and Source Code Pro for paths, ids, commands and status codes. Both are inside the app, under the SIL Open Font License.
 
 ## Decisions
 
