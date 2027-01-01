@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(android_proxy("s", "10.0.2.2:8901", true, lan, ports).status, Status::Ok);
         assert_eq!(android_proxy("s", "192.168.68.56:8899", false, lan, ports).status, Status::Ok);
         // The Samsung case: a Wi-Fi proxy left at an old DHCP address.
-        let stale = android_proxy("s", "192.168.68.53:9090", false, lan, ports);
+        let stale = android_proxy("s", "192.0.2.53:9090", false, lan, ports);
         assert_eq!(stale.status, Status::Fail);
         assert!(stale.detail.contains("not this machine"), "{}", stale.detail);
         assert!(stale.fix.unwrap().contains("Wi-Fi"), "a Wi-Fi proxy can't be cleared with the global setting");
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn effective_proxy_reads_dumpsys() {
         let read = |dump: &str| effective_proxy(dump, Some("\n0\n:0\n")).map(|(proxy, global)| format!("{proxy} {global}"));
-        assert_eq!(read("ProxyTracker:\n  Global proxy: none\n  Default proxy: [192.168.68.53] 9090 xl=\n").unwrap(), "192.168.68.53:9090 false");
+        assert_eq!(read("ProxyTracker:\n  Global proxy: none\n  Default proxy: [192.0.2.53] 9090 xl=\n").unwrap(), "192.0.2.53:9090 false");
         assert_eq!(read("ProxyTracker:\n  Global proxy: none\n  Default proxy: null\n").unwrap(), " false");
         assert_eq!(read("nothing here"), None);
         assert_eq!(read("  Global proxy: none\n  Default proxy: PAC Script: x\n"), None);

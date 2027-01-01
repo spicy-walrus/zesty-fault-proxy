@@ -608,13 +608,13 @@ fn an_empty_list_of_flows_names_the_session() {
         assert_eq!((none.status.code(), stderr(&none).as_str()), (Some(0), "session default has no such request\n"));
         assert!(none.stdout.is_empty());
         let json = run(&["flows", "--json"]);
-        assert_eq!((printed(&json), stderr(&json).as_str()), (serde_json::json!({"flows": []}), "session default has no such request\n"));
+        assert_eq!((printed(&json), stderr(&json).as_str()), (serde_json::json!({"flows": [], "waiting_writes": 0}), "session default has no such request\n"));
     });
 }
 
 #[test]
 fn flows_are_a_line_each_or_json_when_asked() {
-    const ROWS: &str = r#"{"flows":[{"id":2,"at_ms":9,"duration_ms":3,"host":"api.example.com","method":"GET","outcome":"forwarded","path":"/bills","rule":null,"status":200},{"id":1,"at_ms":5,"duration_ms":0,"host":"api.example.com","method":"GET","outcome":"served","path":"/bills","rule":"down","status":503}]}"#;
+    const ROWS: &str = r#"{"flows":[{"id":2,"at_ms":9,"duration_ms":3,"host":"api.example.com","method":"GET","outcome":"forwarded","path":"/bills","rule":null,"status":200},{"id":1,"at_ms":5,"duration_ms":0,"host":"api.example.com","method":"GET","outcome":"served","path":"/bills","rule":"down","status":503}],"waiting_writes":0}"#;
     let (addr, _) = stub_daemon(|_, _| ROWS.into());
     let home = tempfile::tempdir().expect("home");
     let run = |more: &[&str]| against(&addr, home.path(), &[&["flows"], more].concat());
@@ -624,8 +624,10 @@ fn flows_are_a_line_each_or_json_when_asked() {
     assert_eq!(words, [["2", "forwarded", "GET", "200", "3", "ms", "api.example.com/bills"], ["1", "served", "GET", "503", "0", "ms", "api.example.com/bills"]]);
     assert_eq!(stderr(&lines), "", "fewer than the limit: that is all of them");
     assert_eq!(printed(&run(&["--json"])), serde_json::from_str::<serde_json::Value>(ROWS).expect("JSON"));
+    let (old, _) = stub_daemon(|_, _| r#"{"flows":[]}"#.into());
+    assert_eq!(printed(&against(&old, home.path(), &["flows", "--json"])), serde_json::json!({"flows": []}), "an older daemon's absent count stays absent");
     let (many, _) = stub_daemon(|_, _| {
-        let row = &ROWS[r#"{"flows":["#.len()..ROWS.len() - "]}".len()];
+        let row = &ROWS[r#"{"flows":["#.len()..ROWS.len() - "],\"waiting_writes\":0}".len()];
         format!(r#"{{"flows":[{}]}}"#, vec![row; 500].join(","))
     });
     assert_eq!(stderr(&against(&many, home.path(), &["flows", "--limit", "5000"])), "1000 shown, and there may be more: see --limit\n", "the most a reply holds");

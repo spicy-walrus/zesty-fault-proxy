@@ -905,7 +905,7 @@ async fn handle(req: Request, host: String, port: u16, at: Option<String>, share
                 Decision::Rule { rule_id, .. } => Some(rule_id.clone()),
                 _ => None,
             };
-            s.flows.begin(crate::flows::Waiting { method: method.clone(), host: host.clone(), path: path.clone(), rule, waiting_ms: 0 }, started);
+            s.flows.begin(crate::flows::Waiting { method: method.clone(), host: host.clone(), path: path.clone(), write, rule, waiting_ms: 0 }, started);
         }
         judged
     };
