@@ -1700,7 +1700,8 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
     let scope = rama::graceful::Scope::new();
     let mut sessions = Sessions::new(&doc, seed, Instant::now()).map_err(anyhow::Error::msg)?;
     if let (Some(f), Some(s)) = (&rules_file, sessions.get_mut("default")) {
-        let ids: Vec<String> = s.engine.rules().into_iter().map(|r| r.id).collect();
+        let mut ids: Vec<String> = s.engine.rules().into_iter().map(|r| r.id).collect();
+        ids.extend(s.engine.unread().into_iter().map(|u| u.id));
         s.engine.armed_by(&ids, 0, Some("rules file"), false);
         s.by = Some("rules file".into());
         for w in s.engine.rule_warnings(&doc.all_rules().cloned().collect::<Vec<_>>()).into_iter().chain(s.engine.phase_warnings()) {
