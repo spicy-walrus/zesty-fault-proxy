@@ -1,7 +1,6 @@
 //! The real binary's startup checks.
 
-#[cfg(windows)]
-#[allow(dead_code)] // of what it has, only one thing is needed here
+#[allow(dead_code)] // of what it has, only two things are needed here
 mod common;
 
 #[test]
@@ -1432,7 +1431,7 @@ fn run_ends_by_itself_with_what_the_expectations_say() {
                 let ran = s.spawn(|| std::process::Command::new(env!("CARGO_BIN_EXE_zesty-fault-proxy")).args(["run", &path, "--port", &port]).env("FAULT_PROXY_HOME", tmp.path()).env("FAULT_PROXY_CONTROL", addr).env_remove("FAULT_PROXY_SECRET").env_remove("FAULT_PROXY_SESSION").output().expect("run"));
                 let sent = (0..100).any(|_| {
                     std::thread::sleep(std::time::Duration::from_millis(100));
-                    let curl = std::process::Command::new("curl").arg("--cacert").arg(tmp.path().join("ca.pem")).args(["-sS", "--noproxy", "", "--proxy", &format!("http://127.0.0.1:{port}"), "https://api.example.test/x"]).output().expect("curl");
+                    let curl = std::process::Command::new(common::curl()).arg("--cacert").arg(tmp.path().join("ca.pem")).args(["-sS", "--noproxy", "", "--proxy", &format!("http://127.0.0.1:{port}"), "https://api.example.test/x"]).output().expect("curl");
                     curl.status.success()
                 });
                 assert!(sent, "the session's port never answered");
