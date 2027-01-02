@@ -292,6 +292,8 @@ export type Now = ("off" | "slow" | "lift") | "ending";
  * What a lookup is answered in place of the truth.
  */
 export type DnsAnswer = ("no-such-host" | "refused" | "server-failed") | "none";
+export type Hang = boolean | Idle;
+export type Only = "new";
 /**
  * One event of `flows/stream`: `event` is the SSE event name and `data` its JSON.
  */
@@ -647,6 +649,10 @@ export interface SessionReply {
   name: string;
   client: ClientMatch;
   /**
+   * Its ports that forward to a server. Each holds nothing back.
+   */
+  ports?: Forward[];
+  /**
    * When the session started, in milliseconds since the Unix epoch. A flow's or mark's `at_ms` counts from here.
    */
   started_ms: number;
@@ -776,6 +782,10 @@ export interface UnreadStatus {
    * For lookups of a name, in place of `fault`.
    */
   dns?: Dns | null;
+  /**
+   * For a declared port, in place of `fault`.
+   */
+  tcp?: Tcp | null;
   matches: number;
   hits: number;
   /**
@@ -845,6 +855,60 @@ export interface Dns {
    */
   delay_ms?: number;
   limits: Limits;
+}
+/**
+ * A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `latency_ms`, `throttle`, `cut`. It
+ * takes connections that are open too, unless it says `only: new`.
+ */
+export interface Tcp {
+  id?: string;
+  /**
+   * The port's name.
+   */
+  port: string;
+  /**
+   * Closed: a new one before anything goes on, an open one at once.
+   */
+  refuse?: boolean;
+  /**
+   * Nothing goes on, either way. With `idle_ms`: from the first word after so long a silence.
+   */
+  hang?: Hang | null;
+  /**
+   * A new connection is made this long after it came.
+   */
+  delay_ms?: number;
+  /**
+   * Everything that the server sends arrives this much later.
+   */
+  latency_ms?: number;
+  throttle?: Throttle | null;
+  /**
+   * Broken off. It can make an app send a write again.
+   */
+  cut?: TcpCut | null;
+  /**
+   * `new`: connections that are open are left alone.
+   */
+  only?: Only | null;
+  limits: Limits;
+}
+export interface Idle {
+  idle_ms: number;
+}
+/**
+ * Where a `cut` breaks a port's connection: whichever comes first. Bytes and time count from when it took the connection.
+ */
+export interface TcpCut {
+  after_ms?: number;
+  /**
+   * Bytes from the server.
+   */
+  after_bytes?: number;
+  /**
+   * Quiet for this long, either way.
+   */
+  idle_ms?: number;
 }
 export interface RulesReply {
   rules: ArmedRule[];
@@ -1034,6 +1098,10 @@ export interface SessionCreated {
    */
   instance: string;
   port: number | null;
+  /**
+   * The ports its document declares, each open now.
+   */
+  ports?: Forward[];
   run_id?: string;
   /**
    * With `capture_bodies`: to give back when the answers aren't wanted any more, as turning it on gives.

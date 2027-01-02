@@ -2030,7 +2030,7 @@ fn two_phones_that_ask_for_one_name_at_once_are_two_lookups() {
 
 #[test]
 fn a_fault_for_a_port_is_for_no_host_and_no_lookup_of_the_same_name() {
-    let (mut e, now) = engine("version: 1\nports: [{ name: pg, listen: 5433, upstream: 127.0.0.1:5432 }]\ntcp: [{ on: pg, refuse: true }]\n");
+    let (mut e, now) = engine("version: 1\nports: [{ name: pg, listen: 5433, upstream: 127.0.0.1:5432 }]\ntcp: [{ port: pg, refuse: true }]\n");
     assert!(e.decide_unread(&["pg"], 443, now, || true).is_none());
     assert!(e.decide_dns(PHONE, "pg", now, || true).is_none());
     let mut seen = std::collections::HashMap::new();

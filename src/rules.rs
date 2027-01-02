@@ -71,7 +71,7 @@ pub struct Tcp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The port's name.
-    pub on: String,
+    pub port: String,
     /// Closed: a new one before anything goes on, an open one at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse: Option<bool>,
@@ -133,7 +133,7 @@ impl Tcp {
     /// What it does to a connection as it comes, in the shape that the faults for unread connections have. None: it only does
     /// something to one that has gone on.
     pub fn at_the_start(&self) -> Option<Unread> {
-        let Self { id, on, refuse, hang, delay_ms, throttle, cut, limits, .. } = self.clone();
+        let Self { id, port: on, refuse, hang, delay_ms, throttle, cut, limits, .. } = self.clone();
         let hang = matches!(hang, Some(Hang::Now(true))).then_some(true);
         let cut = cut.filter(|c| c.after_ms.is_some() || c.after_bytes.is_some()).map(|c| Cut { after_ms: c.after_ms, after_bytes: c.after_bytes });
         let any = refuse.is_some() || hang.is_some() || delay_ms.is_some() || throttle.is_some() || cut.is_some();
@@ -796,8 +796,8 @@ pub fn validate(doc: &Document) -> Vec<String> {
     for (at, tcp) in places.chain(phased) {
         out.extend(check_tcp(tcp, &at));
         // A file that declares ports names its own; one that is armed into a session is checked there.
-        if !doc.ports.is_empty() && !doc.ports.iter().any(|p| p.name == tcp.on) {
-            out.push(format!("{at}: on: {} is no port of this file", crate::log::tame(&tcp.on)));
+        if !doc.ports.is_empty() && !doc.ports.iter().any(|p| p.name == tcp.port) {
+            out.push(format!("{at}: port: {} is no port of this file", crate::log::tame(&tcp.port)));
         }
         if let Some(id) = &tcp.id
             && (!valid_id(id) || !ids.insert(id))

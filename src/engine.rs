@@ -951,8 +951,8 @@ impl Engine {
         let unread = std::mem::take(&mut doc.unread);
         let dns = std::mem::take(&mut doc.dns);
         let tcp = std::mem::take(&mut doc.tcp);
-        if let Some(t) = tcp.iter().chain(doc.phases.iter().flat_map(|p| &p.tcp)).find(|t| !self.ports.contains(&t.on)) {
-            return Err(format!("this session has no port {}: ports are declared when a session is made", crate::log::tame(&t.on)));
+        if let Some(t) = tcp.iter().chain(doc.phases.iter().flat_map(|p| &p.tcp)).find(|t| !self.ports.contains(&t.port)) {
+            return Err(format!("this session has no port {}: ports are declared when a session is made", crate::log::tame(&t.port)));
         }
         let taken = doc.all_rules().filter_map(|r| r.id.clone()).collect::<Vec<_>>();
         let named = unread.iter().chain(doc.phases.iter().flat_map(|p| &p.unread)).map(|u| &u.id);
@@ -1008,7 +1008,7 @@ impl Engine {
     }
 
     fn arm_tcp(&mut self, tcp: Tcp, window: Option<Window>) -> String {
-        let as_wire = Unread { id: tcp.id.clone(), host: tcp.on.clone(), limits: tcp.limits.clone(), ..Default::default() };
+        let as_wire = Unread { id: tcp.id.clone(), host: tcp.port.clone(), limits: tcp.limits.clone(), ..Default::default() };
         let id = self.arm_wire(as_wire, None, window);
         self.wires.iter_mut().filter(|w| w.id == id).for_each(|w| w.tcp = Some(tcp.clone()));
         id

@@ -597,7 +597,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 ca_sha256: fingerprint(shared.ca.cert_der()),
                 sessions,
                 orphaned_flows,
-                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases", "unread", "dns"]
+                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases", "unread", "dns", "ports"]
                     .into_iter().filter(|f| !(cfg!(windows) && *f == "saved_runs_v1")).map(String::from).collect(), // clients go by it before they ask for one
                 agents_allow_writes: May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false),
                 agents_read_answers: May::ReadAnswers.is_on(&shared.config.config_dir).unwrap_or(false),

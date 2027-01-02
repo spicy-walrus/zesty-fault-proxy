@@ -8789,7 +8789,7 @@ async fn each_fault_on_a_port_meets_who_speaks_first_who_is_silent_who_leaves_an
     // 8 kbit/s is 1000 bytes a second.
     for (fault, name, outcome) in [("refuse: true", "refuse", "failed:refuse"), ("hang: true", "hang", "failed:hang"), ("delay_ms: 400", "delay", "tunnelled"), ("throttle: { up_kbps: 8, down_kbps: 8 }", "throttle", "throttled"), ("cut: { after_bytes: 100 }", "cut by bytes", "failed:cut"), ("cut: { after_ms: 700 }", "cut by time", "failed:cut")] {
         let h = harness("version: 1\n", true).await;
-        let (port, reached) = faulted(&h, 1000, &format!("tcp: [{{ on: pg, {fault} }}]")).await;
+        let (port, reached) = faulted(&h, 1000, &format!("tcp: [{{ port: pg, {fault} }}]")).await;
         // The server speaks first, the app is silent.
         let began = Instant::now();
         let mut sock = dialled(port).await;
@@ -8832,7 +8832,7 @@ async fn each_fault_on_a_port_meets_who_speaks_first_who_is_silent_who_leaves_an
 async fn a_held_port_connection_is_closed_when_its_fault_is_undone_and_nothing_goes_on() {
     for fault in ["hang: true", "delay_ms: 60000"] {
         let h = harness("version: 1\n", true).await;
-        let (port, reached) = faulted(&h, 1, &format!("tcp: [{{ id: f, on: pg, {fault} }}]")).await;
+        let (port, reached) = faulted(&h, 1, &format!("tcp: [{{ id: f, port: pg, {fault} }}]")).await;
         let mut sock = dialled(port).await;
         sock.write_all(b"pay").await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -8849,9 +8849,9 @@ async fn faults_for_ports_are_armed_later_and_by_phases_and_only_for_a_port_that
     let h = harness("version: 1\n", true).await;
     let (port, _) = faulted(&h, 1, "").await;
     let arm = |document: &'static str| h.control.call("POST", "/v1/sessions/db/scenarios", Some(document));
-    assert_eq!(arm("version: 1\ntcp: [{ on: other, refuse: true }]\n").await.unwrap().0, 409);
+    assert_eq!(arm("version: 1\ntcp: [{ port: other, refuse: true }]\n").await.unwrap().0, 409);
     assert_eq!(arm("version: 1\nports: [{ name: x, listen: 0, upstream: 127.0.0.1:1 }]\n").await.unwrap().0, 409);
-    assert_eq!(arm("version: 1\nphases:\n  - { name: down, for_ms: 1500, tcp: [{ on: pg, refuse: true }] }\n  - { name: well }\n").await.unwrap().0, 201);
+    assert_eq!(arm("version: 1\nphases:\n  - { name: down, for_ms: 1500, tcp: [{ port: pg, refuse: true }] }\n  - { name: well }\n").await.unwrap().0, 201);
     let told = h.control.ok("GET", "/v1/sessions/db/rules", None).await.unwrap();
     assert!(told["unread"][0]["says"].as_str().unwrap().contains("port pg"), "{told}");
     // The first connection starts the clock and meets the first phase.
@@ -8865,7 +8865,7 @@ async fn an_agent_slows_or_cuts_a_port_only_with_a_persons_leave() {
     let h = harness("version: 1\n", true).await;
     fault_proxy::agents::May::SlowPhones.set(&h.home.path().join("settings"), false).unwrap();
     for (n, (fault, status)) in [("cut: { after_ms: 0 }", 409), ("throttle: { up_kbps: 8 }", 409), ("refuse: true", 409), ("refuse: true, only: new", 201), ("delay_ms: 10", 201)].into_iter().enumerate() {
-        let body = serde_json::json!({"name": format!("a{n}"), "client": {"port": 0}, "document": format!("version: 1\nports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:1 }}]\ntcp: [{{ on: pg, {fault} }}]\n")}).to_string();
+        let body = serde_json::json!({"name": format!("a{n}"), "client": {"port": 0}, "document": format!("version: 1\nports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:1 }}]\ntcp: [{{ port: pg, {fault} }}]\n")}).to_string();
         let (got, said) = h.control.call("POST", "/v1/sessions?agent=1", Some(&body)).await.unwrap();
         assert_eq!(got, status, "{fault}: {said}");
     }
@@ -8891,7 +8891,7 @@ async fn a_fault_armed_while_a_connection_is_open_takes_it_unless_it_is_for_new_
             let (port, _) = faulted(&h, 0, "").await;
             let mut sock = dialled(port).await;
             assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"), "{name}");
-            arm_port(&h, &format!("{{ id: f, on: pg, {fault}{} }}", if only { ", only: new" } else { "" })).await;
+            arm_port(&h, &format!("{{ id: f, port: pg, {fault}{} }}", if only { ", only: new" } else { "" })).await;
             let began = Instant::now();
             let said = asked(&mut sock, 400).await;
             let (late, took) = (if said.is_none() && name == "late" { next(&mut sock, 3000).await } else { None }, began.elapsed());
@@ -8920,7 +8920,7 @@ async fn a_fault_armed_while_a_connection_is_open_takes_it_unless_it_is_for_new_
 async fn an_idle_connection_is_cut_or_silently_loses_what_comes_next_and_a_busy_one_doesnt() {
     for (fault, cut) in [("cut: { idle_ms: 600 }", true), ("hang: { idle_ms: 600 }", false)] {
         let h = harness("version: 1\n", true).await;
-        let (port, _) = faulted(&h, 0, &format!("tcp: [{{ on: pg, {fault} }}]")).await;
+        let (port, _) = faulted(&h, 0, &format!("tcp: [{{ port: pg, {fault} }}]")).await;
         let mut sock = dialled(port).await;
         for _ in 0..4 {
             assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"), "{fault}: busy");
@@ -8944,7 +8944,7 @@ async fn an_idle_connection_is_cut_or_silently_loses_what_comes_next_and_a_busy_
 #[tokio::test]
 async fn a_slow_database_makes_every_answer_late_in_order_and_loses_nothing() {
     let h = harness("version: 1\n", true).await;
-    let (port, _) = faulted(&h, 100_000, "tcp: [{ on: pg, latency_ms: 500 }]").await;
+    let (port, _) = faulted(&h, 100_000, "tcp: [{ port: pg, latency_ms: 500 }]").await;
     let began = Instant::now();
     let mut sock = dialled(port).await;
     assert_eq!(all_of(&mut sock, 1200).await, (100_000, false));
@@ -8963,7 +8963,7 @@ async fn an_app_that_leaves_while_its_answers_are_late_or_its_words_are_swallowe
         let (port, _) = faulted(&h, 0, "").await;
         let mut sock = dialled(port).await;
         assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"));
-        arm_port(&h, &format!("{{ on: pg, {fault} }}")).await;
+        arm_port(&h, &format!("{{ port: pg, {fault} }}")).await;
         sock.write_all(b"q").await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         drop(sock);
@@ -8983,7 +8983,7 @@ async fn a_throttle_armed_on_an_open_connection_slows_it_and_a_cut_counts_from_t
         let mut sock = dialled(port).await;
         assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"));
         // 1000 bytes a second.
-        arm_port(&h, &format!("{{ on: pg, throttle: {{ up_kbps: 8 }}{only} }}")).await;
+        arm_port(&h, &format!("{{ port: pg, throttle: {{ up_kbps: 8 }}{only} }}")).await;
         let began = Instant::now();
         sock.write_all(&[b'x'; 2000]).await.unwrap();
         assert_eq!(next(&mut sock, 8000).await.as_deref(), Some("ok"));
@@ -8994,10 +8994,29 @@ async fn a_throttle_armed_on_an_open_connection_slows_it_and_a_cut_counts_from_t
     let (port, _) = faulted(&h, 100, "").await;
     let mut sock = dialled(port).await;
     assert_eq!(all_of(&mut sock, 500).await, (100, false));
-    arm_port(&h, "{ on: pg, cut: { after_bytes: 3 } }").await;
+    arm_port(&h, "{ port: pg, cut: { after_bytes: 3 } }").await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     sock.write_all(b"q").await.unwrap();
     assert_eq!(all_of(&mut sock, 1000).await, (2, false), "ok fits");
     sock.write_all(b"q").await.unwrap();
     assert_eq!(all_of(&mut sock, 1000).await, (1, true), "one more byte, and then it is cut");
+}
+
+#[tokio::test]
+async fn a_saved_run_of_a_port_holds_no_byte_of_what_went_over_it() {
+    let (server, _) = greeting(3).await;
+    let h = harness("version: 1\n", true).await;
+    let body = serde_json::json!({"name": "db", "save_run": true, "document": format!("version: 1\nports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:{server} }}]\n")}).to_string();
+    let (status, made) = h.control.call("POST", "/v1/sessions", Some(&body)).await.unwrap();
+    assert_eq!(status, 201, "{made}");
+    let port: u16 = made["ports"][0]["listen"].as_str().unwrap().rsplit(':').next().unwrap().parse().unwrap();
+    let mut sock = dialled(port).await;
+    sock.write_all(b"password=hunter2").await.unwrap();
+    assert!(all_of(&mut sock, 500).await.0 >= 3);
+    drop(sock);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let run = made["run_id"].as_str().unwrap();
+    h.control.ok("DELETE", &format!("/v1/sessions/db?run_id={run}"), None).await.unwrap();
+    let saved = h.control.ok("GET", &format!("/v1/runs/{run}"), None).await.unwrap().to_string();
+    assert!(saved.contains(r#""total":1"#) && !saved.contains("hunter2"), "{saved}");
 }
