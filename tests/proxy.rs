@@ -8774,7 +8774,7 @@ async fn dialled(port: u16) -> tokio::net::TcpStream {
 
 #[tokio::test]
 async fn a_declared_port_forwards_whoever_speaks_first_and_says_what_passed_and_no_byte_of_it() {
-    let (server, reached) = greeting(3).await;
+    let (server, _) = greeting(3).await;
     let h = harness("version: 1\n", true).await;
     let port = ported(&h, &format!("ports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:{server} }}]\n")).await[0];
     // The server first.
@@ -8800,13 +8800,7 @@ async fn a_declared_port_forwards_whoever_speaks_first_and_says_what_passed_and_
     for said in [&flows, &told, &verdict, &ended] {
         assert!(!said.to_string().contains("hunter2"), "{said}");
     }
-    // The port goes with its session. Not "nothing answers there": the number is free now, and another test may get it. Nothing
-    // that connects to it reaches this server any more.
-    let before = reached.load(Ordering::SeqCst);
-    if let Ok(mut late) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
-        let _ = tokio::time::timeout(Duration::from_millis(300), late.read(&mut [0; 8])).await;
-    }
-    assert_eq!(reached.load(Ordering::SeqCst), before, "the port goes with its session");
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the port goes with its session");
 }
 
 #[tokio::test]
