@@ -32,8 +32,40 @@ pub struct Document {
     /// Faults for connections that nobody reads (docs/spec/01-rules.md).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<Unread>,
+    /// Faults for the names that phones on WireGuard look up (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Dns>,
     #[serde(default)]
     pub expect: Vec<Expectation>,
+}
+
+/// What a lookup is answered in place of the truth.
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(rename = "DnsAnswer")]
+pub enum Answered {
+    NoSuchHost,
+    Refused,
+    ServerFailed,
+    /// Nothing comes back.
+    None,
+}
+
+/// A fault for the lookups of a name. One of `answer`, `delay_ms`.
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dns {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A name, `*.` and a name, or `*`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answered>,
+    /// The true answer, this much later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    #[serde(default)]
+    pub limits: Limits,
 }
 
 /// Where a `cut` breaks an unread connection: one or both, whichever comes first.
@@ -100,6 +132,8 @@ pub struct Phase {
     pub rules: Vec<Rule>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<Unread>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Dns>,
     /// Counts the requests that began in this phase. Never reached, it fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expectation>,
@@ -145,6 +179,11 @@ impl Document {
     /// Every fault for unread connections it names, those of its phases first.
     pub fn all_unread(&self) -> impl Iterator<Item = &Unread> {
         self.phases.iter().flat_map(|p| &p.unread).chain(&self.unread)
+    }
+
+    /// Every fault for lookups it names, those of its phases first.
+    pub fn all_dns(&self) -> impl Iterator<Item = &Dns> {
+        self.phases.iter().flat_map(|p| &p.dns).chain(&self.dns)
     }
 
     /// Every expectation it names, its own first, then those of its phases.
@@ -617,6 +656,16 @@ pub fn validate(doc: &Document) -> Vec<String> {
         }
     }
     out.extend(check_phases(doc));
+    let places = doc.dns.iter().enumerate().map(|(i, d)| (format!("dns[{i}]"), d));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.dns.iter().enumerate().map(move |(i, d)| (format!("phases[{p}].dns[{i}]"), d)));
+    for (at, dns) in places.chain(phased) {
+        out.extend(check_dns(dns, &at));
+        if let Some(id) = &dns.id
+            && !ids.insert(id)
+        {
+            out.push(format!("{at}: id {id} is used twice in this document"));
+        }
+    }
     let places = doc.unread.iter().enumerate().map(|(i, u)| (format!("unread[{i}]"), u));
     let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.unread.iter().enumerate().map(move |(i, u)| (format!("phases[{p}].unread[{i}]"), u)));
     for (at, unread) in places.chain(phased) {
@@ -692,6 +741,34 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
         out.push(format!("{at}: limits.times must be at least 1"));
     }
     if u.limits.probability.is_some_and(|p| !(p > 0.0 && p <= 1.0)) {
+        out.push(format!("{at}: limits.probability must be in (0, 1]"));
+    }
+    out
+}
+
+fn check_dns(d: &Dns, at: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(id) = &d.id
+        && !valid_id(id)
+    {
+        out.push(format!("{at}: id {id:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit"));
+    }
+    if d.name != "*" {
+        out.extend(host_problem(&d.name).map(|p| format!("{at}: {p}")));
+    }
+    if d.answer.is_some() == d.delay_ms.is_some() {
+        out.push(format!("{at}: one of answer, delay_ms, and just one"));
+    }
+    if d.delay_ms.is_some_and(|ms| !(1..=MAX_WAIT_MS).contains(&ms)) {
+        out.push(format!("{at}: delay_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
+    }
+    if d.limits.window_ms.is_some() {
+        out.push(format!("{at}: limits.window_ms is not for dns: a phase's for_ms says how long a fault holds"));
+    }
+    if d.limits.times == Some(0) {
+        out.push(format!("{at}: limits.times must be at least 1"));
+    }
+    if d.limits.probability.is_some_and(|p| !(p > 0.0 && p <= 1.0)) {
         out.push(format!("{at}: limits.probability must be in (0, 1]"));
     }
     out

@@ -1674,7 +1674,7 @@ fn may_move_phases(shared: &Shared, engine: &crate::engine::Engine) -> bool {
 /// Why an agent may not arm `doc`'s faults for unread connections: breaking one can make an app send a write twice, as a bad line
 /// can, and `*` meets every host that the device talks to. Both are for a person to allow.
 fn agent_may_not_break(shared: &Shared, doc: &rules::Document) -> Option<&'static str> {
-    let dangerous = doc.all_unread().any(|u| u.breaks() || u.host == "*");
+    let dangerous = doc.all_unread().any(|u| u.breaks() || u.host == "*") || doc.all_dns().any(|d| d.name == "*");
     (dangerous && !May::SlowPhones.is_on(&shared.config.config_dir).unwrap_or(false)).then_some(
         "nothing was armed: a throttle or a cut of a connection that isn't read, and `*`, can make an app send a write twice. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms on named hosts",
     )

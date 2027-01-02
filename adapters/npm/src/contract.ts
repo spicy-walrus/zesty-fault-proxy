@@ -289,6 +289,10 @@ export type WebSocketClosedBy = "app" | "server" | "rule" | "hand" | "block" | "
 export type BadLine = "slow" | "lift";
 export type Now = ("off" | "slow" | "lift") | "ending";
 /**
+ * What a lookup is answered in place of the truth.
+ */
+export type DnsAnswer = ("no-such-host" | "refused" | "server-failed") | "none";
+/**
  * One event of `flows/stream`: `event` is the SSE event name and `data` its JSON.
  */
 export type FlowEvent =
@@ -764,7 +768,14 @@ export interface PhaseState {
 export interface UnreadStatus {
   id: string;
   arm: number;
-  fault: Unread;
+  /**
+   * For connections: what is done to them.
+   */
+  fault?: Unread | null;
+  /**
+   * For lookups of a name, in place of `fault`.
+   */
+  dns?: Dns | null;
   matches: number;
   hits: number;
   /**
@@ -818,6 +829,22 @@ export interface Cut {
    * At the first byte of the server's beyond this many.
    */
   after_bytes?: number;
+}
+/**
+ * A fault for the lookups of a name. One of `answer`, `delay_ms`.
+ */
+export interface Dns {
+  id?: string;
+  /**
+   * A name, `*.` and a name, or `*`.
+   */
+  name: string;
+  answer?: DnsAnswer | null;
+  /**
+   * The true answer, this much later.
+   */
+  delay_ms?: number;
+  limits: Limits;
 }
 export interface RulesReply {
   rules: ArmedRule[];

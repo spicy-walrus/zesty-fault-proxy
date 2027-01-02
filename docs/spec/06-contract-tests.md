@@ -308,3 +308,4 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 169. A cut of an unread connection can make a client send a `POST` twice; arming it says so, and the flow says how many bytes went up and down.
 170. An agent slows or cuts no unread connection, and arms no `*`, unless a person lets agents make a line bad.
 171. What is armed on unread connections is listed wherever rules are, and a run that slowed or cut one says so in `unchecked`.
+172. A phone's lookup gets what a `dns` fault names, over UDP and TCP; no connection meets such a fault.

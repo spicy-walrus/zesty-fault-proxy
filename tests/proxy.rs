@@ -8479,7 +8479,7 @@ async fn an_agent_breaks_no_unread_connection_unless_a_person_lets_it() {
     let h = harness("version: 1\n", true).await;
     let settings = h.home.path().join("settings");
     let cut = format!("version: 1\nunread: [{{ id: c, host: localhost, port: {port}, cut: {{ after_bytes: 0 }} }}]\n");
-    for doc in [cut.as_str(), "version: 1\nunread: [{ host: localhost, port: 1, throttle: { latency_ms: 5 } }]\n", "version: 1\nunread: [{ host: \"*\", refuse: true }]\n"] {
+    for doc in [cut.as_str(), "version: 1\nunread: [{ host: localhost, port: 1, throttle: { latency_ms: 5 } }]\n", "version: 1\nunread: [{ host: \"*\", refuse: true }]\n", "version: 1\ndns: [{ name: \"*\", answer: none }]\n"] {
         let (status, no) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some(doc)).await.unwrap();
         assert_eq!(status, 409, "{doc}: {no}");
     }

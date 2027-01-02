@@ -2290,7 +2290,26 @@
             "minimum": 0
           },
           "fault": {
-            "$ref": "#/$defs/Unread"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For connections: what is done to them."
+          },
+          "dns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Dns"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For lookups of a name, in place of `fault`."
           },
           "matches": {
             "type": "integer",
@@ -2318,7 +2337,6 @@
         "required": [
           "id",
           "arm",
-          "fault",
           "matches",
           "hits",
           "says"
@@ -2518,6 +2536,68 @@
         "required": [
           "after"
         ]
+      },
+      "Dns": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "A name, `*.` and a name, or `*`."
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DnsAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The true answer, this much later."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "name",
+          "limits"
+        ],
+        "description": "A fault for the lookups of a name. One of `answer`, `delay_ms`."
+      },
+      "DnsAnswer": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "no-such-host",
+              "refused",
+              "server-failed"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "none",
+            "description": "Nothing comes back."
+          }
+        ],
+        "description": "What a lookup is answered in place of the truth."
       }
     }
   },
@@ -3254,7 +3334,26 @@
             "minimum": 0
           },
           "fault": {
-            "$ref": "#/$defs/Unread"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For connections: what is done to them."
+          },
+          "dns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Dns"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For lookups of a name, in place of `fault`."
           },
           "matches": {
             "type": "integer",
@@ -3282,7 +3381,6 @@
         "required": [
           "id",
           "arm",
-          "fault",
           "matches",
           "hits",
           "says"
@@ -3387,6 +3485,68 @@
           }
         },
         "description": "Where a `cut` breaks an unread connection: one or both, whichever comes first."
+      },
+      "Dns": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "A name, `*.` and a name, or `*`."
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DnsAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The true answer, this much later."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "name",
+          "limits"
+        ],
+        "description": "A fault for the lookups of a name. One of `answer`, `delay_ms`."
+      },
+      "DnsAnswer": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "no-such-host",
+              "refused",
+              "server-failed"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "none",
+            "description": "Nothing comes back."
+          }
+        ],
+        "description": "What a lookup is answered in place of the truth."
       }
     }
   },
@@ -4460,7 +4620,26 @@
             "minimum": 0
           },
           "fault": {
-            "$ref": "#/$defs/Unread"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For connections: what is done to them."
+          },
+          "dns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Dns"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For lookups of a name, in place of `fault`."
           },
           "matches": {
             "type": "integer",
@@ -4488,7 +4667,6 @@
         "required": [
           "id",
           "arm",
-          "fault",
           "matches",
           "hits",
           "says"
@@ -4688,6 +4866,68 @@
         "required": [
           "after"
         ]
+      },
+      "Dns": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "A name, `*.` and a name, or `*`."
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DnsAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "The true answer, this much later."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "name",
+          "limits"
+        ],
+        "description": "A fault for the lookups of a name. One of `answer`, `delay_ms`."
+      },
+      "DnsAnswer": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "no-such-host",
+              "refused",
+              "server-failed"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "none",
+            "description": "Nothing comes back."
+          }
+        ],
+        "description": "What a lookup is answered in place of the truth."
       },
       "RunReceipt": {
         "type": "object",

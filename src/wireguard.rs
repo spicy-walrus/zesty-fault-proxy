@@ -26,9 +26,10 @@ use tokio::time::timeout;
 use crate::begun::Open;
 use crate::flows::NewFlow;
 use crate::line::{self, Line, Way};
+use crate::rules::Answered;
 use crate::proxy::{self, Linger, Shared, Tunnel, parse_connect};
 use crate::sessions::Client;
-use crate::sniff::{PlainHttp, dns_address, dns_found, dns_own_answer, dns_truncated, plain_http, read_head, tls_sni};
+use crate::sniff::{PlainHttp, dns_address, dns_found, dns_own_answer, dns_says, dns_truncated, plain_http, read_head, tls_sni};
 
 /// The server's own address inside the tunnel: the phones' DNS server, and where they download the CA.
 pub const SERVER_IP: Ipv4Addr = Ipv4Addr::new(10, 66, 0, 1);
@@ -582,7 +583,8 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
                 let Some((peer, line, removed)) = core.owner(tcp.local_addr().ip()) else { continue };
                 if tcp.peer_addr().port() == 53 {
                     let Some(resolver) = resolver() else { continue };
-                    tokio::spawn(until_removed(removed, dns_tcp(tcp, resolver, shared.clone())));
+                    let client = Client { source: tcp.local_addr().ip(), wireguard_peer: Some(peer), port: None };
+                    tokio::spawn(until_removed(removed, dns_tcp(tcp, resolver, shared.clone(), client)));
                     continue;
                 }
                 let client = Client { source: tcp.local_addr().ip(), wireguard_peer: Some(peer), port: None };
@@ -599,8 +601,9 @@ pub async fn serve(socket: UdpSocket, core: Arc<WgCore>, shared: Arc<Shared>) ->
                 });
             }
             IpStackStream::Udp(udp) if udp.peer_addr().port() == 53 => {
-                let Some((_, _, removed)) = core.owner(udp.local_addr().ip()) else { continue };
-                tokio::spawn(until_removed(removed, dns(udp, resolver, shared.clone())));
+                let Some((peer, _, removed)) = core.owner(udp.local_addr().ip()) else { continue };
+                let client = Client { source: udp.local_addr().ip(), wireguard_peer: Some(peer), port: None };
+                tokio::spawn(until_removed(removed, dns(udp, resolver, shared.clone(), client)));
             }
             _ => {} // other UDP (QUIC) and ICMP are dropped: apps fall back to TCP
         }
@@ -649,19 +652,44 @@ fn resolver() -> Option<SocketAddr> {
     zesty_windows::dns_server().ok().flatten().map(|ip| SocketAddr::new(ip.into(), 53))
 }
 
-async fn dns(mut udp: impl AsyncRead + AsyncWrite + Unpin, resolver: impl Fn() -> Option<SocketAddr>, shared: Arc<Shared>) {
+/// What a fault does to this question. None: none does. Some(None): no answer at all. Some(Some): this one in place of the truth.
+/// A `delay_ms` waits here, and then there is none.
+async fn dns_fault(query: &[u8], shared: &Shared, client: &Client) -> Option<Option<Vec<u8>>> {
+    let (name, fault) = shared.decide_dns(client, query)?;
+    let answered = match fault.answer {
+        Some(Answered::NoSuchHost) => 3,
+        Some(Answered::Refused) => 5,
+        Some(Answered::ServerFailed) => 2,
+        Some(Answered::None) => return Some(None),
+        None => {
+            // As many as connections are held: one more gets its answer without the wait.
+            if let Some(_place) = shared.hold_place() {
+                tokio::time::sleep(Duration::from_millis(fault.delay_ms.unwrap_or(0))).await;
+            } else {
+                crate::log::err(format!("too many are held at once: a lookup of {} isn't delayed", crate::log::tame(&name)));
+            }
+            return None;
+        }
+    };
+    Some(dns_says(query, answered))
+}
+
+async fn dns(mut udp: impl AsyncRead + AsyncWrite + Unpin, resolver: impl Fn() -> Option<SocketAddr>, shared: Arc<Shared>, client: Client) {
     let mut buf = vec![0u8; 4096];
     while let Ok(Ok(n)) = timeout(Duration::from_secs(10), udp.read(&mut buf)).await {
         if n == 0 {
             break;
         }
         let query = &buf[..n];
-        let answer = match dns_own_answer(query) {
-            None => match resolver() {
-                Some(at) => ask(query, at).await.map(|a| shared.names.answer(query, a)),
-                None => None,
+        let answer = match dns_fault(query, &shared, &client).await {
+            Some(faulted) => faulted,
+            None => match dns_own_answer(query) {
+                None => match resolver() {
+                    Some(at) => ask(query, at).await.map(|a| shared.names.answer(query, a)),
+                    None => None,
+                },
+                own => own,
             },
-            own => own,
         };
         if let Some(a) = answer.and_then(|a| fits(query, a)) {
             let _ = udp.write_all(&a).await;
@@ -685,7 +713,7 @@ fn fits(query: &[u8], answer: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// DNS over TCP, for the long answers: every message has its length in front.
-async fn dns_tcp(mut phone: impl AsyncRead + AsyncWrite + Unpin, resolver: SocketAddr, shared: Arc<Shared>) -> std::io::Result<()> {
+async fn dns_tcp(mut phone: impl AsyncRead + AsyncWrite + Unpin, resolver: SocketAddr, shared: Arc<Shared>, client: Client) -> std::io::Result<()> {
     async fn message(io: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
         timeout(Duration::from_secs(10), async {
             let mut m = vec![0; usize::from(io.read_u16().await?)];
@@ -698,7 +726,11 @@ async fn dns_tcp(mut phone: impl AsyncRead + AsyncWrite + Unpin, resolver: Socke
     let mut upstream = None;
     loop {
         let query = message(&mut phone).await?;
-        let answer = match dns_own_answer(&query) {
+        let faulted = dns_fault(&query, &shared, &client).await;
+        if matches!(faulted, Some(None)) {
+            continue; // nothing comes back
+        }
+        let answer = match faulted.flatten().or_else(|| dns_own_answer(&query)) {
             Some(own) => own,
             None => {
                 let resolver = match &mut upstream {
@@ -895,7 +927,7 @@ mod tests {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let to = server.local_addr().unwrap();
         let (mut phone, io) = tokio::io::duplex(4096);
-        tokio::spawn(dns(io, move || Some(to), shared.clone()));
+        tokio::spawn(dns(io, move || Some(to), shared.clone(), Client { source: std::net::Ipv4Addr::LOCALHOST.into(), wireguard_peer: None, port: None }));
         let query = a_query(host);
         phone.write_all(&query).await.unwrap();
         let mut buf = [0; 512];
@@ -1552,7 +1584,7 @@ mod tests {
         let now = Arc::new(Mutex::new(home.local_addr().unwrap()));
         let (mut phone, io) = tokio::io::duplex(4096);
         let set = now.clone();
-        tokio::spawn(dns(io, move || Some(*set.lock().unwrap()), shared("version: 1\n")));
+        tokio::spawn(dns(io, move || Some(*set.lock().unwrap()), shared("version: 1\n"), Client { source: std::net::Ipv4Addr::LOCALHOST.into(), wireguard_peer: None, port: None }));
         // Asked over the same socket all along, as a phone may.
         for (server, answer) in [(&home, 1), (&office, 2)] {
             *now.lock().unwrap() = server.local_addr().unwrap();
@@ -1579,7 +1611,7 @@ mod tests {
         let shared = shared("version: 1\n");
         let resolver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (mut phone, io) = tokio::io::duplex(64 * 1024);
-        tokio::spawn(dns_tcp(io, resolver.local_addr().unwrap(), shared.clone()));
+        tokio::spawn(dns_tcp(io, resolver.local_addr().unwrap(), shared.clone(), Client { source: std::net::Ipv4Addr::LOCALHOST.into(), wireguard_peer: None, port: None }));
         let ask = async |phone: &mut tokio::io::DuplexStream, kind: u8| {
             let q = query(kind);
             phone.write_all(&[&(q.len() as u16).to_be_bytes()[..], &q].concat()).await.unwrap();

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, Between, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Unread, WriteAllowance, climbs, host_matches,
+    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Unread, WriteAllowance, climbs, host_matches,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -212,7 +212,9 @@ impl Window {
 struct Wire {
     id: String,
     arm: u64,
+    /// For a fault of lookups: only `host` and `limits` of it count, and `dns` says the rest.
     unread: Unread,
+    dns: Option<Dns>,
     window: Option<Window>,
     matches: u64,
     hits: u64,
@@ -246,7 +248,12 @@ pub struct Held {
 pub struct UnreadStatus {
     pub id: String,
     pub arm: u64,
-    pub fault: Unread,
+    /// For connections: what is done to them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<Unread>,
+    /// For lookups of a name, in place of `fault`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<Dns>,
     pub matches: u64,
     pub hits: u64,
     /// What it does to the next connection, and that zesty can't see what it breaks.
@@ -887,9 +894,11 @@ impl Engine {
     /// one set of phases. Returns the rule ids.
     pub fn arm_document(&mut self, mut doc: Document, now: Instant) -> Result<Vec<String>, String> {
         let unread = std::mem::take(&mut doc.unread);
+        let dns = std::mem::take(&mut doc.dns);
         let taken = doc.all_rules().filter_map(|r| r.id.clone()).collect::<Vec<_>>();
-        for u in unread.iter().chain(doc.phases.iter().flat_map(|p| &p.unread)) {
-            if let Some(id) = &u.id
+        let named = unread.iter().chain(doc.phases.iter().flat_map(|p| &p.unread)).map(|u| &u.id);
+        for id in named.chain(dns.iter().chain(doc.phases.iter().flat_map(|p| &p.dns)).map(|d| &d.id)) {
+            if let Some(id) = id
                 && (self.rules.iter().any(|r| &r.id == id) || self.wires.iter().any(|w| &w.id == id) || taken.contains(id))
             {
                 return Err(format!("a rule with id {id} is already armed: disarm it first, or choose another id"));
@@ -897,7 +906,8 @@ impl Engine {
         }
         if doc.phases.is_empty() {
             let mut ids = self.arm_all(doc.rules, doc.expect, now)?;
-            ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None)));
+            ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None, None)));
+            ids.extend(dns.into_iter().map(|d| self.arm_dns(d, None)));
             return Ok(ids);
         }
         if self.plan.is_some() {
@@ -907,6 +917,7 @@ impl Engine {
         let windows = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.rules.iter().map(move |_| Some(w.clone())));
         let windows: Vec<Option<Window>> = windows.collect();
         let of_wires: Vec<(Unread, Window)> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.unread.iter().map(move |u| (u.clone(), w.clone()))).collect();
+        let of_lookups: Vec<(Dns, Window)> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.dns.iter().map(move |d| (d.clone(), w.clone()))).collect();
         let of_phases: Vec<Window> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.expect.iter().map(move |_| w.clone())).collect();
         let (mut rules, mut expect) = (Vec::new(), doc.expect);
         for phase in doc.phases {
@@ -924,16 +935,23 @@ impl Engine {
             armed.window = window;
         }
         let mut ids = ids;
-        ids.extend(of_wires.into_iter().map(|(u, w)| self.arm_wire(u, Some(w))));
-        ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None)));
+        ids.extend(of_wires.into_iter().map(|(u, w)| self.arm_wire(u, None, Some(w))));
+        ids.extend(of_lookups.into_iter().map(|(d, w)| self.arm_dns(d, Some(w))));
+        ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None, None)));
+        ids.extend(dns.into_iter().map(|d| self.arm_dns(d, None)));
         self.plan = Some(plan);
         self.list_changed();
         Ok(ids)
     }
 
-    fn arm_wire(&mut self, unread: Unread, window: Option<Window>) -> String {
+    fn arm_dns(&mut self, dns: Dns, window: Option<Window>) -> String {
+        let as_wire = Unread { id: dns.id.clone(), host: dns.name.clone(), limits: dns.limits.clone(), ..Default::default() };
+        self.arm_wire(as_wire, Some(dns), window)
+    }
+
+    fn arm_wire(&mut self, unread: Unread, dns: Option<Dns>, window: Option<Window>) -> String {
         let id = unread.id.clone().unwrap_or_else(|| (1..).map(|n| format!("u{n}")).find(|id| !self.wires.iter().any(|w| &w.id == id) && !self.rules.iter().any(|r| &r.id == id)).unwrap_or_default());
-        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, window, matches: 0, hits: 0, by: None, agent: false });
+        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, window, matches: 0, hits: 0, by: None, agent: false });
         self.list_changed();
         id
     }
@@ -947,14 +965,35 @@ impl Engine {
     /// of them. It counts the connection, and starts the phases' clock if a fault of a phase names its host.
     /// `agents_may_break`: a person lets agents break connections. Without that an agent's `throttle` or `cut` passes a connection by.
     pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant, agents_may_break: bool) -> Option<Held> {
+        let i = self.meets(names, Some(port), now, agents_may_break)?;
+        let w = &self.wires[i];
+        let mut fault = w.unread.clone();
+        self.broke += u64::from(fault.breaks());
+        if let Some(t) = &mut fault.throttle
+            && let Latency::Between(b) = t.latency_ms
+        {
+            t.latency_ms = Latency::Fixed(drawn(self.seed, &w.id, w.hits, b));
+        }
+        Some(Held { id: w.id.clone(), arm: w.arm, fault })
+    }
+
+    /// What a lookup of `name`, asked at `now`, meets. `agents_may_break`: without it an agent's fault for `*` passes it by.
+    pub fn decide_dns(&mut self, name: &str, now: Instant, agents_may_break: bool) -> Option<(String, Dns)> {
+        let i = self.meets(&[name], None, now, agents_may_break)?;
+        let w = &self.wires[i];
+        w.dns.clone().map(|dns| (w.id.clone(), dns))
+    }
+
+    /// The first fault that takes a connection to `names` on `port`, or without a port a lookup of them. It counts it.
+    fn meets(&mut self, names: &[&str], port: Option<u16>, now: Instant, agents_may_break: bool) -> Option<usize> {
         if self.before_reset(now) {
             return None;
         }
-        let meant = |u: &Unread| names.iter().any(|name| u.is_for(name, port));
+        let meant = |w: &Wire| w.dns.is_some() == port.is_none() && names.iter().any(|name| w.unread.is_for(name, port.unwrap_or_default()));
         if let Some(plan) = &mut self.plan
             && run_of(&plan.clock).began.is_none()
         {
-            let named = self.wires.iter().any(|w| w.window.is_some() && meant(&w.unread));
+            let named = self.wires.iter().any(|w| w.window.is_some() && meant(w));
             let starts = plan.start_on.as_ref().map_or(named, |(m, _)| {
                 let only_host = Match { host: m.host.clone(), ..Default::default() } == *m;
                 only_host && m.host.as_deref().is_some_and(|h| names.iter().any(|name| host_matches(h, name)))
@@ -965,7 +1004,7 @@ impl Engine {
         }
         for i in 0..self.wires.len() {
             let w = &self.wires[i];
-            if !meant(&w.unread) || w.agent && w.unread.breaks() && !agents_may_break {
+            if !meant(w) || w.agent && (w.unread.breaks() || w.unread.host == "*") && !agents_may_break {
                 continue;
             }
             let probability = w.unread.limits.probability;
@@ -984,16 +1023,8 @@ impl Engine {
             {
                 continue;
             }
-            let w = &mut self.wires[i];
-            w.hits += 1;
-            let mut fault = w.unread.clone();
-            self.broke += u64::from(fault.breaks());
-            if let Some(t) = &mut fault.throttle
-                && let Latency::Between(b) = t.latency_ms
-            {
-                t.latency_ms = Latency::Fixed(drawn(self.seed, &w.id, w.hits, b));
-            }
-            return Some(Held { id: w.id.clone(), arm: w.arm, fault });
+            self.wires[i].hits += 1;
+            return Some(i);
         }
         None
     }
@@ -1016,8 +1047,22 @@ impl Engine {
             };
             let phase = w.window.as_ref().map_or(String::new(), |x| format!("In phase {}: ", x.name));
             let again = if u.breaks() { " A write on its way may be sent again." } else { "" };
-            let says = format!("{phase}A new connection to {} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.{again}", crate::log::tame(&u.host));
-            UnreadStatus { id: w.id.clone(), arm: w.arm, fault: u.clone(), matches: w.matches, hits: w.hits, says, by: w.by.clone(), agent: w.agent }
+            let host = crate::log::tame(&u.host);
+            let says = match &w.dns {
+                Some(d) => {
+                    let what = match (d.answer, d.delay_ms) {
+                        (Some(Answered::NoSuchHost), _) => "that there is no such host".to_string(),
+                        (Some(Answered::Refused), _) => "with a refusal".to_string(),
+                        (Some(Answered::ServerFailed), _) => "that the server failed".to_string(),
+                        (Some(Answered::None), _) => "with nothing at all".to_string(),
+                        (None, ms) => format!("truly, {} s late", ms.unwrap_or(0) as f64 / 1000.0),
+                    };
+                    format!("{phase}A lookup of {host} is answered {what}. Only phones on WireGuard ask zesty, and connections that are open ask nothing.")
+                }
+                None => format!("{phase}A new connection to {host} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.{again}"),
+            };
+            let (fault, dns) = if w.dns.is_some() { (None, w.dns.clone()) } else { (Some(u.clone()), None) };
+            UnreadStatus { id: w.id.clone(), arm: w.arm, fault, dns, matches: w.matches, hits: w.hits, says, by: w.by.clone(), agent: w.agent }
         };
         self.wires.iter().map(status).collect()
     }
@@ -1026,7 +1071,9 @@ impl Engine {
     pub fn unread_warnings(&self) -> Vec<String> {
         let warning = |w: &Wire| {
             let host = crate::log::tame(&w.unread.host);
-            if w.unread.breaks() {
+            if w.dns.is_some() {
+                format!("{}: only a lookup of {host} meets it, and only by a phone on WireGuard: through a proxy setting an app asks zesty no names. A phone may keep an address for 10 seconds.", w.id)
+            } else if w.unread.breaks() {
                 format!("{}: zesty can't see what this breaks on {host}. A write on its way may be sent again, and reach the server twice.", w.id)
             } else {
                 format!("{}: only new connections to {host} meet it: one that is open is left alone.", w.id)

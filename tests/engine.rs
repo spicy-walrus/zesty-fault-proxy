@@ -1979,3 +1979,26 @@ fn a_cut_without_a_place_to_cut_is_refused() {
         assert!(err.contains(says), "{unread}: {err}");
     }
 }
+
+// --- Faults for lookups ---
+
+#[test]
+fn a_fault_for_lookups_takes_no_connection_and_the_other_way_round() {
+    let (mut e, now) = engine("version: 1\nunread: [{ id: conn, host: pay.test, refuse: true }]\ndns: [{ id: look, name: pay.test, answer: refused, limits: { times: 2 } }, { id: any, name: \"*\", answer: none }]\n");
+    let asked = |e: &mut Engine, name: &str, may| e.decide_dns(name, now, may).map(|(id, _)| id);
+    assert_eq!(e.decide_unread(&["pay.test"], 443, now, false).unwrap().id, "conn");
+    assert_eq!((asked(&mut e, "pay.test", false), asked(&mut e, "pay.test", false)), (Some("look".into()), Some("look".into())));
+    assert_eq!(asked(&mut e, "pay.test", false), Some("any".into()), "used up");
+    e.armed_by(&["any".into()], 0, None, true);
+    assert_eq!((asked(&mut e, "x.test", false), asked(&mut e, "x.test", true)), (None, Some("any".into())));
+    assert!(!e.is_target("pay.test") && e.unread().iter().filter(|u| u.dns.is_some()).count() == 2);
+}
+
+#[test]
+fn a_lookup_starts_the_clock_of_a_phase_that_has_a_fault_for_its_name() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: down, for_ms: 10000, dns: [{ name: pay.test, answer: no-such-host }] }\n");
+    assert!(e.decide_dns("other.test", now, false).is_none() && !e.phases(now).unwrap().started);
+    assert!(e.decide_dns("pay.test", now, false).is_some() && e.phases(now).unwrap().started);
+    assert!(e.decide_dns("pay.test", now + Duration::from_secs(11), false).is_none());
+    assert!(e.unread_warnings()[0].contains("proxy setting"), "{:?}", e.unread_warnings());
+}

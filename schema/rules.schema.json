@@ -54,6 +54,11 @@
       "type": "array",
       "items": { "$ref": "#/$defs/unread" }
     },
+    "dns": {
+      "description": "Faults for the names that phones on WireGuard look up: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/dns" }
+    },
     "start_on": {
       "$ref": "#/$defs/match"
     },
@@ -95,6 +100,27 @@
         }
       }
     },
+    "dns": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["answer"] }, { "required": ["delay_ms"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "name": { "anyOf": [{ "const": "*" }, { "$ref": "#/$defs/hostPattern" }] },
+        "answer": { "enum": ["no-such-host", "refused", "server-failed", "none"] },
+        "delay_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "times": { "type": "integer", "minimum": 1 },
+            "after": { "type": "integer", "minimum": 0 },
+            "probability": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
     "phase": {
       "type": "object",
       "required": ["name"],
@@ -104,6 +130,7 @@
         "for_ms": { "type": "integer", "minimum": 1, "maximum": 86400000 },
         "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
         "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
+        "dns": { "type": "array", "items": { "$ref": "#/$defs/dns" } },
         "expect": { "type": "array", "items": { "$ref": "#/$defs/expectation" } }
       }
     },

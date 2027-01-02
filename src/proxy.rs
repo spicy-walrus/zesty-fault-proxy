@@ -184,6 +184,31 @@ impl Shared {
         sessions.by_instance_mut(session)?.engine.decide_unread(names, port, started, may)
     }
 
+    /// What the faults for lookups do with this question of `client`, which is counted and shown as a flow: the name, and the fault.
+    pub(crate) fn decide_dns(&self, client: &Client, query: &[u8]) -> Option<(String, crate::rules::Dns)> {
+        let name = crate::sniff::dns_qname(query).filter(|n| n.len() <= 253)?;
+        let session = self.pick(client, None);
+        let may = crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
+        let started = Instant::now();
+        let (rule, fault) = self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_dns(&name, started, may)?;
+        let outcome = match fault.answer {
+            Some(crate::rules::Answered::NoSuchHost) => "dns:no-such-host",
+            Some(crate::rules::Answered::Refused) => "dns:refused",
+            Some(crate::rules::Answered::ServerFailed) => "dns:server-failed",
+            Some(crate::rules::Answered::None) => "dns:none",
+            None => "dns:delayed",
+        };
+        // The name is a stranger's word: never as it came into what a terminal shows.
+        let shown = crate::log::tame(&name);
+        self.record(session, NewFlow { host: shown.clone(), outcome: outcome.into(), rule: Some(rule), unread: true, phone: self.own_phone(client, session), ..Default::default() }, started);
+        Some((shown, fault))
+    }
+
+    /// A place among the held, for as long as it is kept.
+    pub(crate) fn hold_place(&self) -> Option<crate::unread::Place<'_>> {
+        crate::unread::Place::take(&self.held)
+    }
+
     /// Whether that fault still holds.
     fn still_holds(&self, session: u64, arm: u64) -> bool {
         self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| s.engine.still_holds(arm, Instant::now())))

@@ -287,6 +287,23 @@ person [lets agents make a phone's line bad](03-mcp.md#what-only-a-person-can-al
 - A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, `throttled`, `failed:cut`, or `abandoned` for one that was held and closed. A slowed or cut one that is over has `passed`: the bytes that went up and down. Bytes that went up may have been a write. `DELETE .../rules/{id}` undoes one; a connection already slowed or cut goes on as it is.
 - The faults are listed as `unread` beside the rules: in the session, its rules, summary and end, by `rules armed` and `rule_list`; `session list` counts them. A verdict of a run that slowed or cut one says so in `unchecked`.
 
+## Faults for lookups
+
+`dns`, beside `rules`, answers a phone's question for a name with something else. **Only for phones on WireGuard:** they ask zesty. Through a proxy setting an app asks no names, and one that brings its own encrypted DNS goes round.
+
+```yaml
+version: 1
+dns:
+  - { name: api.pay.example, answer: no-such-host }   # or refused, server-failed, none
+  - { name: "*.cdn.example.net", delay_ms: 5000 }     # the true answer, late
+```
+
+- `name` is a name, `*.` and a name, or `*`. One of `answer` and `delay_ms`. `none` sends nothing back. The first that fits wins; `limits` count questions, and a phone asks several for one name.
+- zesty gives a phone an address that it may keep for 10 seconds, and its faulted answers carry no SOA record, so they should not be kept. How long a phone or an app keeps either has not been measured. Open connections ask nothing.
+- The fault meets every app of the phone that asks for the name. An agent arms `*` only where a person lets agents make a phone's line bad.
+- `dns` also stands in a phase. A question starts the phases' clock if a phase has a fault for its name.
+- The flow says `dns:no-such-host`, `dns:refused`, `dns:server-failed`, `dns:none` or `dns:delayed`, with `unread: true`. The faults are listed with those for unread connections, with `dns` in place of `fault`, and undone by their id.
+
 ## Expectations
 
 ```yaml
