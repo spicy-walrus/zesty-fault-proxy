@@ -123,7 +123,7 @@ To edit one real answer you have seen: `change_answer`. To give a real answer ag
 
 | Tool | Hints | Purpose |
 |---|---|---|
-| `devices_list` | read-only | [The devices](02-control-api.md#devices) the daemon knows, and what their traffic has shown. It holds serials, peer names and addresses, but not `names`: a phone is often named after its owner |
+| `devices_list` | read-only | [The devices](02-control-api.md#devices) the daemon knows, and what their traffic has shown. It holds serials, peer names and addresses, and `no_preshared_key` for a phone without one, never a key; but not `names`: a phone is often named after its owner |
 | `show` | — | Bring the current session, one `flow` or a `search` up in zesty Studio beside the agent, if its person allows that ([how](02-control-api.md#showing-something-in-zesty-studio)). `listening: 0`: nobody got it |
 | `ca_info` | read-only | The CA's SHA-256 fingerprint. The certificate itself is at `http://fault-proxy.test/` through the proxy, or `zesty-fault-proxy ca export` |
 

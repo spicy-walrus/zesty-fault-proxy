@@ -1458,3 +1458,15 @@ fn rules_armed_lists_the_faults_for_unread_connections() {
         assert!(stderr(&run(&["rules", "armed"])).contains("nothing is armed"));
     });
 }
+
+#[test]
+fn faults_for_unread_hosts_and_lookups_from_the_rules_file_say_that_it_armed_them() {
+    let home = tempfile::tempdir().expect("home");
+    let rules = home.path().join("r.yaml");
+    std::fs::write(&rules, "version: 1\nunread: [{ host: a.test, refuse: true }]\ndns: [{ name: b.test, answer: refused }]\n").expect("write");
+    with_daemon(home.path(), &["--rules", rules.to_str().expect("utf-8")], |run| {
+        let armed = printed(&run(&["rules", "armed", "--json"]));
+        let by: Vec<&serde_json::Value> = armed["unread"].as_array().expect("unread").iter().map(|u| &u["by"]).collect();
+        assert_eq!(by, ["rules file", "rules file"], "{armed}");
+    });
+}

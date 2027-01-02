@@ -5888,6 +5888,12 @@
             ],
             "description": "This phone has not connected since the daemon started, and its settings as saved here lead to an address this machine doesn't have."
           },
+          "no_preshared_key": {
+            "type": [
+              "string"
+            ],
+            "description": "This WireGuard phone was added by a version that gave no preshared key, and goes on without one. How to give it one."
+          },
           "network": {
             "anyOf": [
               {

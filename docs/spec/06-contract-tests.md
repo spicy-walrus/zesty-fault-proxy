@@ -310,3 +310,4 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 171. What is armed on unread connections is listed wherever rules are, and a run that slowed or cut one says so in `unchecked`.
 172. A phone's lookup gets what a `dns` fault names, over UDP and TCP; no connection meets such a fault.
 173. Each unread fault meets a client that speaks first, one that waits for the server, one that leaves and one that rests; a silent connection to an address still reaches a server that speaks first.
+174. Each phone added gets a preshared key of its own, and its tunnel opens with that one only; a phone from before goes on without; `devices` says which has none and never says a key.

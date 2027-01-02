@@ -90,7 +90,7 @@ docker exec zesty zesty-fault-proxy wg peer add phone --endpoint 192.168.1.20
 docker cp zesty:/data/wireguard/phone.conf .
 ```
 
-The first prints a QR code for the WireGuard app. The file holds the same: import it, then delete your copy, as it has the phone's private key. A phone
+The first prints a QR code for the WireGuard app. The file holds the same: import it, then delete your copy, as it has the phone's private keys. A phone
 gets no answer while Docker publishes ports to this computer only; in OrbStack that is a setting.
 
 ### In a dev container
