@@ -2,6 +2,10 @@
 
 Collected while merging. Short and for people; what only we notice doesn't go in.
 
+- A phone on a bad Wi-Fi gets through much better over WireGuard: packets that are lost are sent again far sooner (simulated: 2 MB at 5 % lost in 4 s, before 8).
+
+- When ending a session is answered, its proxy port and declared ports are closed; they could still accept for a moment.
+
 - Appearance has four more moods, Blueberry and Chilli, dark and light, and "Same as the Mac": a light mood and a dark one, as the Mac says. The Dock's icon wears it while the app runs.
 - Faults by time: `phases` in a rules file, on top of its rules, from the app's first request.
 - A slow answer can vary: `latency_ms: { min: 100, max: 300 }`, the same again with the same seed.

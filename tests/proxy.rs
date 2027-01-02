@@ -9247,3 +9247,44 @@ async fn an_expectation_counts_the_connections_of_its_port_refused_ones_too() {
     h.control.ok("POST", "/v1/sessions/db/reset", None).await.unwrap();
     assert_eq!(h.control.ok("POST", "/v1/sessions/db/verify", None).await.unwrap()["expectations"][0]["count"], 0);
 }
+
+// On several threads, as the daemon runs, each with other work to do, and asked from outside them: a task that was only told to
+// stop waits its turn then, and holds its socket until it gets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn when_the_end_of_a_session_is_answered_its_ports_are_closed() {
+    let h = harness("version: 1\n", true).await;
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let busy: Vec<_> = (0..64)
+        .map(|_| {
+            let over = over.clone();
+            tokio::spawn(async move {
+                while !over.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_micros(200));
+                    tokio::task::yield_now().await;
+                }
+            })
+        })
+        .collect();
+    let (control, secret) = (h.control_addr, "test-secret");
+    let asked = tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let client = Client::new(control, secret.into());
+        for n in 0..30 {
+            let body = serde_json::json!({"name": "db", "client": {"port": 0}, "document": "version: 1\nports: [{ name: pg, listen: 0, upstream: 127.0.0.1:1 }]\n"}).to_string();
+            let (status, made) = runtime.block_on(client.call("POST", "/v1/sessions", Some(&body))).unwrap();
+            assert_eq!(status, 201, "{made}");
+            let own = u16::try_from(made["port"].as_u64().unwrap()).unwrap();
+            let declared: u16 = made["ports"][0]["listen"].as_str().unwrap().rsplit(':').next().unwrap().parse().unwrap();
+            runtime.block_on(client.ok("DELETE", "/v1/sessions/db", None)).unwrap();
+            // Taking the number is the proof that nobody listens on it: at once, with nothing waited for.
+            let open: Vec<_> = [("its own proxy port", own), ("a declared port", declared)].into_iter().filter(|(_, port)| std::net::TcpListener::bind(("127.0.0.1", *port)).is_err()).collect();
+            assert!(open.is_empty(), "round {n}: still open after the answer: {open:?}");
+        }
+    })
+    .await;
+    over.store(true, Ordering::SeqCst);
+    for task in busy {
+        let _ = task.await;
+    }
+    asked.unwrap();
+}

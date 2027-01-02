@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use etherparse::{IpNumber, Ipv4Header, TcpHeader};
+use etherparse::{IpNumber, Ipv4Header, TcpHeader, TcpOptionElement};
 use ipstack::{IpStack, IpStackConfig, IpStackStream};
 use libfuzzer_sys::fuzz_target;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
@@ -53,10 +53,11 @@ fn byte_at(offset: u32) -> u8 {
     (offset.wrapping_mul(31) >> 3) as u8
 }
 
-fn segment(flags: u8, seq: u32, ack: u32, window: u16, payload: &[u8]) -> Vec<u8> {
+fn segment(flags: u8, seq: u32, ack: u32, window: u16, payload: &[u8], options: &[TcpOptionElement]) -> Vec<u8> {
     let mut tcp = TcpHeader::new(40000, 443, seq, window);
     (tcp.fin, tcp.syn, tcp.rst, tcp.psh, tcp.ack, tcp.urg) = (flags & 1 != 0, flags & SYN != 0, flags & 4 != 0, flags & 8 != 0, flags & 16 != 0, flags & 32 != 0);
     tcp.acknowledgment_number = ack;
+    tcp.set_options(options).expect("four stretches fit");
     let ip = Ipv4Header::new((tcp.header_len() + payload.len()) as u16, 64, IpNumber::TCP, [10, 0, 0, 2], [192, 0, 2, 1]).expect("short enough");
     tcp.checksum = tcp.calc_checksum_ipv4(&ip, payload).expect("short enough");
     let mut out = Vec::new();
@@ -69,6 +70,8 @@ fn segment(flags: u8, seq: u32, ack: u32, window: u16, payload: &[u8]) -> Vec<u8
 async fn run(input: &[u8]) {
     let (phone, from_phone) = mpsc::unbounded_channel();
     let (to_phone, mut heard) = mpsc::unbounded_channel();
+    // What was looked at while the phone repeated itself is checked with the rest.
+    let back = to_phone.clone();
     let mut stack = IpStack::new(IpStackConfig::default(), Device { from_phone, to_phone });
     let (read_to, mut read) = mpsc::unbounded_channel();
     let accept = tokio::spawn(async move {
@@ -78,6 +81,8 @@ async fn run(input: &[u8]) {
             tokio::spawn(async move {
                 let data: Vec<u8> = (0..SERVED).map(byte_at).collect();
                 let _ = tokio::time::timeout(Duration::from_secs(15), out.write_all(&data)).await;
+                // The app keeps its side open: one that let go would end the connection whatever the phone did.
+                std::future::pending::<()>().await;
             });
             tokio::spawn(async move {
                 let (mut all, mut buf) = (Vec::new(), [0u8; 4096]);
@@ -86,26 +91,63 @@ async fn run(input: &[u8]) {
                     assert!(all.len() <= 1 << 20, "more than was ever sent");
                 }
                 let _ = read_to.send(all);
+                std::future::pending::<()>().await;
             });
         }
     });
     let send = |packet| drop(phone.send(packet));
-    send(segment(SYN, PHONE_FIRST, 0, 65535, &[]));
+    send(segment(SYN, PHONE_FIRST, 0, 65535, &[], &[TcpOptionElement::SelectiveAcknowledgementPermitted]));
     let Some(syn_ack) = heard.recv().await else { return };
     let theirs = u32::from_be_bytes(syn_ack[24..28].try_into().expect("a TCP header")).wrapping_add(1);
     let first = PHONE_FIRST.wrapping_add(1);
-    send(segment(16, first, theirs, 65535, &[]));
+    send(segment(16, first, theirs, 65535, &[], &[]));
     let mut highest = 0u32;
-    // Seven bytes make a segment: flags, where it begins (around the highest so far), length, acknowledgement and window.
-    for op in input.chunks_exact(7).take(64) {
+    // Eight bytes make a segment: flags, where it begins (around the highest so far), length, acknowledgement, window, and how
+    // many stretches it says it has; four more bytes for each of those: where it begins, around `theirs`, and its length.
+    let mut input = input;
+    let (mut last, mut window) = (None, 0);
+    for _ in 0..64 {
+        let Some((op, rest)) = input.split_first_chunk::<8>() else { break };
+        input = rest;
         let offset = highest.saturating_add_signed(i32::from(i16::from_be_bytes([op[1], op[2]])) % 3000);
         let len = u32::from(op[3]) * 6;
         let payload: Vec<u8> = (offset..offset + len).map(byte_at).collect();
         let ack = theirs.wrapping_add(u32::from(op[4]) * 100);
+        let mut blocks = Vec::new();
+        for _ in 0..op[7] % 5 {
+            let Some((b, rest)) = input.split_first_chunk::<4>() else { break };
+            input = rest;
+            let from = theirs.wrapping_add_signed(i32::from(i16::from_be_bytes([b[0], b[1]])));
+            blocks.push((from, from.wrapping_add(u32::from(u16::from_be_bytes([b[2], b[3]])))));
+        }
+        let mut block = blocks.into_iter();
+        let options: Vec<TcpOptionElement> = block.next().map(|first| TcpOptionElement::SelectiveAcknowledgement(first, [block.next(), block.next(), block.next()])).into_iter().collect();
         let flags = op[0] & 0x3f & !SYN;
-        send(segment(flags, first.wrapping_add(offset), ack, u16::from_be_bytes([op[5], op[6]]), &payload));
+        window = u16::from_be_bytes([op[5], op[6]]);
+        send(segment(flags, first.wrapping_add(offset), ack, window, &payload, &options));
         highest = highest.max(offset + len);
+        last = Some((ack, options));
         tokio::task::yield_now().await;
+    }
+    // The phone says the last thing again and again. Whatever it claims to have, the connection ends or falls silent: nothing
+    // is sent to it for ever. (A window of nothing may be asked about for as long as it answers.)
+    if let Some((ack, options)) = last.filter(|_| window > 0) {
+        let again = segment(16, first.wrapping_add(highest), ack, window, &[], &options);
+        let mut kept = Vec::new();
+        for tick in 0..2000 {
+            send(again.clone());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            while let Ok(packet) = heard.try_recv() {
+                let from = 20 + usize::from(packet[32] >> 4) * 4;
+                // Seven timer expiries from one second on, doubling to sixty, are a little over two minutes.
+                assert!(tick < 1600 || packet.len() == from, "still sending after 160 seconds");
+                kept.push(packet);
+                kept.truncate(4096);
+            }
+        }
+        for packet in kept {
+            let _ = back.send(packet);
+        }
     }
     tokio::time::sleep(Duration::from_secs(20)).await;
     accept.abort();

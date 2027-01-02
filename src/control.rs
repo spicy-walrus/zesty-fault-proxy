@@ -805,6 +805,20 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             };
             match ended {
             Ok(mut s) => {
+                // Only told to stop, a task holds its socket until it gets its turn. The answer says that the ports are closed, so it
+                // waits for that, but not for ever: after two seconds it says that it can't tell.
+                let until = tokio::time::Instant::now() + Duration::from_secs(2);
+                let mut open = false;
+                for task in s.listener.iter().chain(s.forwards.iter().map(|(_, task)| task)) {
+                    while !task.is_finished() && tokio::time::Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    open |= !task.is_finished();
+                }
+                let note = match note {
+                    _ if !open => note,
+                    said => Some(said.into_iter().chain(["A port of the session may still be open: look before you use its number again.".to_string()]).collect::<Vec<_>>().join(" ")),
+                };
                 let expectations = s.engine.verify();
                 let mut out = SessionEnded {
                     ended: name.to_string(), passed: crate::engine::passed(&expectations), requests: s.engine.requests(), unchecked: unchecked(&s),
