@@ -87,6 +87,9 @@ struct SavedRule {
 struct SavedCheck {
     name: String,
     r#match: SavedMatch,
+    /// It counted the connections of this port, and `match` says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<String>,
     expected: Count,
     within_ms: Option<u64>,
     count: u64,
@@ -235,7 +238,8 @@ impl Recording {
             .checks()
             .map(|(e, count, agent, passed)| SavedCheck {
                 name: e.name.clone(),
-                r#match: SavedMatch::new(&e.matcher, !e.body_keys.is_empty()),
+                r#match: SavedMatch::new(&e.matcher.clone().unwrap_or_default(), !e.body_keys.is_empty()),
+                port: e.port.clone(),
                 expected: e.count,
                 within_ms: e.within_ms,
                 count,

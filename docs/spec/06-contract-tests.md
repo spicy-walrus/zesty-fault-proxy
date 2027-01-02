@@ -318,3 +318,4 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 176. An upstream beyond this computer, and a port open to the network, open only with a person's allow; the API and agents can't give it.
 177. Each fault on a port meets a client that speaks first, one that waits for the server, one that leaves and one that rests; what a `hang` or `delay_ms` held never goes on once undone.
 178. A fault armed while a connection is open takes it, unless `only: new`; an idle one can be cut or lose what comes next.
+179. An expectation with `port` counts the connections that the app opens to it, refused ones too, in a phase only those begun in it; `run` ends 1 for a retry storm.

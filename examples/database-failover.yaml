@@ -1,0 +1,14 @@
+# Your database goes away for 10 seconds and comes back. Does the app wait between its tries?
+# Point the app at localhost:5433, then: zesty-fault-proxy run database-failover.yaml
+# Ends 0 if it opened at most 20 connections while the database was gone, 1 if it hammered.
+version: 1
+ports:
+  - { name: db, listen: 5433, upstream: 127.0.0.1:5432 }
+phases:
+  - { name: well, for_ms: 10000 }
+  - name: gone
+    for_ms: 10000
+    tcp: [{ port: db, refuse: true }]
+    expect:
+      - { name: no retry storm, port: db, count: { max: 20 } }
+  - { name: back, for_ms: 10000 }

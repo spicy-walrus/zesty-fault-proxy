@@ -409,6 +409,12 @@ async fn connection(mut app: TcpStream, forward: Forward, declared: SocketAddr, 
     let listen = forward.listen.rsplit(':').next().and_then(|p| p.parse().ok());
     let flow = NewFlow { host: forward.name.clone(), port: listen, to: Some(forward.upstream.clone()), unread: true, ..Default::default() };
     let record = |outcome: &str, reason: Option<String>| shared.record(instance, NewFlow { outcome: outcome.into(), reason, ..flow.clone() }, started);
+    // Counted before anything is decided: a retry storm is made of the refused ones.
+    if let Ok(mut sessions) = shared.sessions.lock()
+        && let Some(s) = sessions.by_instance_mut(instance)
+    {
+        s.engine.note_connection(&forward.name, started);
+    }
     // Asked for each connection: an allow that was taken back holds from the next one on.
     if let Err(why) = may(&shared.config.config_dir, declared, &forward.upstream) {
         record("failed:refuse", Some(why));

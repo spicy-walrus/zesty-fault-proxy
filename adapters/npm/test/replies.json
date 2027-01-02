@@ -2175,6 +2175,12 @@
           "passed": {
             "type": "boolean"
           },
+          "port": {
+            "type": [
+              "string"
+            ],
+            "description": "It counts the connections of this port, not requests."
+          },
           "agent": {
             "type": "boolean",
             "description": "An agent added it, over MCP."
@@ -4859,6 +4865,12 @@
           "passed": {
             "type": "boolean"
           },
+          "port": {
+            "type": [
+              "string"
+            ],
+            "description": "It counts the connections of this port, not requests."
+          },
           "agent": {
             "type": "boolean",
             "description": "An agent added it, over MCP."
@@ -5571,6 +5583,12 @@
           "passed": {
             "type": "boolean"
           },
+          "port": {
+            "type": [
+              "string"
+            ],
+            "description": "It counts the connections of this port, not requests."
+          },
           "agent": {
             "type": "boolean",
             "description": "An agent added it, over MCP."
@@ -6043,6 +6061,12 @@
           },
           "match": {
             "$ref": "#/$defs/SavedMatch"
+          },
+          "port": {
+            "type": [
+              "string"
+            ],
+            "description": "It counted the connections of this port, and `match` says nothing."
           },
           "expected": {
             "$ref": "#/$defs/Count"

@@ -9228,3 +9228,22 @@ async fn a_listen_allow_is_for_the_server_it_names() {
         assert_eq!(got, status, "{upstream}: {said}");
     }
 }
+
+#[tokio::test]
+async fn an_expectation_counts_the_connections_of_its_port_refused_ones_too() {
+    let h = harness("version: 1\n", true).await;
+    let (port, _) = faulted(&h, 1, "expect: [{ name: twice, port: pg, count: 2 }, { name: none of the requests, match: {}, count: 0 }]").await;
+    assert_eq!(all_of(&mut dialled(port).await, 300).await.0, 1);
+    arm_port(&h, "{ port: pg, refuse: true }").await;
+    assert!(all_of(&mut dialled(port).await, 1000).await.1);
+    let said = h.control.ok("POST", "/v1/sessions/db/verify", None).await.unwrap();
+    assert!(said["passed"] == true && said["expectations"][0]["count"] == 2 && said["expectations"][0]["port"] == "pg" && said["expectations"][1]["count"] == 0, "{said}");
+    // Added later it counts from then on; for a port that isn't there it is refused.
+    let (status, _) = h.control.call("POST", "/v1/sessions/db/expect", Some(r#"[{"name": "x", "port": "other", "count": 0}]"#)).await.unwrap();
+    assert_eq!(status, 422);
+    for both_or_neither in [r#"[{"name": "x", "port": "pg", "match": {}, "count": 0}]"#, r#"[{"name": "x", "count": 0}]"#] {
+        assert_eq!(h.control.call("POST", "/v1/sessions/db/expect", Some(both_or_neither)).await.unwrap().0, 422, "{both_or_neither}");
+    }
+    h.control.ok("POST", "/v1/sessions/db/reset", None).await.unwrap();
+    assert_eq!(h.control.ok("POST", "/v1/sessions/db/verify", None).await.unwrap()["expectations"][0]["count"], 0);
+}

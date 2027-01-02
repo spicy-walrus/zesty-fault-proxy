@@ -1498,3 +1498,54 @@ fn a_daemon_opens_the_ports_of_its_rules_file_and_the_ports_command_allows_and_t
         assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "listen 0.0.0.0:5433 -> db.internal:5432\n");
     });
 }
+
+/// An app on a port, from `first` on: one connection that it keeps, and when it breaks another after `pause`.
+fn app_that_reconnects(port: u16, first: std::time::Duration, pause: std::time::Duration, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let stopped = || stop.load(std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(first);
+        while !stopped() {
+            if let Ok(mut sock) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(100)));
+                let mut byte = [0; 16];
+                while !stopped() {
+                    match sock.read(&mut byte) {
+                        Ok(1..) => {}
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                        _ => break,
+                    }
+                }
+            }
+            std::thread::sleep(pause);
+        }
+    })
+}
+
+#[test]
+fn a_failover_file_ends_0_for_an_app_that_waits_between_tries_and_1_for_one_that_hammers() {
+    let home = tempfile::tempdir().expect("home");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let upstream = server.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        while let Ok((sock, _)) = server.accept() {
+            kept.push(sock);
+        }
+    });
+    for (pause_ms, code, said) in [(700, 0, "ok     no retry storm"), (10, 1, "failed no retry storm")] {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("address").port();
+        let file = home.path().join("failover.yaml");
+        std::fs::write(&file, format!("version: 1\nports: [{{ name: db, listen: {free}, upstream: 127.0.0.1:{upstream} }}]\nphases:\n  - {{ name: well, for_ms: 1500 }}\n  - name: gone\n    for_ms: 2000\n    tcp: [{{ port: db, refuse: true }}]\n    expect: [{{ name: no retry storm, port: db, count: {{ min: 1, max: 5 }} }}]\n  - {{ name: back, for_ms: 1500 }}\n")).expect("write");
+        with_daemon(home.path(), &[], |run| {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            // The app starts a second after `run` does.
+            let app = app_that_reconnects(free, std::time::Duration::from_secs(1), std::time::Duration::from_millis(pause_ms), stop.clone());
+            let out = run(&["run", file.to_str().expect("utf-8")]);
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            app.join().expect("app");
+            let told = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.code() == Some(code) && told.contains(said) && told.contains("connections") && told.contains(&format!("port db on 127.0.0.1:{free}")), "{pause_ms}: {:?}\n{told}\n{}", out.status.code(), stderr(&out));
+        });
+    }
+}

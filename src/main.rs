@@ -1890,7 +1890,12 @@ async fn run_phases(c: &Client, session: &str, file: &std::path::Path, port: u16
     // Left out when there are none.
     made["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).for_each(|w| eprintln!("WARNING: {}", fault_proxy::says::plain(w)));
     let port = made["port"].as_u64().context("the session's port isn't known: the daemon doesn't say")?;
-    println!("session {name}, proxy port {port}. Waiting for the app's first request.");
+    let ports = made["ports"].as_array().into_iter().flatten().collect::<Vec<_>>();
+    for p in &ports {
+        let its = |key: &str| p[key].as_str().map(fault_proxy::says::plain).context("where a port of the session is isn't known: the daemon doesn't say");
+        println!("port {} on {} -> {}", its("name")?, its("listen")?, its("upstream")?);
+    }
+    println!("session {name}, proxy port {port}. Waiting for the app's first {}.", if ports.is_empty() { "request" } else { "request or connection" });
     let path = format!("/v1/sessions/{name}");
     let watched = tokio::select! {
         watched = watch_phases(c, &path, start_timeout) => watched,
@@ -1909,7 +1914,7 @@ async fn run_phases(c: &Client, session: &str, file: &std::path::Path, port: u16
     let checks = client::list(&ended, "expectations", "what was checked")?;
     for check in checks {
         let (what, passed) = (check["name"].as_str().context("which expectation it is isn't known")?, check["passed"].as_bool().context("whether it passed isn't known")?);
-        let why = if check["never_began"] == true { "its phase never began".into() } else { format!("{} requests", check["count"].as_u64().context("how often it matched isn't known")?) };
+        let why = if check["never_began"] == true { "its phase never began".into() } else { format!("{} {}", check["count"].as_u64().context("how often it matched isn't known")?, if check["port"].is_string() { "connections" } else { "requests" }) };
         println!("{} {}: {why}", if passed { "ok    " } else { "failed" }, fault_proxy::says::plain(what));
     }
     ended["unchecked"].as_str().iter().for_each(|w| eprintln!("{}", fault_proxy::says::plain(w)));
