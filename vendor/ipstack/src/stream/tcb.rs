@@ -82,6 +82,8 @@ pub(crate) struct Tcb {
     inflight_fin: Option<InflightFin>,
     persist_probe: Option<PersistProbe>,
     recovery: Option<Recovery>,
+    /// Both sides said on their SYN that the peer may acknowledge stretches beyond a gap (RFC 2018).
+    selective: bool,
     /// The shortest round trip seen, from the SYN|ACK and segments sent once.
     min_rtt: Option<Duration>,
     time_wait_deadline: Option<tokio::time::Instant>,
@@ -159,6 +161,7 @@ impl Tcb {
             inflight_fin: None,
             persist_probe: None,
             recovery: None,
+            selective: false,
             min_rtt: None,
             time_wait_deadline: None,
             unordered_packets: BTreeMap::new(),
@@ -217,6 +220,10 @@ impl Tcb {
     }
 
     pub fn is_duplicate_ack_threshold_reached(&self) -> bool {
+        // A peer that says which stretches it has is repaired by those (`resend_for_stretches`), not by counting.
+        if self.inflight_packets.values().any(|p| p.sacked) {
+            return false;
+        }
         // Fewer than four in flight can't give three duplicates: then one for each that followed the first is enough (RFC 5827).
         let enough = match self.inflight_packets.len() {
             n @ 2..4 => (n - 1).min(self.max_count_for_dup_ack),
@@ -651,6 +658,41 @@ impl Tcb {
         (self.rtt, self.current_rto) = (None, self.rto);
     }
 
+    pub(crate) fn set_selective(&mut self) {
+        self.selective = true;
+    }
+
+    pub(crate) fn is_selective(&self) -> bool {
+        self.selective
+    }
+
+    /// Notes the stretches that the peer says it has, and gives back what is to be sent again at once: every segment that it
+    /// hasn't, with enough that it has after it to count as lost (RFC 6675 §4), and not sent again within the last round trip.
+    pub(crate) fn resend_for_stretches(&mut self, stretches: &[(SeqNum, SeqNum)]) -> Vec<InflightPacket> {
+        if !self.selective || self.send_window == 0 {
+            return Vec::new();
+        }
+        for packet in self.inflight_packets.values_mut() {
+            let end = packet.seq + packet.payload.len() as u32;
+            packet.sacked |= stretches.iter().any(|&(from, to)| from <= packet.seq && end <= to);
+        }
+        // Fewer after it than three can't be, at the end of what is in flight: then one for each that followed (RFC 5827).
+        let enough = self.max_count_for_dup_ack.min(self.inflight_packets.len().saturating_sub(1).max(1));
+        let round_trip = self.rtt.map_or(self.current_rto, |(srtt, _)| srtt + srtt / 4);
+        let mut after = self.inflight_packets.values().filter(|p| p.sacked).count();
+        let mut lost = Vec::new();
+        for packet in self.inflight_packets.values_mut() {
+            if packet.sacked {
+                after -= 1;
+            } else if after >= enough && (packet.retransmit_count == 0 || packet.send_time.elapsed() > round_trip) {
+                packet.count_resend();
+                packet.send_time = tokio::time::Instant::now();
+                lost.push(packet.clone());
+            }
+        }
+        lost
+    }
+
     pub(crate) fn arm_inflight_syn(&mut self, seq: SeqNum) {
         self.inflight_syn = Some(InflightSyn {
             seq,
@@ -932,7 +974,7 @@ impl Tcb {
             if lost.len() == recovery.per_ack || packet.seq >= recovery.until {
                 break;
             }
-            if packet.seq >= recovery.next {
+            if packet.seq >= recovery.next && !packet.sacked {
                 packet.count_resend();
                 packet.send_time = tokio::time::Instant::now();
                 recovery.next = packet.seq + packet.payload.len() as u32;
@@ -1035,6 +1077,8 @@ pub struct InflightPacket {
     pub send_time: tokio::time::Instant,
     /// When it was sent, and once it was resent, when that was done first. `send_time` moves with the timer.
     sent_at: tokio::time::Instant,
+    /// The peer has it, though something before it is missing.
+    sacked: bool,
     pub retransmit_count: usize,
     unanswered_probes: usize,
     window_opened: bool,
@@ -1048,6 +1092,7 @@ impl InflightPacket {
             payload,
             send_time: tokio::time::Instant::now(),
             sent_at: tokio::time::Instant::now(),
+            sacked: false,
             retransmit_count: 0,
             unanswered_probes: 0,
             window_opened: false,
@@ -1316,6 +1361,24 @@ mod tests {
             };
             assert_eq!([enough - 1, enough].map(reached), [false, true], "{flight}");
         }
+    }
+
+    /// Every hole that has three segments beyond it goes again at once, once for a round trip, and what the peer has never.
+    #[tokio::test(start_paused = true)]
+    async fn test_the_stretches_a_peer_has_name_every_hole_at_once() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.set_selective();
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        let first = tcb.get_seq();
+        (0..8).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        let at = |n: u32| first + n * 100;
+        let has = [(at(1), at(2)), (at(3), at(8))];
+        let resent = |tcb: &mut Tcb| tcb.resend_for_stretches(&has).iter().map(|p| p.seq).collect::<Vec<_>>();
+        assert_eq!(resent(&mut tcb), [at(0), at(2)]);
+        assert!(resent(&mut tcb).is_empty(), "its copy may still be on the way");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(resent(&mut tcb), [at(0), at(2)]);
+        assert!(!tcb.is_duplicate_ack_threshold_reached());
     }
 
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.

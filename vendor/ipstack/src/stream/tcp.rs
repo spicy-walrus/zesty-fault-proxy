@@ -237,6 +237,13 @@ impl IpStackTcpStream {
         }) {
             tcb.set_peer_mss(mss);
         }
+        if tcp
+            .options_iterator()
+            .flatten()
+            .any(|option| option == TcpOptionElement::SelectiveAcknowledgementPermitted)
+        {
+            tcb.set_selective();
+        }
 
         let (stream_sender, stream_receiver) = tokio::sync::mpsc::unbounded_channel::<NetworkPacket>();
         let data_channel_len = config.read_buffer_size.div_ceil(READ_CHUNK).max(1);
@@ -1016,6 +1023,38 @@ async fn tcp_main_logic_loop(
             }
         }
 
+        // Also on an ACK that acknowledges nothing new: those say what is beyond the gap.
+        if !is_old_ack {
+            let stretches: Vec<(SeqNum, SeqNum)> = tcp_header
+                .options_iterator()
+                .flatten()
+                .filter_map(|option| match option {
+                    TcpOptionElement::SelectiveAcknowledgement(first, rest) => {
+                        Some(std::iter::once(first).chain(rest.into_iter().flatten()))
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .map(|(from, to)| (SeqNum(from), SeqNum(to)))
+                .collect();
+            let lost = if stretches.is_empty() {
+                Vec::new()
+            } else {
+                tcb.resend_for_stretches(&stretches)
+            };
+            for packet in lost {
+                write_packet_to_device(
+                    &up_packet_sender,
+                    network_tuple,
+                    &tcb,
+                    None,
+                    TcpFlags::ACK | TcpFlags::PSH,
+                    Some(packet.seq),
+                    Some(packet.payload),
+                )?;
+            }
+        }
+
         let pkt_type = tcb.check_pkt_type(tcp_header, &payload);
 
         let (state, seq, ack) = { (tcb.get_state(), tcb.get_seq(), tcb.get_ack()) };
@@ -1427,6 +1466,9 @@ pub(crate) fn write_packet_to_device(
         && let Some(shift) = tcb.get_recv_window_shift()
     {
         tcp_options.push(TcpOptionElement::WindowScale(shift));
+    }
+    if flags.contains(TcpFlags::SYN) && tcb.is_selective() {
+        tcp_options.push(TcpOptionElement::SelectiveAcknowledgementPermitted);
     }
     let calc = |ip_header_len: usize, tcp_header_len: usize| tcb.calculate_payload_max_len(ip_header_len, tcp_header_len);
     let packet = create_raw_packet(
