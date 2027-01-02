@@ -306,6 +306,8 @@ A secret under any other name stays visible. So does one inside a longer string,
 
 **Phases** ([01](01-rules.md#phases)) are armed with their document. `GET /v1/sessions/{id}`, `/summary` and the session's end carry `phases`; `GET /v1/sessions` carries `phase` and `phase_left_ms`; health lists the feature `phases`. `POST /v1/sessions/{id}/phase/next` → `{phases, note?}`; 409 without phases, after the last, and for an agent where [01](01-rules.md#phases) says so.
 
+**Faults for unread connections** ([01](01-rules.md#hosts-that-arent-read)) are armed with their document and undone by their id. `GET /v1/sessions/{id}`, `/rules`, `/summary` and the session's end carry `unread` when there are any; `GET /v1/sessions` carries `unread_faults`.
+
 ## Flows and evidence
 
 | Method | Path | Purpose |

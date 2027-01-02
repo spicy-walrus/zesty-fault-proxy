@@ -601,6 +601,10 @@ export interface SessionInfo {
   phase?: string;
   phase_left_ms?: number;
   /**
+   * Faults for connections that nobody reads, which `rules` and `armed` don't count. Absent without any.
+   */
+  unread_faults?: number;
+  /**
    * The hosts it reads, `*.example.com` for all below one: its targets, or without any those that its rules name.
    */
   hosts: string[];
@@ -661,6 +665,7 @@ export interface SessionReply {
   capture_bodies: boolean;
   run_id?: string;
   phases?: Phases | null;
+  unread?: UnreadStatus[];
 }
 export interface RuleStatus {
   id: string;
@@ -753,8 +758,73 @@ export interface PhaseState {
    */
   requests: number;
 }
+/**
+ * A fault for unread connections and where it stands.
+ */
+export interface UnreadStatus {
+  id: string;
+  arm: number;
+  fault: Unread;
+  matches: number;
+  hits: number;
+  /**
+   * What it does to the next connection, and that zesty can't see what it breaks.
+   */
+  says: string;
+  by?: string;
+  agent?: boolean;
+}
+/**
+ * A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`.
+ */
+export interface Unread {
+  id?: string;
+  /**
+   * A name, `*.` and a name, an address, or `*` for every host that isn't read.
+   */
+  host: string;
+  port?: number;
+  /**
+   * Closed before anything goes on.
+   */
+  refuse?: boolean;
+  /**
+   * Held, never connected, until the app gives up.
+   */
+  hang?: boolean;
+  /**
+   * Connected this long after it came.
+   */
+  delay_ms?: number;
+  /**
+   * Slowed, as it says. It can make an app send a write again.
+   */
+  throttle?: Throttle | null;
+  /**
+   * Broken off. It can make an app send a write again.
+   */
+  cut?: Cut | null;
+  limits: Limits;
+}
+/**
+ * Where a `cut` breaks an unread connection: one or both, whichever comes first.
+ */
+export interface Cut {
+  /**
+   * This long after it was connected.
+   */
+  after_ms?: number;
+  /**
+   * At the first byte of the server's beyond this many.
+   */
+  after_bytes?: number;
+}
 export interface RulesReply {
   rules: ArmedRule[];
+  /**
+   * Faults for connections that nobody reads.
+   */
+  unread?: UnreadStatus[];
 }
 export interface ArmedRule {
   id: string;
@@ -959,6 +1029,7 @@ export interface SessionEnded {
   rules: RuleStatus[];
   expectations: ExpectationResult[];
   phases?: Phases | null;
+  unread?: UnreadStatus[];
   /**
    * What can reach the real API now: writes to hosts that nothing reads any more, and those that the app's next session lets through.
    */

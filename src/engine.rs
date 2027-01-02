@@ -625,6 +625,8 @@ pub struct Engine {
     came: [u64; 2],
     /// WebSockets over which the app sent something in this run: no expectation sees that.
     pub(crate) talked: u64,
+    /// Unread connections that a `throttle` or a `cut` met in this run.
+    broke: u64,
 }
 
 /// Requests kept for `wait`.
@@ -802,6 +804,7 @@ impl Engine {
             reset_at: None,
             came: [0; 2],
             talked: 0,
+            broke: 0,
             seed,
             rng: SplitMix64(seed),
             write_block: true,
@@ -984,6 +987,7 @@ impl Engine {
             let w = &mut self.wires[i];
             w.hits += 1;
             let mut fault = w.unread.clone();
+            self.broke += u64::from(fault.breaks());
             if let Some(t) = &mut fault.throttle
                 && let Latency::Between(b) = t.latency_ms
             {
@@ -1918,7 +1922,9 @@ impl Engine {
 
     /// What a verdict says nothing of, though the app may have written something: a check for no payment passes all the same.
     pub fn unchecked(&self) -> Option<String> {
-        (self.talked > 0).then(|| format!("The app sent messages over {} allowed WebSocket{}, and no expectation checks those.", self.talked, if self.talked == 1 { "" } else { "s" }))
+        let talked = (self.talked > 0).then(|| format!("The app sent messages over {} allowed WebSocket{}, and no expectation checks those.", self.talked, if self.talked == 1 { "" } else { "s" }));
+        let broke = (self.broke > 0).then(|| format!("This run slowed or cut {} connection{} that zesty can't read: whether a write was on its way, or went twice, it can't say.", self.broke, if self.broke == 1 { "" } else { "s" }));
+        talked.into_iter().chain(broke).reduce(|a, b| format!("{a} {b}"))
     }
 
     /// How many recorded requests match `m` now.
@@ -1935,6 +1941,7 @@ impl Engine {
         self.rules_rev = crate::flows::next_change();
         self.came = [0; 2];
         self.talked = 0;
+        self.broke = 0;
         self.rng = SplitMix64(self.seed);
         self.seen.clear();
         self.openings.clear();

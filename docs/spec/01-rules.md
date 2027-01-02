@@ -285,6 +285,7 @@ person [lets agents make a phone's line bad](03-mcp.md#what-only-a-person-can-al
 - **It protects nothing:** writes to these hosts go through, as they do without it.
 - `unread` also stands in a phase. A connection starts the phases' clock if a phase has a fault for its host, or `start_on` is a `host` alone that fits.
 - A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, `throttled`, `failed:cut`, or `abandoned` for one that was held and closed. A slowed or cut one that is over has `passed`: the bytes that went up and down. Bytes that went up may have been a write. `DELETE .../rules/{id}` undoes one; a connection already slowed or cut goes on as it is.
+- The faults are listed as `unread` beside the rules: in the session, its rules, summary and end, by `rules armed` and `rule_list`; `session list` counts them. A verdict of a run that slowed or cut one says so in `unchecked`.
 
 ## Expectations
 

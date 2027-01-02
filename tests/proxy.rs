@@ -8498,3 +8498,30 @@ async fn an_agent_breaks_no_unread_connection_unless_a_person_lets_it() {
     assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"));
     assert_eq!(next(&mut sock, 300).await, None, "and stays open");
 }
+
+#[tokio::test]
+async fn what_is_armed_on_unread_connections_shows_wherever_rules_do_and_a_verdict_says_that_one_was_broken() {
+    let (port, _, _) = counting().await;
+    let h = harness("version: 1\n", true).await;
+    let doc = format!("version: 1\nunread: [{{ id: c, host: localhost, port: {port}, cut: {{ after_bytes: 0 }} }}]\nexpect: [{{ name: none, match: {{ path: /x }}, count: 0 }}]\n");
+    h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&doc)).await.unwrap();
+    assert!(h.control.ok("POST", "/v1/sessions/default/verify", None).await.unwrap().get("unchecked").is_none());
+    let (_, mut sock) = tunnel(&h, &format!("localhost:{port}"), b"hello").await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "cut");
+    for path in ["/v1/sessions/default", "/v1/sessions/default/rules", "/v1/sessions/default/summary"] {
+        let told = h.control.ok("GET", path, None).await.unwrap();
+        assert!(told["unread"][0]["id"] == "c" && told["unread"][0]["says"].as_str().unwrap().contains("can't see what it breaks") && told["unread"][0]["hits"] == 1, "{path}: {told}");
+    }
+    let listed = h.control.ok("GET", "/v1/sessions", None).await.unwrap();
+    assert_eq!(listed["sessions"][0]["unread_faults"], 1, "{listed}");
+    let mut agent = Agent::new(&h).await;
+    for tool in ["rule_list", "status"] {
+        let told = agent.call(tool, serde_json::json!({})).await.unwrap().to_string();
+        assert!(told.contains("can't see what it breaks"), "{tool}: {told}");
+    }
+    let verdict = h.control.ok("POST", "/v1/sessions/default/verify", None).await.unwrap();
+    assert!(verdict["unchecked"].as_str().unwrap().contains("slowed or cut 1 connection that zesty can't read"), "{verdict}");
+    h.control.ok("POST", "/v1/sessions", Some(r#"{"name": "lane", "document": "version: 1\nunread: [{ host: a.test, refuse: true }]\n"}"#)).await.unwrap();
+    let ended = h.control.ok("DELETE", "/v1/sessions/lane", None).await.unwrap();
+    assert_eq!(ended["unread"][0]["fault"]["host"], "a.test", "{ended}");
+}

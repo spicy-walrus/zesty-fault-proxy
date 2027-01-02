@@ -1835,6 +1835,14 @@
             "format": "uint64",
             "minimum": 0
           },
+          "unread_faults": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint",
+            "minimum": 0,
+            "description": "Faults for connections that nobody reads, which `rules` and `armed` don't count. Absent without any."
+          },
           "hosts": {
             "type": "array",
             "items": {
@@ -2004,6 +2012,12 @@
             "type": "null"
           }
         ]
+      },
+      "unread": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/UnreadStatus"
+        }
       }
     },
     "required": [
@@ -2263,6 +2277,247 @@
           "name",
           "requests"
         ]
+      },
+      "UnreadStatus": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "arm": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "fault": {
+            "$ref": "#/$defs/Unread"
+          },
+          "matches": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "hits": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "says": {
+            "type": "string",
+            "description": "What it does to the next connection, and that zesty can't see what it breaks."
+          },
+          "by": {
+            "type": [
+              "string"
+            ]
+          },
+          "agent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "arm",
+          "fault",
+          "matches",
+          "hits",
+          "says"
+        ],
+        "description": "A fault for unread connections and where it stands."
+      },
+      "Unread": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "host": {
+            "type": "string",
+            "description": "A name, `*.` and a name, an address, or `*` for every host that isn't read."
+          },
+          "port": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "refuse": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Closed before anything goes on."
+          },
+          "hang": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Held, never connected, until the app gives up."
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Connected this long after it came."
+          },
+          "throttle": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Throttle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slowed, as it says. It can make an app send a write again."
+          },
+          "cut": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Cut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Broken off. It can make an app send a write again."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "host",
+          "limits"
+        ],
+        "description": "A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`."
+      },
+      "Throttle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "down_kbps": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "up_kbps": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "latency_ms": {
+            "$ref": "#/$defs/Latency",
+            "default": 0
+          }
+        },
+        "required": [
+          "latency_ms"
+        ]
+      },
+      "Latency": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/$defs/Between"
+          }
+        ],
+        "description": "A wait: always the same, or another one each time, evenly spread from `min` to `max`."
+      },
+      "Between": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "min": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "Cut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "This long after it was connected."
+          },
+          "after_bytes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "At the first byte of the server's beyond this many."
+          }
+        },
+        "description": "Where a `cut` breaks an unread connection: one or both, whichever comes first."
+      },
+      "Limits": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "times": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "after": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "default": 0
+          },
+          "probability": {
+            "type": [
+              "number"
+            ],
+            "format": "double"
+          },
+          "window_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "after"
+        ]
       }
     }
   },
@@ -2274,6 +2529,13 @@
         "items": {
           "$ref": "#/$defs/ArmedRule"
         }
+      },
+      "unread": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/UnreadStatus"
+        },
+        "description": "Faults for connections that nobody reads."
       }
     },
     "required": [
@@ -2979,6 +3241,152 @@
         "required": [
           "after"
         ]
+      },
+      "UnreadStatus": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "arm": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "fault": {
+            "$ref": "#/$defs/Unread"
+          },
+          "matches": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "hits": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "says": {
+            "type": "string",
+            "description": "What it does to the next connection, and that zesty can't see what it breaks."
+          },
+          "by": {
+            "type": [
+              "string"
+            ]
+          },
+          "agent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "arm",
+          "fault",
+          "matches",
+          "hits",
+          "says"
+        ],
+        "description": "A fault for unread connections and where it stands."
+      },
+      "Unread": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "host": {
+            "type": "string",
+            "description": "A name, `*.` and a name, an address, or `*` for every host that isn't read."
+          },
+          "port": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "refuse": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Closed before anything goes on."
+          },
+          "hang": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Held, never connected, until the app gives up."
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Connected this long after it came."
+          },
+          "throttle": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Throttle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slowed, as it says. It can make an app send a write again."
+          },
+          "cut": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Cut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Broken off. It can make an app send a write again."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "host",
+          "limits"
+        ],
+        "description": "A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`."
+      },
+      "Cut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "This long after it was connected."
+          },
+          "after_bytes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "At the first byte of the server's beyond this many."
+          }
+        },
+        "description": "Where a `cut` breaks an unread connection: one or both, whichever comes first."
       }
     }
   },
@@ -3758,6 +4166,12 @@
           }
         ]
       },
+      "unread": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/UnreadStatus"
+        }
+      },
       "note": {
         "type": [
           "string"
@@ -4032,6 +4446,247 @@
         "required": [
           "name",
           "requests"
+        ]
+      },
+      "UnreadStatus": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "arm": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "fault": {
+            "$ref": "#/$defs/Unread"
+          },
+          "matches": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "hits": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "says": {
+            "type": "string",
+            "description": "What it does to the next connection, and that zesty can't see what it breaks."
+          },
+          "by": {
+            "type": [
+              "string"
+            ]
+          },
+          "agent": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "arm",
+          "fault",
+          "matches",
+          "hits",
+          "says"
+        ],
+        "description": "A fault for unread connections and where it stands."
+      },
+      "Unread": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "host": {
+            "type": "string",
+            "description": "A name, `*.` and a name, an address, or `*` for every host that isn't read."
+          },
+          "port": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "refuse": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Closed before anything goes on."
+          },
+          "hang": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Held, never connected, until the app gives up."
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Connected this long after it came."
+          },
+          "throttle": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Throttle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Slowed, as it says. It can make an app send a write again."
+          },
+          "cut": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Cut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Broken off. It can make an app send a write again."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "host",
+          "limits"
+        ],
+        "description": "A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`."
+      },
+      "Throttle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "down_kbps": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "up_kbps": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "latency_ms": {
+            "$ref": "#/$defs/Latency",
+            "default": 0
+          }
+        },
+        "required": [
+          "latency_ms"
+        ]
+      },
+      "Latency": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          {
+            "$ref": "#/$defs/Between"
+          }
+        ],
+        "description": "A wait: always the same, or another one each time, evenly spread from `min` to `max`."
+      },
+      "Between": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "min": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "max": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "min",
+          "max"
+        ]
+      },
+      "Cut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "This long after it was connected."
+          },
+          "after_bytes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "At the first byte of the server's beyond this many."
+          }
+        },
+        "description": "Where a `cut` breaks an unread connection: one or both, whichever comes first."
+      },
+      "Limits": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "times": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "after": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "default": 0
+          },
+          "probability": {
+            "type": [
+              "number"
+            ],
+            "format": "double"
+          },
+          "window_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "after"
         ]
       },
       "RunReceipt": {

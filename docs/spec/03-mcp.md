@@ -74,6 +74,10 @@ Client config example (Claude Code / Codex):
 | `rules_lint` | read-only | Validate a rules document given as text: its problems, or valid with rule and expectation counts, and `warnings`. With problems, or for an empty document, also `format`: a document that shows all there is |
 | `rules_explain` | read-only | Which rule would handle a request, and why the others don't (the failing part of each match, the write policy, whether the host is decrypted). For `{flow}`: a [flow already seen](02-control-api.md#dry-run-of-a-flow), by the rules armed now. For `{document, method, url, headers?, body?}`: offline, by that document |
 
+### Unread connections
+
+`rule_list` and `status` also give `unread`: the [faults for connections that nobody reads](01-rules.md#hosts-that-arent-read), each with what it does. `rule_disarm` undoes one that an agent made.
+
 ### Fault shortcuts
 
 Each builds a rule, arms it, and returns its `id` and a summary of what was armed. All take `path` (`{id}` for one

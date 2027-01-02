@@ -173,6 +173,8 @@ pub struct SessionEnded {
     expectations: Vec<crate::engine::ExpectationResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     phases: Option<crate::engine::Phases>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<crate::engine::UnreadStatus>,
     /// What can reach the real API now: writes to hosts that nothing reads any more, and those that the app's next session lets through.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
@@ -218,6 +220,8 @@ pub struct SessionReply {
     run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     phases: Option<crate::engine::Phases>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<crate::engine::UnreadStatus>,
 }
 
 /// What a session reads, once a target was added or taken away.
@@ -247,6 +251,9 @@ struct AddTarget {
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct RulesReply {
     rules: Vec<crate::shown::ArmedRule>,
+    /// Faults for connections that nobody reads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<crate::engine::UnreadStatus>,
 }
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -785,7 +792,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 let expectations = s.engine.verify();
                 let mut out = SessionEnded {
                     ended: name.to_string(), passed: crate::engine::passed(&expectations), requests: s.engine.requests(), unchecked: unchecked(&s),
-                    flows: s.flows.summary(), rules: s.engine.rules(), expectations, phases: s.engine.phases(now),
+                    flows: s.flows.summary(), rules: s.engine.rules(), expectations, phases: s.engine.phases(now), unread: s.engine.unread(),
                     note, har: None, run: None,
                 };
                 if query_param(&query, "har").as_deref() == Some("1") {
@@ -820,6 +827,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 capture_bodies: s.capturing(),
                 run_id: s.engine.recording.as_ref().map(|r| r.id.clone()),
                 phases: s.engine.phases(now),
+                unread: s.engine.unread(),
             }))
         }
         (&Method::POST, ["v1", "sessions", name, "network"]) => {
@@ -901,7 +909,8 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 let s = session!(g, name);
                 (s.engine.armed_rules(), s.redact.clone())
             };
-            reply(StatusCode::OK, json!(RulesReply { rules: crate::shown::rules(rules, &keys) }))
+            let unread = { let mut g = sessions!(); session!(g, name).engine.unread() };
+            reply(StatusCode::OK, json!(RulesReply { rules: crate::shown::rules(rules, &keys), unread }))
         }
         (&Method::POST, ["v1", "sessions", name, "rules"]) => {
             let raw: Value = match serde_json::from_slice(&body) {
@@ -1353,6 +1362,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             let mut out = json!({"session": name, "flows": s.flows.summary(), "rules": s.engine.rules(), "expectations": s.engine.verify()});
             unchecked(s).into_iter().for_each(|said| out["unchecked"] = said.into());
             s.engine.phases(now).into_iter().for_each(|phases| out["phases"] = json!(phases));
+            Some(s.engine.unread()).filter(|u| !u.is_empty()).into_iter().for_each(|unread| out["unread"] = json!(unread));
             reply(StatusCode::OK, out)
         }
         (&Method::POST, ["v1", "sessions", name, "mark"]) => {
