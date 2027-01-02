@@ -16,6 +16,9 @@ pub(super) const RTO: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Ceiling on the backed-off retransmission timeout; RFC 6298 §2.5 permits one of at least 60 seconds
 const MAX_RTO: std::time::Duration = std::time::Duration::from_secs(60);
+/// The shortest timeout that a measured round trip gives. RFC 6298 §2.4 says one second SHOULD be the least; Linux takes 200 ms,
+/// and so does this: on a line that loses packets a whole second for each loss is most of the time.
+const MIN_RTO: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// R2, the transmission count at which the connection closes. Seven reaches 123 seconds against
 /// RFC 9293 §3.8.3's SHLD-11 of at least 100.
@@ -96,6 +99,8 @@ pub(crate) struct Tcb {
     /// RFC 6298 §2's round-trip estimator is absent, so this starts at the configured timeout and
     /// returns to it rather than being recomputed from a measurement.
     current_rto: std::time::Duration,
+    /// The smoothed round trip and its variation (RFC 6298 §2), once one was measured.
+    rtt: Option<(std::time::Duration, std::time::Duration)>,
     max_retransmit_count: usize,
 }
 
@@ -166,6 +171,7 @@ impl Tcb {
             max_count_for_dup_ack,
             rto,
             current_rto: rto,
+            rtt: None,
             max_retransmit_count,
         }
     }
@@ -560,10 +566,21 @@ impl Tcb {
         // RFC 6298 §3: a sample from a retransmitted segment is ambiguous, so only a segment sent
         // once is the measurement §5's note collapses the backed-off timeout on.
         let mut measured = false;
+        // The round trip of the newest segment that this acknowledges, if none of them was sent again: one that arrived long ago
+        // and waited behind a lost one would measure the repair and not the line (Karn, and as Linux does).
+        let mut sample = None;
+        let resent = self
+            .inflight_packets
+            .values()
+            .take_while(|p| p.seq < ack)
+            .any(|p| p.retransmit_count > 0);
         // An ACK for a resent segment that comes sooner than any round trip answers its first copy: what is in flight was only
         // late, and is arriving. Resending more would bring duplicate ACKs, which ask for more again. The first ACK after a
         // timer is measured, not judged: a peer that was slow to wake up may be quicker now than ever before.
         for packet in self.inflight_packets.values().take_while(|p| p.seq < ack) {
+            if !resent && packet.seq + packet.payload.len() as u32 <= ack {
+                sample = Some(packet.sent_at.elapsed());
+            }
             if packet.retransmit_count == 0 {
                 self.min_rtt = Some(self.min_rtt.map_or(packet.sent_at.elapsed(), |m| m.min(packet.sent_at.elapsed())));
             } else if self.recovery.is_some_and(|r| r.after_timer) {
@@ -601,15 +618,29 @@ impl Tcb {
             measured |= p.retransmit_count == 0;
             false // remove this packet
         });
+        if let Some(r) = sample {
+            // RFC 6298 §2.2 and §2.3.
+            self.rtt = Some(match self.rtt {
+                None => (r, r / 2),
+                Some((srtt, var)) => ((srtt * 7 + r) / 8, (var * 3 + srtt.abs_diff(r)) / 4),
+            });
+        }
         if measured {
-            // With no estimator, the computation RFC 6298 §5's note calls for gives the configured
-            // timeout back, collapsing whatever §5.5 backed it off to.
-            self.current_rto = self.rto;
+            // A new measurement collapses whatever §5.5 backed the timeout off to (§5's note).
+            self.current_rto = self.timeout_of_rtt();
         }
         if let Some(head) = self.inflight_packets.values_mut().next() {
             // RFC 6298 §5.3: restart the retransmission timer when an ACK acknowledges new data.
             head.send_time = tokio::time::Instant::now();
         }
+    }
+
+    /// The timeout that the measured round trips give; before one, the configured one.
+    fn timeout_of_rtt(&self) -> std::time::Duration {
+        let of = |(srtt, var): (std::time::Duration, std::time::Duration)| {
+            (srtt + (var * 4).max(std::time::Duration::from_millis(1))).max(MIN_RTO)
+        };
+        self.rtt.map_or(self.rto, of).min(MAX_RTO.max(self.rto))
     }
 
     pub(crate) fn arm_inflight_syn(&mut self, seq: SeqNum) {
@@ -1254,11 +1285,29 @@ mod tests {
         assert!(tcb.is_inflight_queue_empty());
         assert_eq!(tcb.current_rto, RTO * 2);
 
-        // a segment sent exactly once, whose acknowledgement is the measurement
+        // a segment sent exactly once, whose acknowledgement is the measurement: here of no time at all, so the shortest
         tcb.add_inflight_packet(vec![2; 500]).unwrap();
         tcb.update_inflight_packet_queue(tcb.get_seq());
         assert!(tcb.is_inflight_queue_empty());
-        assert_eq!(tcb.current_rto, RTO);
+        assert_eq!(tcb.current_rto, MIN_RTO);
+    }
+
+    /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.
+    #[tokio::test(start_paused = true)]
+    async fn test_an_ack_that_covers_a_resent_segment_is_no_round_trip() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.add_inflight_packet(vec![1; 500]).unwrap();
+        tokio::time::advance(Duration::from_millis(40)).await;
+        tcb.update_inflight_packet_queue(tcb.get_seq());
+        assert_eq!(tcb.current_rto, MIN_RTO);
+
+        tcb.add_inflight_packet(vec![2; 500]).unwrap();
+        tcb.add_inflight_packet(vec![3; 500]).unwrap();
+        tokio::time::advance(MIN_RTO).await;
+        assert!(tcb.collect_timed_out_inflight_packet().0.is_some());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tcb.update_inflight_packet_queue(tcb.get_seq());
+        assert!(tcb.timeout_of_rtt() == MIN_RTO, "{:?}", tcb.timeout_of_rtt());
     }
 
     /// RFC 6298 §2.4: a configured timeout below one second is raised to one second.
