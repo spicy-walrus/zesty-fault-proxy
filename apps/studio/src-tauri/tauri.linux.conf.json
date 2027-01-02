@@ -1,0 +1,25 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "targets": ["deb"],
+    "icon": ["icons/icon.png"],
+    "category": "DeveloperTool",
+    "publisher": "spicy-walrus <343745244+spicy-walrus@users.noreply.github.com>",
+    "homepage": "https://github.com/spicy-walrus/zesty-fault-proxy",
+    "license": "MIT OR Apache-2.0",
+    "shortDescription": "Make the errors of an API happen, to test your app",
+    "longDescription": "zesty sits between your app and its API, and makes chosen requests fail: slow answers,\nerrors, cut connections. Writes to the real API are blocked until you allow them.\nThis package has the app, zesty Studio, and the command zesty-fault-proxy that it works with.",
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "desktopTemplate": "deb/zesty.desktop",
+        "files": {
+          "/usr/bin/zesty-fault-proxy": "deb/zesty-fault-proxy",
+          "/usr/share/doc/zesty-studio/libraries.txt": "deb/libraries.txt",
+          "/usr/share/doc/zesty-studio/LICENSE-MIT": "../../../LICENSE-MIT",
+          "/usr/share/doc/zesty-studio/LICENSE-APACHE": "../../../LICENSE-APACHE"
+        }
+      }
+    }
+  }
+}

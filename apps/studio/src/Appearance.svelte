@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { BAR } from "./here.ts";
   import Icon from "./Icon.svelte";
   import { DARK, EDITIONS, LIGHT, called, follow, macDark, pick, wear, worn, type Look } from "./look.ts";
   import type { Setting } from "./Now.svelte";
@@ -47,7 +48,7 @@
     </label>
   {/each}
 </fieldset>
-<p class="quiet">It colours the mark, the stripe at the top, the buttons under the pointer and the icon in the menu bar. What happened to a request keeps its colour in all of them.</p>
+<p class="quiet">It colours the mark, the stripe at the top, the buttons under the pointer and the icon in {BAR}. What happened to a request keeps its colour in all of them.</p>
 {#if plain}
   <label class="switch"><strong>{plain.name}</strong><input type="checkbox" role="switch" checked={plain.on === true} disabled={plain.on === null} onchange={e => { const box = e.currentTarget, on = box.checked; box.checked = plain.on === true; onplain(on); }} /></label>
 {/if}

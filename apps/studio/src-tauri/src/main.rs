@@ -9,6 +9,7 @@ mod icon;
 mod journal;
 mod last;
 mod lines;
+mod newer;
 mod picture;
 mod settings;
 mod worn;
@@ -1381,7 +1382,12 @@ fn main() {
             }
         })
         .setup(move |app| {
+            let program = if cfg!(windows) { "zesty-fault-proxy.exe" } else { "zesty-fault-proxy" };
+            if let Ok(path) = app.path().resolve(program, tauri::path::BaseDirectory::Resource) {
+                begin::set_packed(path);
+            }
             app.manage(settings::Settings::open(app.path().app_data_dir()?));
+            app.manage(newer::Newer::open(&app.path().app_data_dir()?));
             let worn = worn::Worn::open(&app.path().app_data_dir()?);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_theme(worn.theme());
@@ -1415,7 +1421,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![daemon, watch, armed, rules, disarm, held, check, preview, arm, undo, tidy, left, own, read_host, ended, cut_now, runs, run, earlier, close, go_on, stay, editing, about, begin::start, begin::stop, begin::check_setup, begin::use_other, settings::agents, settings::settings, settings::set, let_agents, make_bad, end_line, cut_short, worn::look_kept, worn::look_keep, worn::dock, icon::look, answer::answer, answer::compare, answer::keep, answer::change])
+        .invoke_handler(tauri::generate_handler![daemon, watch, armed, rules, disarm, held, check, preview, arm, undo, tidy, left, own, read_host, ended, cut_now, runs, run, earlier, close, go_on, stay, editing, about, begin::start, begin::stop, begin::check_setup, begin::use_other, settings::agents, settings::settings, settings::set, let_agents, make_bad, end_line, cut_short, newer::news, newer::not_now, worn::look_kept, worn::look_keep, worn::dock, icon::look, answer::answer, answer::compare, answer::keep, answer::change])
         .build(tauri::generate_context!())
         .expect("zesty Studio could not start")
         .run(|app, event| {

@@ -32,6 +32,7 @@ examine_globs = [
   "src/line.rs",
   "src/log.rs",
   "src/network.rs",
+  "src/newer.rs",
   "src/private.rs",
   "src/har.rs",
   "src/ca_page.rs",

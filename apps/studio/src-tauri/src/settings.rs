@@ -13,6 +13,8 @@ use tauri::ipc::Channel;
 pub const AGENTS: &str = "agents";
 /// The icon in one colour.
 pub const PLAIN: &str = "plain-icon";
+/// Whether the window says that there is a newer zesty.
+pub const NEWER: &str = "newer";
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Setting {
@@ -37,6 +39,8 @@ pub struct Settings {
     no_agents: PathBuf,
     /// There while the icon is in one colour.
     plain: PathBuf,
+    /// There while nobody wants to hear of a newer one. `newer.rs` looks at it.
+    no_newer: PathBuf,
     now: Mutex<Now>,
 }
 
@@ -48,7 +52,7 @@ fn keep(file: &Path, there: bool) -> std::io::Result<()> {
 impl Settings {
     pub fn open(folder: PathBuf) -> Self {
         let no_agents = folder.join("no-agents");
-        Self { now: Mutex::new(Now { off: no_agents.exists(), ..Default::default() }), no_agents, plain: folder.join(PLAIN) }
+        Self { now: Mutex::new(Now { off: no_agents.exists(), ..Default::default() }), no_agents, plain: folder.join(PLAIN), no_newer: crate::newer::off(&folder) }
     }
 
     fn now(&self) -> MutexGuard<'_, Now> {
@@ -57,7 +61,11 @@ impl Settings {
 
     /// As it is now. It asks nobody, so it may be called at any time.
     pub fn list(&self) -> Vec<Setting> {
-        vec![Setting { id: AGENTS, name: "Agents may show things", on: Some(!self.now().off) }, Setting { id: PLAIN, name: "Icon like macOS’s own", on: Some(self.plain.exists()) }]
+        let mut all = vec![Setting { id: AGENTS, name: "Agents may show things", on: Some(!self.now().off) }, Setting { id: PLAIN, name: if cfg!(target_os = "macos") { "Icon like macOS’s own" } else { "Icon in one colour" }, on: Some(self.plain.exists()) }];
+        if crate::newer::HERE {
+            all.push(Setting { id: NEWER, name: "Say when there is a newer zesty", on: Some(!self.no_newer.exists()) });
+        }
+        all
     }
 
     /// Switch `id`, and say how all of them are then.
@@ -74,6 +82,9 @@ impl Settings {
         if id == PLAIN {
             // What could not be kept isn't so, and the list says it.
             let _ = keep(&self.plain, on);
+        }
+        if id == NEWER {
+            let _ = keep(&self.no_newer, !on);
         }
         self.list()
     }
@@ -138,6 +149,11 @@ mod tests {
         assert_eq!(plain(&open().list()), Some(false), "the icon has its colours at first");
         assert_eq!((plain(&open().set(PLAIN, true)), plain(&open().list()), agents(&open().list())), (Some(true), Some(true), Some(true)));
         assert_eq!((plain(&open().set(PLAIN, false)), plain(&open().list())), (Some(false), Some(false)));
+        let newer = |settings: &[Setting]| settings.iter().find(|s| s.id == NEWER).and_then(|s| s.on);
+        assert_eq!(newer(&open().list()), cfg!(target_os = "linux").then_some(true), "only where the app is a package, and on at first");
+        assert_eq!((newer(&open().set(NEWER, false)), newer(&open().list())), (cfg!(target_os = "linux").then_some(false), cfg!(target_os = "linux").then_some(false)));
+        assert!(crate::newer::off(&folder).exists());
+        open().set(NEWER, true);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

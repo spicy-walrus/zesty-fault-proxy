@@ -3,6 +3,7 @@ import { android } from "./help.ts";
 import type { IconName } from "./icons.ts";
 import { and } from "./reads.ts";
 import { typed } from "./start.ts";
+import { HERE, mac } from "./here.ts";
 
 /** What is known about a session's way in. `About` in src-tauri/src/main.rs. */
 export interface About {
@@ -56,7 +57,7 @@ export function insteadOf(session: string, about: About, host: string, counts: C
   const make = (from: string, where: string) => ({ command: `zesty-fault-proxy session new real ${from} --rules FILE`, where });
   if (!about.peer)
     return session === "default"
-      ? make("--source 127.0.0.1", "This is for what comes from this Mac, with its Simulators and emulators, to zesty’s common port. All of that goes to the new session meanwhile, so what is armed in default doesn’t meet it. For a phone over WireGuard, write --peer and its name instead.")
+      ? make("--source 127.0.0.1", `This is for what comes from ${HERE}${mac ? ", with its Simulators and emulators" : " and its emulators"}, to zesty’s common port. All of that goes to the new session meanwhile, so what is armed in default doesn’t meet it. For a phone over WireGuard, write --peer and its name instead.`)
       : make("--port 0", `It prints a port of its own: your app has to use that one as its proxy${about.port ? "" : ", without the header X-Fault-Session, which names another session"}.`);
   // Its old session ends first, and until the new one is there the phone is in default: that one has to read all of it, and to let nothing through.
   const reads = counts.find(c => c.name === session)?.hosts;
@@ -106,7 +107,7 @@ export function ways(session: string, proxy: string, about: About): Way[] {
           ],
           know: [
             `If zesty was started with --wg-port, add that port to the address, as in ${address}:51821.`,
-            about.address ? `${about.address} is the address this Mac uses now. With a VPN on, put its Wi-Fi address there instead.` : "ADDRESS is this Mac’s address on the Wi-Fi.",
+            about.address ? `${about.address} is the address ${HERE} uses now. With a VPN on, put its Wi-Fi address there instead.` : `ADDRESS is ${HERE}’s address on the Wi-Fi.`,
             "While the tunnel is on, the phone has internet only as long as zesty runs.",
             ...know,
           ],
@@ -116,9 +117,9 @@ export function ways(session: string, proxy: string, about: About): Way[] {
   });
   const DEBUG = "An app accepts the certificate only if its debug build allows user certificates.";
   const INSTALL = "Open this in the phone’s browser, then install it in the security settings. The phone asks for its lock password.";
-  return [
+  const all: Way[] = [
     {
-      id: "sim", name: "iOS Simulator", sub: "On this Mac",
+      id: "sim", name: "iOS Simulator", sub: `On ${HERE}`,
       guides: [byPort(undefined, () => ({
         kinds: ["simulator"],
         steps: [
@@ -133,12 +134,12 @@ export function ways(session: string, proxy: string, about: About): Way[] {
         know: [
           "If zesty stops, these hosts go straight to the real API: no faults, and writes are real.",
           "Safari can find a way past zesty. Trust a test only when its requests show up here.",
-          "It works through an automatic proxy (PAC) on this Mac’s network service, so the Mac’s own apps follow it too.",
+          `It works through an automatic proxy (PAC) on this computer’s network service, so its own apps follow it too.`,
         ],
       }))],
     },
     {
-      id: "emu", name: "Android Emulator", sub: "On this Mac",
+      id: "emu", name: "Android Emulator", sub: `On ${HERE}`,
       guides: [byPort(undefined, () => ({
         kinds: ["emulator"],
         steps: [
@@ -218,6 +219,7 @@ export function ways(session: string, proxy: string, about: About): Way[] {
       }))],
     },
   ];
+  return mac ? all : all.filter(way => way.id !== "sim");
 }
 
 export const possible = (way: Way) => way.guides.some(g => !g.no);

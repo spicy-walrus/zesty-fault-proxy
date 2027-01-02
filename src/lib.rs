@@ -24,6 +24,7 @@ pub mod line;
 pub mod log;
 pub mod mcp;
 pub mod network;
+pub mod newer;
 pub mod nocache;
 pub mod private;
 pub mod proxy;

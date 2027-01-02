@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use fault_proxy::client::{self, Client, DEFAULT_CONTROL};
@@ -12,7 +13,12 @@ use fault_proxy::flows::for_shell;
 
 /// This window looks at the usual zesty instead of its own, because somebody said so. Until it is closed.
 static INSTEAD: AtomicBool = AtomicBool::new(false);
+static PACKED: OnceLock<PathBuf> = OnceLock::new();
 const NAMES: [&str; 3] = ["FAULT_PROXY_HOME", "FAULT_PROXY_CONTROL", "FAULT_PROXY_SECRET"];
+
+pub fn set_packed(path: PathBuf) {
+    let _ = PACKED.set(path);
+}
 
 fn usual() -> Client {
     Client::of_folder(DEFAULT_CONTROL.parse().expect("a valid address"), &client::usual_dir())
@@ -98,13 +104,17 @@ fn runs(p: &Path) -> bool {
 
 /// `bin` alone, if it is named. Else the first in `path`, and in the places it is installed in: an app opened from the Finder has nearly no `PATH`.
 fn find(bin: Option<&Path>, path: Option<OsString>, home: &Path) -> Option<PathBuf> {
+    let known = ["/opt/homebrew/bin".into(), "/home/linuxbrew/.linuxbrew/bin".into(), "/usr/local/bin".into(), home.join(".local/bin"), home.join(".cargo/bin")];
+    let installed = cfg!(windows).then(|| home.join(r"AppData\Local\Programs\zesty-fault-proxy")); // as docs/windows.md has it
+    find_in(bin, path, &known.into_iter().chain(installed).collect::<Vec<_>>(), PACKED.get().map(PathBuf::as_path))
+}
+
+fn find_in(bin: Option<&Path>, path: Option<OsString>, known: &[PathBuf], packed: Option<&Path>) -> Option<PathBuf> {
     if let Some(bin) = bin {
         return Some(bin.to_path_buf()).filter(|p| runs(p));
     }
-    let known = ["/opt/homebrew/bin".into(), "/usr/local/bin".into(), home.join(".local/bin"), home.join(".cargo/bin")];
-    let installed = cfg!(windows).then(|| home.join(r"AppData\Local\Programs\zesty-fault-proxy")); // as docs/windows.md has it
-    let folders: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default()).chain(installed).chain(known).filter(|d| d.is_absolute()).collect();
-    PROGRAMS.iter().flat_map(|name| folders.iter().map(move |d| d.join(name))).find(|p| runs(p))
+    let folders: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default()).chain(known.iter().cloned()).filter(|d| d.is_absolute()).collect();
+    PROGRAMS.iter().flat_map(|name| folders.iter().map(move |d| d.join(name))).chain(packed.map(Path::to_path_buf)).find(|p| runs(p))
 }
 
 /// What came of pressing the button. Whether it runs now, and what it reads, the window asks from zesty itself.
@@ -267,6 +277,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_packaged_program_is_the_fallback_after_an_installed_one() {
+        let home = scratch("packed");
+        let packed = program(&home.join("resources"), "");
+        assert_eq!(find_in(None, None, &[], Some(&packed)), Some(packed.clone()));
+        let installed = program(&home.join("local/bin"), "");
+        assert_eq!(find_in(None, None, &[home.join("local/bin")], Some(&packed)), Some(installed));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(unix)]

@@ -556,10 +556,9 @@ Allo for everything that is read, and Source Code Pro for paths, ids, commands a
 | Every solid outcome shape gets an edge in the mood's text colour, and the colours stay as they are | In nine of the twelve moods at least one outcome colour falls short of 3:1 on some surface (the lowest is blocked in Graphite, 1.8:1). Text passes 4.5:1 in all of them. One rule fixes every mood, and a colour keeps its meaning |
 | Five MPL-2.0 crates that Tauri needs are allowed, by name, in the app's own `deny.toml` only | The app doesn't change them, and the daemon keeps its permissive-only rule |
 | A Developer ID signs the app before its first download, not before | Local builds don't need it, and macOS blocks unsigned downloads |
-| **Updates (not built):** a button, never silent. The app checks once a day, on by default, with a switch and "Check now" | An old version misses fixes, and an app that changes by itself in the middle of a test can't be trusted |
-| An update waits while a fault is armed or a run is going on (not built) | Installing one restarts the app, and closing it undoes the fault |
-| Updates are signed with a key of their own (not built) | The app can then refuse a download that isn't ours, wherever it came from |
-| No updates from inside the app when Homebrew installed it (not built) | `brew upgrade` does that, and two updaters would get in each other's way |
+| Linux packages can show a newer release once a day, with a switch on by default | The app makes metadata-only `HEAD` requests to GitHub without sending its installed version or account details; GitHub sees the ordinary request IP and user agent. It only shows a command to download and install the `.deb`; it never downloads or installs it itself |
+| “Not now” hides that version; switching the check back on asks again | A later version can still be offered |
+| There is no in-app updater on macOS or Windows | Use the download from the GitHub release page; no update signing key or automatic install is involved |
 
 ## What the daemon must offer first
 
