@@ -1,0 +1,20 @@
+name: Fuzz
+# A short run of each target in fuzz/, about a minute of fuzzing together, when what they read has changed. Long runs are by hand: fuzz/run.sh.
+on:
+  pull_request:
+    paths: [fuzz/**, src/sniff.rs, src/proxy.rs, src/ca_page.rs, src/engine.rs, src/rules.rs, src/yaml.rs, src/capture.rs, vendor/ipstack/**, Cargo.lock, .github/workflows/fuzz.yml]
+  push:
+    branches: [main]
+    paths: [fuzz/**, src/sniff.rs, src/proxy.rs, src/ca_page.rs, src/engine.rs, src/rules.rs, src/yaml.rs, src/capture.rs, vendor/ipstack/**, Cargo.lock, .github/workflows/fuzz.yml]
+permissions: { contents: read }
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # cargo-fuzz needs a nightly compiler, and only this job has one: the program stays on the one in rust-toolchain.toml.
+      - run: rustup toolchain install nightly-2026-12-21 --profile minimal
+      - run: cargo +nightly-2026-12-21 install cargo-fuzz@0.13.2 --locked
+      - run: TOOLCHAIN=nightly-2026-12-21 fuzz/run.sh 10
