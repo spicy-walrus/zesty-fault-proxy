@@ -1620,6 +1620,8 @@ mod tests {
         let local_seq = tcp_header_of(&syn_ack).sequence_number + 1;
         stream.stream_sender().send(peer_ack(1001, local_seq)).unwrap();
         wait_for_handshake(&stream).await.expect("handshake did not complete");
+        // These cases are about the configured timer: a handshake on a paused clock measures no time at all.
+        stream.tcb.lock().unwrap().forget_round_trip();
 
         (stream, up_rx, local_seq)
     }

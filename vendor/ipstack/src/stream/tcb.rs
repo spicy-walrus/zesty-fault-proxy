@@ -16,8 +16,8 @@ pub(super) const RTO: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Ceiling on the backed-off retransmission timeout; RFC 6298 §2.5 permits one of at least 60 seconds
 const MAX_RTO: std::time::Duration = std::time::Duration::from_secs(60);
-/// The shortest timeout that a measured round trip gives. RFC 6298 §2.4 says one second SHOULD be the least; Linux takes 200 ms,
-/// and so does this: on a line that loses packets a whole second for each loss is most of the time.
+/// The least that a measured timeout stands above the round trip. RFC 6298 §2.4 says a timeout SHOULD be one second at least;
+/// Linux takes 200 ms on top of the round trip, and so does this: a second for each loss is most of the time on a lossy line.
 const MIN_RTO: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// R2, the transmission count at which the connection closes. Seven reaches 123 seconds against
@@ -637,10 +637,13 @@ impl Tcb {
 
     /// The timeout that the measured round trips give; before one, the configured one.
     fn timeout_of_rtt(&self) -> std::time::Duration {
-        let of = |(srtt, var): (std::time::Duration, std::time::Duration)| {
-            (srtt + (var * 4).max(std::time::Duration::from_millis(1))).max(MIN_RTO)
-        };
+        let of = |(srtt, var): (std::time::Duration, std::time::Duration)| srtt + (var * 4).max(MIN_RTO);
         self.rtt.map_or(self.rto, of).min(MAX_RTO.max(self.rto))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_round_trip(&mut self) {
+        (self.rtt, self.current_rto) = (None, self.rto);
     }
 
     pub(crate) fn arm_inflight_syn(&mut self, seq: SeqNum) {
@@ -659,6 +662,10 @@ impl Tcb {
         if let Some(syn) = self.inflight_syn.take()
             && syn.retransmit_count == 0
         {
+            let r = syn.send_time.elapsed();
+            // The first measurement (RFC 6298 §2.2): without it a loss in the first flight waits the whole configured timeout.
+            self.rtt = Some((r, r / 2));
+            self.current_rto = self.timeout_of_rtt();
             self.min_rtt = Some(syn.send_time.elapsed());
         }
     }
@@ -1299,15 +1306,16 @@ mod tests {
         tcb.add_inflight_packet(vec![1; 500]).unwrap();
         tokio::time::advance(Duration::from_millis(40)).await;
         tcb.update_inflight_packet_queue(tcb.get_seq());
-        assert_eq!(tcb.current_rto, MIN_RTO);
+        let measured = MIN_RTO + Duration::from_millis(40);
+        assert_eq!(tcb.current_rto, measured);
 
         tcb.add_inflight_packet(vec![2; 500]).unwrap();
         tcb.add_inflight_packet(vec![3; 500]).unwrap();
-        tokio::time::advance(MIN_RTO).await;
+        tokio::time::advance(measured).await;
         assert!(tcb.collect_timed_out_inflight_packet().0.is_some());
         tokio::time::advance(Duration::from_secs(5)).await;
         tcb.update_inflight_packet_queue(tcb.get_seq());
-        assert!(tcb.timeout_of_rtt() == MIN_RTO, "{:?}", tcb.timeout_of_rtt());
+        assert_eq!(tcb.timeout_of_rtt(), measured);
     }
 
     /// RFC 6298 §2.4: a configured timeout below one second is raised to one second.
