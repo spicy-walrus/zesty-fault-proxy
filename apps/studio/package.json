@@ -1,5 +1,6 @@
 {
   "name": "zesty-studio",
+  "version": "0.7.2",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "type": "module",
@@ -11,6 +12,7 @@
     "test": "node --test test/*.test.ts",
     "page": "playwright test",
     "build": "vite build",
+    "version:check": "node check-version.mjs",
     "app": "tauri build --bundles app"
   },
   "dependencies": {

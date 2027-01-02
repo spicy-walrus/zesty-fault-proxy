@@ -7042,7 +7042,7 @@ dependencies = [
 
 [[package]]
 name = "zesty-studio"
-version = "0.1.0"
+version = "0.7.2"
 dependencies = [
  "block2",
  "fault-proxy",
