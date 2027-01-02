@@ -77,7 +77,7 @@ function Start-App {
     $exitCode = if ($p.HasExited) { $p.ExitCode } else { 'still running' }
     $webView = Get-ChildItem (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft\EdgeWebView\Application') -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty Name
     if (-not $webView) { $webView = '(not found)' }
-    Write-Output "Node error:`n$script:nodeError`nWebView debugger /json:`n$answer`nListening on ${port}:`n$listening`nApp stderr:`n$stderrText`nApp exit code: $exitCode`nWebView2 runtime version: $webView"
+    Write-Host "Node error:`n$script:nodeError`nWebView debugger /json:`n$answer`nListening on ${port}:`n$listening`nApp stderr:`n$stderrText`nApp exit code: $exitCode`nWebView2 runtime version: $webView"
     throw 'the page never came'
   }
   $p
