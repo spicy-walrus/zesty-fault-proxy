@@ -326,6 +326,9 @@ enum Command {
         /// How long it stays slow: up to 600, and 600 without it. It ends by itself then, also when this command has long returned.
         #[arg(long = "for", value_name = "SECONDS", requires = "line", value_parser = clap::value_parser!(u64).range(1..=600))]
         for_secs: Option<u64>,
+        /// With `slow`: lose this many packets in a hundred each way, 1 to 10, by the session's seed.
+        #[arg(long, value_name = "PERCENT", requires = "line", value_parser = clap::value_parser!(u8).range(1..=10))]
+        loss: Option<u8>,
     },
     /// Change a flow's answer, for the app's next request: edit the copy `fixture from-flow` wrote and give it here.
     /// Hidden values you leave alone stay real. A write is answered with the edited copy and not sent; changed to an error,
@@ -1606,8 +1609,10 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                 }
                 Command::Cut { id } => print(&c.ok("POST", &format!("{session}/flows/{id}/cut"), None).await?),
-                Command::Network { line, for_secs } => {
+                Command::Network { line, for_secs, loss } => {
                     anyhow::ensure!(for_secs.is_none() || line.as_deref() == Some("slow"), Usage("--for goes with `slow` alone: a lift lasts 10 seconds".into()));
+                    anyhow::ensure!(loss.is_none() || line.as_deref() == Some("slow"), Usage("--loss goes with `slow` alone".into()));
+                    anyhow::ensure!(loss.is_none() || client::supports(&c, "packet_loss").await?, "the daemon is older than this command and loses no packets: restart it");
                     anyhow::ensure!(client::supports(&c, "network").await?, "the daemon is older than this command and knows no bad line: restart it");
                     let path = format!("{session}/network");
                     let goes_on = matches!(line.as_deref(), Some("slow" | "lift"));
@@ -1621,7 +1626,7 @@ async fn run(cli: Cli) -> Result<()> {
                     let v = match line.as_deref() {
                         None => c.ok("GET", &path, None).await?,
                         Some("off") => c.ok("DELETE", &path, None).await?,
-                        Some(kind) => c.ok("POST", &path, Some(&json!({"line": kind, "for_secs": for_secs}).to_string())).await?,
+                        Some(kind) => c.ok("POST", &path, Some(&json!({"line": kind, "for_secs": for_secs, "loss": loss}).to_string())).await?,
                     };
                     anyhow::ensure!(v["line"].is_string() && (!goes_on || v["left_secs"].is_u64()), "how the line is now isn't known: the daemon doesn't say. Look again: zesty-fault-proxy --session {} network", cli.session);
                     print(&v);

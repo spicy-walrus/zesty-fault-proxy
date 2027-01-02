@@ -1530,6 +1530,11 @@ impl Engine {
     }
 
     /// Whether this session lets any write through, wherever to.
+    /// What its chances are drawn from: the same seed, the same again.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
     pub fn grants_writes(&self) -> bool {
         !self.write_block || !self.allow_writes.is_empty()
     }

@@ -36,6 +36,8 @@ pub struct Switch {
     line: Kind,
     /// For `slow`: 1 to 600 seconds, 600 without it.
     for_secs: Option<u64>,
+    /// For `slow`: lose this many packets in a hundred each way, 1 to 10. Without it none are lost.
+    loss: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -56,6 +58,9 @@ pub struct NetworkReply {
     pub id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left_secs: Option<u64>,
+    /// How many packets in a hundred the line that is on loses each way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss: Option<u8>,
     /// Who switched it on, as they call themselves: a label, no proof. Absent: nobody said, or it is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
@@ -73,6 +78,8 @@ pub const HEED: [&str; 3] = [
     "The whole phone has this line. Don't pay or send anything with its other apps meanwhile: what an app sends again can arrive twice.",
 ];
 /// For an agent, who sees requests and no phone: small ones took these for lost.
+/// What loss here is worth, until it has been measured beside Linux's own TCP.
+pub const LOSS_SAYS: &str = "Packets are lost in the tunnel, and zesty's own TCP sends them again. So far that is measured only in simulation (at 10 % lost a 2 MB download took under three times as long as on a clean line), not yet beside Linux: some of what is slow here can be zesty's and not your app's.";
 pub const LIFT_IN_FLOWS: &str = "A request that waits in the lift arrives when it is over: it has `network`: `lift`, and so has one that comes within 5 seconds after. Neither was lost, and `duration_ms` doesn't count the wait.";
 /// What a lift shows, and what it doesn't.
 pub const LIFT_SHOWS: &str = "Nothing passes for 10 seconds, then all of it. That shows how the app bears those 10 seconds, not how slowly a transfer gets going after a real lift: nothing is lost here.";
@@ -102,6 +109,7 @@ pub enum No {
 
 struct On {
     id: u64,
+    loss: Option<u8>,
     session: u64,
     peer: String,
     line: Arc<Line>,
@@ -288,20 +296,25 @@ pub async fn switch_on(shared: &Arc<Shared>, name: &str, switch: Switch, by: Opt
             s => return Err(No::Never(format!("for_secs is 1 to {LONGEST}, got {s}"))),
         },
     };
+    match (switch.line, switch.loss) {
+        (_, None) | (Kind::Slow, Some(1..=10)) => {}
+        (Kind::Slow, Some(n)) => return Err(No::Never(format!("loss is 1 to 10 packets in a hundred, got {n}: beyond that nothing is measured"))),
+        (Kind::Lift, Some(_)) => return Err(No::Never("a lift loses nothing: leave loss out, or make the line slow".into())),
+    }
     let _alone = shared.lines.turn.clone().write_owned().await;
-    let (session, peer, granted) = {
+    let (session, peer, granted, seed) = {
         let sessions = shared.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(s) = sessions.get(name) else { return Err(No::NotNow(sessions.missing(name))) };
         if asked.instance.is_some_and(|n| n != s.number()) {
             return Err(No::NotNow(format!("session {name} isn't that one any more: it was ended, and another of that name was made since")));
         }
         let Some(peer) = s.client.wireguard_peer.clone() else {
-            return Err(No::Never(format!("session {name} has no phone of its own over WireGuard, and only such a one can have a bad line: make a session with `wireguard_peer`. For a device on a proxy port a rule can `throttle`")));
+            return Err(No::Never(format!("session {name} has no phone of its own over WireGuard, and only such a one can have a bad line: make a session with `wireguard_peer`. For a device on a proxy port a rule can `throttle`; packets can only be lost in the tunnel")));
         };
         if asked.agent && !s.agent {
             return Err(No::Never(format!("session {name} isn't an agent's, and its phone is somebody's whole phone: make a session of your own with `wireguard_peer`, for the phone that you test with")));
         }
-        (s.instance, peer, s.engine.grants_writes())
+        (s.instance, peer, s.engine.grants_writes(), s.engine.seed())
     };
     let Some(line) = shared.devices.wireguard.get().and_then(|w| w.line(&peer)) else {
         return Err(No::NotNow(format!("no phone named {peer} is served over WireGuard now")));
@@ -322,11 +335,13 @@ pub async fn switch_on(shared: &Arc<Shared>, name: &str, switch: Switch, by: Opt
     let (id, began) = (crate::engine::next_arm(), Instant::now());
     if let Ok(mut s) = shared.sessions.lock() && let Some(s) = s.by_instance_mut(session) {
         s.flows.line_on(switch.line, std::time::Instant::now()); // before it is: no row may miss it
+        s.flows.line_loses(switch.loss);
     }
     let how = if switch.line == Kind::Slow { "slow" } else { "stopped, as in a lift," };
     crate::log::out(format!("  session {name}: its phone's line is {how} for {} s{}", lasts.as_secs(), by.map(|b| format!(", by {b}")).unwrap_or_default()));
+    line.set_loss(switch.loss.unwrap_or(0), seed);
     line.set(if switch.line == Kind::Slow { State::Slow } else { State::Stopped });
-    on.push(On { id, session, peer, line, kind: switch.line, by: by.map(Into::into), agent: asked.agent, began, until: began + lasts, ending: false });
+    on.push(On { id, loss: switch.loss, session, peer, line, kind: switch.line, by: by.map(Into::into), agent: asked.agent, began, until: began + lasts, ending: false });
     let shared = shared.clone();
     tokio::spawn(async move {
         let taken_back = async {
@@ -340,7 +355,7 @@ pub async fn switch_on(shared: &Arc<Shared>, name: &str, switch: Switch, by: Opt
         }
         while !finish(&shared, |o| o.id == id).await {}
     });
-    Ok(NetworkReply { warnings: granted.then(|| GRANTED.to_string()).into_iter().collect(), ..NetworkReply::of(on.last()) })
+    Ok(NetworkReply { warnings: granted.then(|| GRANTED.to_string()).into_iter().chain(switch.loss.map(|_| LOSS_SAYS.to_string())).collect(), ..NetworkReply::of(on.last()) })
 }
 
 /// Ends the lines that `which` picks, for good. False: they are off, but not all is judged.
@@ -387,7 +402,7 @@ impl NetworkReply {
             Some(_) => Now::Lift,
         };
         let left = on.filter(|o| !o.ending).map(|o| o.until.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64);
-        Self { line, id: on.map(|o| o.id), left_secs: left, by: on.and_then(|o| o.by.clone()), ended_early: None, warnings: Vec::new() }
+        Self { line, id: on.map(|o| o.id), left_secs: left, loss: on.and_then(|o| o.loss), by: on.and_then(|o| o.by.clone()), ended_early: None, warnings: Vec::new() }
     }
 }
 
@@ -443,7 +458,7 @@ mod tests {
     }
 
     async fn on(shared: &Arc<Shared>, name: &str, line: Kind, for_secs: Option<u64>) -> NetworkReply {
-        switch_on(shared, name, Switch { line, for_secs }, None, Beforehand::default()).await.unwrap_or_else(|_| panic!("{name}"))
+        switch_on(shared, name, Switch { line, for_secs, loss: None }, None, Beforehand::default()).await.unwrap_or_else(|_| panic!("{name}"))
     }
 
     /// A request of this phone that isn't judged before the result is dropped.
@@ -483,10 +498,21 @@ mod tests {
         assert_eq!((start.elapsed().as_secs(), state(&shared, "a")), (7, State::Off), "off while the change is made");
         // Another change, and switching on, wait for this one.
         assert!(tokio::time::timeout(Duration::from_secs(1), change(&shared)).await.is_err());
-        assert!(tokio::time::timeout(Duration::from_secs(1), switch_on(&shared, "b", Switch { line: Kind::Slow, for_secs: None }, None, Beforehand::default())).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_secs(1), switch_on(&shared, "b", Switch { line: Kind::Slow, for_secs: None, loss: None }, None, Beforehand::default())).await.is_err());
         drop(settled);
         assert_eq!((state(&shared, "a"), seen(&shared, "a").line, state(&shared, "b")), (State::Slow, Now::Slow, State::Off));
         work.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_line_loses_nothing_unless_it_says_so() {
+        let shared = shared();
+        let switch = |loss| Switch { line: Kind::Slow, for_secs: None, loss };
+        assert!(switch_on(&shared, "a", switch(Some(3)), None, Beforehand::default()).await.is_ok_and(|on| on.loss == Some(3)));
+        assert_eq!(line(&shared, "a").loses(), 3);
+        switch_off(&shared, instance(&shared, "a"), None, false).await;
+        on(&shared, "a", Kind::Slow, None).await;
+        assert_eq!(line(&shared, "a").loses(), 0);
     }
 
     /// For the list of devices and `doctor`: whose line it is, and who did that.
@@ -494,7 +520,7 @@ mod tests {
     async fn who_switched_a_line_on_is_said_until_it_is_over() {
         let shared = shared();
         assert!(phones(&shared).is_empty());
-        let on = switch_on(&shared, "a", Switch { line: Kind::Slow, for_secs: Some(60) }, Some("codex"), Beforehand::default()).await.unwrap_or_else(|_| panic!());
+        let on = switch_on(&shared, "a", Switch { line: Kind::Slow, for_secs: Some(60), loss: None }, Some("codex"), Beforehand::default()).await.unwrap_or_else(|_| panic!());
         assert_eq!(on.by.as_deref(), Some("codex"));
         crate::log::HEARD.with_borrow(|h| assert!(h.iter().any(|l| l == "  session a: its phone's line is slow for 60 s, by codex"), "{h:?}"));
         tokio::time::sleep(Duration::from_secs(20)).await;
@@ -605,7 +631,7 @@ mod tests {
         let a = instance(&shared, "a");
         shared.sessions.lock().unwrap().by_instance_mut(a).unwrap().agent = true;
         let asked = Beforehand { agent: true, ..Default::default() };
-        assert!(switch_on(&shared, "a", Switch { line: Kind::Slow, for_secs: None }, None, asked).await.is_ok());
+        assert!(switch_on(&shared, "a", Switch { line: Kind::Slow, for_secs: None, loss: None }, None, asked).await.is_ok());
         on(&shared, "b", Kind::Slow, None).await;
         assert_eq!(switch_off(&shared, a, None, true).await.line, Now::Off);
         May::SlowPhones.set(home.path(), false).unwrap();
@@ -808,7 +834,7 @@ mod tests {
         shared.devices.wireguard.get().unwrap().set_peers(&peers()[..1]).unwrap(); // the phone of `b` is gone, and that of `a` stays
         drop(settled);
         assert_eq!((a.state(), b.state(), seen(&shared, "b").line), (State::Off, State::Off, Now::Off));
-        assert!(matches!(switch_on(&shared, "b", Switch { line: Kind::Slow, for_secs: None }, None, Beforehand::default()).await, Err(No::NotNow(why)) if why.contains("no phone named b")));
+        assert!(matches!(switch_on(&shared, "b", Switch { line: Kind::Slow, for_secs: None, loss: None }, None, Beforehand::default()).await, Err(No::NotNow(why)) if why.contains("no phone named b")));
     }
 
     /// Whether the session's rows would say now that the line is bad.
@@ -849,7 +875,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn what_cannot_be_is_refused_with_the_way_out() {
         let shared = shared();
-        let refused = async |name: &str, line, for_secs| match switch_on(&shared, name, Switch { line, for_secs }, None, Beforehand::default()).await {
+        let refused = async |name: &str, line, for_secs| match switch_on(&shared, name, Switch { line, for_secs, loss: None }, None, Beforehand::default()).await {
             Err(No::Never(why)) => (422, why),
             Err(No::NotNow(why)) => (409, why),
             Ok(_) => (200, String::new()),

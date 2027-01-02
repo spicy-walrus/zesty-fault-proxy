@@ -125,6 +125,8 @@ pub struct Summary {
 #[derive(Debug)]
 struct Bad {
     kind: Kind,
+    /// Packets in a hundred that it lost, if it was asked to.
+    loss: Option<u8>,
     from: Instant,
     /// None: it is on, or ending.
     until: Option<Instant>,
@@ -323,12 +325,19 @@ impl FlowLog {
         if self.lines.len() == LINES {
             self.lines.pop_front();
         }
-        self.lines.push_back(Bad { kind, from: now, until: None });
+        self.lines.push_back(Bad { kind, loss: None, from: now, until: None });
         // What is open is read while it is open.
         for id in self.live.iter().filter_map(|l| l.row.as_ref().ok().copied()).collect::<Vec<_>>() {
             if self.note_line(id, now) {
                 self.touch(id);
             }
+        }
+    }
+
+    /// The line just switched on loses this many packets in a hundred.
+    pub fn line_loses(&mut self, loss: Option<u8>) {
+        if let Some(l) = self.lines.back_mut() {
+            l.loss = loss;
         }
     }
 
@@ -357,7 +366,9 @@ impl FlowLog {
     pub fn bad_line(&self) -> Option<String> {
         let (secs, requests) = (self.bad_line_secs()?, self.summary.total - self.unread);
         let still = if self.lines.back().is_some_and(|l| l.until.is_none()) { crate::network::STILL } else { "" };
-        Some(format!("This phone's line was bad on purpose for {secs} s of this run: {} of {requests} request{} met it.{still}", self.summary.on_bad_line, if requests == 1 { "" } else { "s" }))
+        let worst = self.lines.iter().filter(|l| l.until.is_none_or(|u| u > self.run_from)).filter_map(|l| l.loss).max();
+        let lost = worst.map_or_else(String::new, |n| format!(", with up to {n} % of its packets lost"));
+        Some(format!("This phone's line was bad on purpose for {secs} s of this run{lost}: {} of {requests} request{} met it.{still}", self.summary.on_bad_line, if requests == 1 { "" } else { "s" }))
     }
 
     /// Row `id` went on until `to`: whether the phone's line was bad meanwhile.

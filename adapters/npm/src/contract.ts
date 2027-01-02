@@ -569,6 +569,10 @@ export interface NetworkReply {
   id?: number;
   left_secs?: number;
   /**
+   * How many packets in a hundred the line that is on loses each way.
+   */
+  loss?: number;
+  /**
    * Who switched it on, as they call themselves: a label, no proof. Absent: nobody said, or it is off.
    */
   by?: string;
