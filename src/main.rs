@@ -741,7 +741,9 @@ enum PortsAction {
     },
     /// Take an allow back. It holds from the next connection on.
     Forbid {
+        /// As it was allowed.
         address: String,
+        /// It is one that a port listens on.
         #[arg(long)]
         listen: bool,
     },

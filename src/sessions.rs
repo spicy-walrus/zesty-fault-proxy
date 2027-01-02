@@ -346,6 +346,13 @@ impl Sessions {
         }
     }
 
+    /// The fault that took an open connection stands beside its row.
+    pub fn met_by(&mut self, instance: u64, id: u64, rule: &str) {
+        if let Some(s) = self.by_instance_mut(instance) {
+            s.flows.met_by(id, rule);
+        }
+    }
+
     /// A streamed flow finished, its outcome going `from` -> `to`, in the exact session instance it was recorded in.
     /// Gone (ended, or the name reused): the update is dropped and counted as orphaned, like a late flow.
     pub fn finish(&mut self, instance: u64, id: u64, started: Instant, from: &str, to: &str) {

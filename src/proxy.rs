@@ -241,13 +241,13 @@ impl Shared {
         Ok(Some(place))
     }
 
-    /// What a new connection to a declared port of `session` meets.
-    pub(crate) fn decide_port(&self, session: u64, name: &str, started: Instant) -> Option<crate::engine::Held> {
+    /// What holds now for a connection to a declared port of `session`, as it comes or while it is open.
+    pub(crate) fn decide_port(&self, session: u64, name: &str, new: bool, seen: &mut HashMap<u64, bool>) -> Option<crate::engine::PortFault> {
         if !crate::engine::any_wires() {
             return None;
         }
         let may = || crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
-        self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_port(name, started, may)
+        self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_port(name, Instant::now(), new, seen, may)
     }
 
     /// Whether that fault still holds.
@@ -650,11 +650,11 @@ impl Tunnel {
 
 /// A slowed or cut connection. However it ends, also when it is dropped half way, what went on is written down: bytes that
 /// went up may have been a write.
-pub(crate) struct Carrying {
-    pub(crate) up: crate::unread::Meter,
-    pub(crate) down: crate::unread::Meter,
+struct Carrying {
+    up: crate::unread::Meter,
+    down: crate::unread::Meter,
     /// When a `cut` by time is due.
-    pub(crate) until: Option<tokio::time::Instant>,
+    until: Option<tokio::time::Instant>,
     shared: Arc<Shared>,
     session: u64,
     row: Option<u64>,
@@ -666,7 +666,7 @@ pub(crate) struct Carrying {
 }
 
 impl Carrying {
-    pub(crate) fn new(shared: &Arc<Shared>, session: u64, row: Option<u64>, started: Instant, fault: &crate::rules::Unread) -> Self {
+    fn new(shared: &Arc<Shared>, session: u64, row: Option<u64>, started: Instant, fault: &crate::rules::Unread) -> Self {
         let (t, cut) = (fault.throttle.as_ref(), fault.cut.unwrap_or_default());
         let rate = |kbps: Option<u64>| kbps.map(crate::rules::kbps_to_bytes_per_sec);
         let up = crate::unread::Meter::new(rate(t.and_then(|t| t.up_kbps)), None);
@@ -677,7 +677,7 @@ impl Carrying {
         Self { up, down, until, shared: shared.clone(), session, row, started, outcome, was_cut: Default::default(), passed }
     }
 
-    pub(crate) fn cut(&self) {
+    fn cut(&self) {
         self.was_cut.set(true);
     }
 }

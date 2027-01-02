@@ -2033,6 +2033,7 @@ fn a_fault_for_a_port_is_for_no_host_and_no_lookup_of_the_same_name() {
     let (mut e, now) = engine("version: 1\nports: [{ name: pg, listen: 5433, upstream: 127.0.0.1:5432 }]\ntcp: [{ on: pg, refuse: true }]\n");
     assert!(e.decide_unread(&["pg"], 443, now, || true).is_none());
     assert!(e.decide_dns(PHONE, "pg", now, || true).is_none());
-    assert!(e.decide_port("pg", now, || true).is_some());
-    assert!(e.decide_port("other", now, || true).is_none());
+    let mut seen = std::collections::HashMap::new();
+    assert!(e.decide_port("pg", now, true, &mut seen, || true).is_some());
+    assert!(e.decide_port("other", now, true, &mut Default::default(), || true).is_none());
 }

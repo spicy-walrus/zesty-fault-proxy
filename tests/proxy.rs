@@ -8864,9 +8864,140 @@ async fn faults_for_ports_are_armed_later_and_by_phases_and_only_for_a_port_that
 async fn an_agent_slows_or_cuts_a_port_only_with_a_persons_leave() {
     let h = harness("version: 1\n", true).await;
     fault_proxy::agents::May::SlowPhones.set(&h.home.path().join("settings"), false).unwrap();
-    for (n, (fault, status)) in [("cut: { after_ms: 0 }", 409), ("throttle: { up_kbps: 8 }", 409), ("refuse: true", 201)].into_iter().enumerate() {
+    for (n, (fault, status)) in [("cut: { after_ms: 0 }", 409), ("throttle: { up_kbps: 8 }", 409), ("refuse: true", 409), ("refuse: true, only: new", 201), ("delay_ms: 10", 201)].into_iter().enumerate() {
         let body = serde_json::json!({"name": format!("a{n}"), "client": {"port": 0}, "document": format!("version: 1\nports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:1 }}]\ntcp: [{{ on: pg, {fault} }}]\n")}).to_string();
         let (got, said) = h.control.call("POST", "/v1/sessions?agent=1", Some(&body)).await.unwrap();
         assert_eq!(got, status, "{fault}: {said}");
     }
+}
+
+/// A fault for the port `pg`, armed into the running session `db`.
+async fn arm_port(h: &Harness, tcp: &str) {
+    let (status, said) = h.control.call("POST", "/v1/sessions/db/scenarios", Some(&format!("version: 1\ntcp: [{tcp}]\n"))).await.unwrap();
+    assert_eq!(status, 201, "{said}");
+}
+
+async fn asked(sock: &mut tokio::net::TcpStream, within: u64) -> Option<String> {
+    sock.write_all(b"q").await.unwrap();
+    next(sock, within).await
+}
+
+#[tokio::test]
+async fn a_fault_armed_while_a_connection_is_open_takes_it_unless_it_is_for_new_ones_only() {
+    // What each does to a connection that has answered once: nothing comes, it ends, or it is late.
+    for (fault, name) in [("refuse: true", "ended"), ("hang: true", "silent"), ("latency_ms: 600", "late"), ("cut: { after_ms: 0 }", "ended"), ("delay_ms: 5000", "spared")] {
+        for only in [false, true] {
+            let h = harness("version: 1\n", true).await;
+            let (port, _) = faulted(&h, 0, "").await;
+            let mut sock = dialled(port).await;
+            assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"), "{name}");
+            arm_port(&h, &format!("{{ id: f, on: pg, {fault}{} }}", if only { ", only: new" } else { "" })).await;
+            let began = Instant::now();
+            let said = asked(&mut sock, 400).await;
+            let (late, took) = (if said.is_none() && name == "late" { next(&mut sock, 3000).await } else { None }, began.elapsed());
+            match if only { "spared" } else { name } {
+                "spared" => assert_eq!(said.as_deref(), Some("ok"), "{fault} only: {only}"),
+                "late" => assert!(said.is_none() && late.is_some() && took >= Duration::from_millis(550), "{fault}: {said:?} {late:?} {took:?}"),
+                // Nothing, or the end.
+                _ => assert!(said.as_deref().unwrap_or("").is_empty(), "{fault}: {said:?}"),
+            }
+            if !only && name == "ended" {
+                assert!(all_of(&mut sock, 1000).await.1, "{fault}");
+            }
+            // Undone: one that was silent is closed, and what it held never arrives; the others go on.
+            h.control.ok("DELETE", "/v1/sessions/db/rules/f", None).await.unwrap();
+            if !only && name == "silent" {
+                assert_eq!(all_of(&mut sock, 1500).await, (0, true), "{fault}");
+            }
+            if name == "late" && !only {
+                assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"), "{fault}: full speed again");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_idle_connection_is_cut_or_silently_loses_what_comes_next_and_a_busy_one_doesnt() {
+    for (fault, cut) in [("cut: { idle_ms: 600 }", true), ("hang: { idle_ms: 600 }", false)] {
+        let h = harness("version: 1\n", true).await;
+        let (port, _) = faulted(&h, 0, &format!("tcp: [{{ on: pg, {fault} }}]")).await;
+        let mut sock = dialled(port).await;
+        for _ in 0..4 {
+            assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"), "{fault}: busy");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        if cut {
+            assert!(all_of(&mut sock, 200).await.1, "{fault}");
+        } else {
+            assert_eq!(asked(&mut sock, 500).await, None, "{fault}");
+            assert_eq!(asked(&mut sock, 500).await, None, "{fault}: and stays so");
+        }
+        drop(sock);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(outcomes(&h).await, [if cut { "failed:cut" } else { "failed:hang" }], "{fault}");
+        // A new one starts fresh.
+        assert_eq!(asked(&mut dialled(port).await, 2000).await.as_deref(), Some("ok"), "{fault}");
+    }
+}
+
+#[tokio::test]
+async fn a_slow_database_makes_every_answer_late_in_order_and_loses_nothing() {
+    let h = harness("version: 1\n", true).await;
+    let (port, _) = faulted(&h, 100_000, "tcp: [{ on: pg, latency_ms: 500 }]").await;
+    let began = Instant::now();
+    let mut sock = dialled(port).await;
+    assert_eq!(all_of(&mut sock, 1200).await, (100_000, false));
+    assert!(began.elapsed() >= Duration::from_millis(1700), "{:?}", began.elapsed());
+    for _ in 0..2 {
+        let began = Instant::now();
+        assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"));
+        assert!(began.elapsed() >= Duration::from_millis(500), "each one: {:?}", began.elapsed());
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_leaves_while_its_answers_are_late_or_its_words_are_swallowed_leaves_nothing_behind() {
+    for fault in ["latency_ms: 60000", "hang: true", "throttle: { down_kbps: 1 }"] {
+        let h = harness("version: 1\n", true).await;
+        let (port, _) = faulted(&h, 0, "").await;
+        let mut sock = dialled(port).await;
+        assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"));
+        arm_port(&h, &format!("{{ on: pg, {fault} }}")).await;
+        sock.write_all(b"q").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        drop(sock);
+        let began = Instant::now();
+        while h.control.ok("GET", "/v1/sessions/db/flows", None).await.unwrap()["flows"][0]["passed"].is_null() {
+            assert!(began.elapsed() < Duration::from_secs(3), "{fault}: the connection is kept");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_throttle_armed_on_an_open_connection_slows_it_and_a_cut_counts_from_then() {
+    for only in ["", ", only: new"] {
+        let h = harness("version: 1\n", true).await;
+        let (port, _) = faulted(&h, 0, "").await;
+        let mut sock = dialled(port).await;
+        assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"));
+        // 1000 bytes a second.
+        arm_port(&h, &format!("{{ on: pg, throttle: {{ up_kbps: 8 }}{only} }}")).await;
+        let began = Instant::now();
+        sock.write_all(&[b'x'; 2000]).await.unwrap();
+        assert_eq!(next(&mut sock, 8000).await.as_deref(), Some("ok"));
+        assert_eq!(began.elapsed() >= Duration::from_millis(1800), only.is_empty(), "{only:?}: {:?}", began.elapsed());
+    }
+    // 10 bytes more from when it was armed, whatever passed before.
+    let h = harness("version: 1\n", true).await;
+    let (port, _) = faulted(&h, 100, "").await;
+    let mut sock = dialled(port).await;
+    assert_eq!(all_of(&mut sock, 500).await, (100, false));
+    arm_port(&h, "{ on: pg, cut: { after_bytes: 3 } }").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    sock.write_all(b"q").await.unwrap();
+    assert_eq!(all_of(&mut sock, 1000).await, (2, false), "ok fits");
+    sock.write_all(b"q").await.unwrap();
+    assert_eq!(all_of(&mut sock, 1000).await, (1, true), "one more byte, and then it is cut");
 }

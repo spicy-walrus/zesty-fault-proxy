@@ -14,7 +14,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::flows::NewFlow;
 use crate::proxy::Shared;
-use crate::rules::{Listen, Port};
+use crate::rules::{Hang, Listen, Port};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 /// A port that is open, and where it leads.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, schemars::JsonSchema)]
@@ -129,22 +130,246 @@ fn there(shared: &Shared, instance: u64) -> bool {
     shared.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(instance).is_some())
 }
 
-/// Its row, written however the connection ends.
+/// Its row, written however the connection ends: bytes that went up may have been a write.
 struct Row {
     shared: Arc<Shared>,
     instance: u64,
-    id: Option<u64>,
+    id: u64,
     started: Instant,
-    up: Arc<std::sync::atomic::AtomicU64>,
-    down: Arc<std::sync::atomic::AtomicU64>,
+    /// The outcome it was recorded with, and the one it has by now.
+    from: &'static str,
+    to: &'static str,
+    up: u64,
+    down: u64,
 }
 
 impl Drop for Row {
     fn drop(&mut self) {
-        use std::sync::atomic::Ordering::SeqCst;
-        if let (Some(id), Ok(mut sessions)) = (self.id, self.shared.sessions.lock()) {
-            let passed = crate::flows::Passed { up_bytes: self.up.load(SeqCst), down_bytes: self.down.load(SeqCst) };
-            sessions.carried(self.instance, id, self.started, ("tunnelled", "tunnelled"), passed);
+        if let Ok(mut sessions) = self.shared.sessions.lock() {
+            let passed = crate::flows::Passed { up_bytes: self.up, down_bytes: self.down };
+            sessions.carried(self.instance, self.id, self.started, (self.from, self.to), passed);
+        }
+    }
+}
+
+/// What an open connection is subject to, asked again for each piece and in between.
+struct Open {
+    name: String,
+    seen: std::collections::HashMap<u64, bool>,
+    fault: Option<crate::engine::PortFault>,
+    /// Since when that fault has had this connection, and the bytes from the server by then.
+    since: Instant,
+    base: u64,
+    /// The last time that anything came, either way.
+    last: Instant,
+    /// Nothing goes on any more: a `hang` took it. Only its end is left.
+    swallows: Option<u64>,
+    row: Option<Row>,
+}
+
+/// What to do with what is here now.
+#[derive(Default)]
+struct Now {
+    close: bool,
+    swallow: bool,
+    latency: Duration,
+    up_rate: Option<u64>,
+    down_rate: Option<u64>,
+    /// Bytes from the server that may still pass.
+    room: Option<u64>,
+}
+
+impl Open {
+    /// `came`: bytes have just come, from either side.
+    fn now(&mut self, shared: &Shared, instance: u64, came: bool) -> Now {
+        let quiet = self.last.elapsed();
+        if came {
+            self.last = Instant::now();
+        }
+        if !there(shared, instance) {
+            return Now { close: true, ..Default::default() };
+        }
+        let fault = shared.decide_port(instance, &self.name, false, &mut self.seen);
+        if fault.as_ref().map(|f| f.arm) != self.fault.as_ref().map(|f| f.arm) {
+            (self.since, self.base) = (Instant::now(), self.row.as_ref().map_or(0, |r| r.down));
+            if let (Some(f), Some(row), Ok(mut sessions)) = (&fault, &self.row, shared.sessions.lock()) {
+                sessions.met_by(instance, row.id, &f.id);
+            }
+            self.fault = fault;
+        }
+        // What a hang held is never sent on: when it ends, the connection does.
+        if let Some(arm) = self.swallows {
+            let over = !shared.still_holds(instance, arm);
+            return Now { close: over, swallow: !over, ..Default::default() };
+        }
+        let Some((arm, tcp)) = self.fault.as_ref().map(|f| (f.arm, f.tcp.clone())) else { return Now::default() };
+        let mut now = Now::default();
+        let down = self.row.as_ref().map_or(0, |r| r.down);
+        let mut says = |to| {
+            if let Some(row) = &mut self.row {
+                row.to = to;
+            }
+        };
+        if tcp.refuse.is_some() {
+            says("failed:cut");
+            now.close = true;
+        }
+        match tcp.hang {
+            Some(Hang::Idle(i)) if came && quiet >= Duration::from_millis(i.idle_ms) => now.swallow = true,
+            Some(Hang::Now(_)) => now.swallow = true,
+            _ => {}
+        }
+        if now.swallow {
+            says("failed:hang");
+            self.swallows = Some(arm);
+        }
+        if let Some(ms) = tcp.latency_ms {
+            says("throttled");
+            now.latency = Duration::from_millis(ms);
+        }
+        if let Some(t) = &tcp.throttle {
+            says("throttled");
+            let rate = |kbps: Option<u64>| kbps.map(crate::rules::kbps_to_bytes_per_sec);
+            (now.up_rate, now.down_rate) = (rate(t.up_kbps), rate(t.down_kbps));
+        }
+        if let Some(c) = &tcp.cut {
+            let idle = c.idle_ms.is_some_and(|ms| (if came { quiet } else { self.last.elapsed() }) >= Duration::from_millis(ms));
+            let late = c.after_ms.is_some_and(|ms| self.since.elapsed() >= Duration::from_millis(ms));
+            now.room = c.after_bytes.map(|most| (self.base + most).saturating_sub(down));
+            if idle || late {
+                says("failed:cut");
+                now.close = true;
+            }
+        }
+        now
+    }
+}
+
+/// The pieces that are on their way to the app and not there yet.
+const ON_THE_WAY: usize = 1024;
+const PIECE: usize = 4096;
+
+/// Carries a connection both ways, as what holds for it now says, until either side ends it or a fault does.
+/// `first`: what the app sent while it was held.
+async fn carry(app: &mut TcpStream, server: &mut TcpStream, open: &std::sync::Mutex<Open>, shared: &Shared, instance: u64, first: Vec<u8>) {
+    let ask = |came: bool| open.lock().map_or_else(|_| Now { close: true, ..Default::default() }, |mut o| o.now(shared, instance, came));
+    let passed = |up: u64, down: u64| {
+        if let Ok(mut o) = open.lock()
+            && let Some(row) = &mut o.row
+        {
+            row.up += up;
+            row.down += down;
+        }
+    };
+    let (mut from_app, mut to_app) = app.split();
+    let (mut from_server, mut to_server) = server.split();
+    // Up: read, wait for the rate, send. Nothing is read ahead, so an app that left has little left to go on.
+    let upward = async {
+        let mut due = tokio::time::Instant::now();
+        let mut piece = first;
+        loop {
+            if piece.is_empty() {
+                piece.resize(PIECE, 0);
+                let n = from_app.read(&mut piece).await?;
+                piece.truncate(n);
+            }
+            if piece.is_empty() {
+                // It has said all it will. Where a fault holds things back that is all there is to hear of its leaving, and
+                // nothing goes on after that. (A database's client doesn't shut one half and wait.)
+                let now = ask(false);
+                if !now.swallow && now.latency.is_zero() && now.down_rate.is_none() {
+                    to_server.shutdown().await?;
+                    return Ok::<_, std::io::Error>(false);
+                }
+                return Ok(true);
+            }
+            let now = ask(true);
+            if now.close {
+                return Ok(true);
+            }
+            if !now.swallow {
+                if let Some(rate) = now.up_rate {
+                    due = due.max(tokio::time::Instant::now()) + Duration::from_micros((piece.len() as u64).saturating_mul(1_000_000) / rate.max(1));
+                    tokio::time::sleep_until(due).await;
+                }
+                to_server.write_all(&piece).await?;
+                passed(piece.len() as u64, 0);
+            }
+            piece.clear();
+        }
+    };
+    let (queue, mut queued) = tokio::sync::mpsc::channel::<(tokio::time::Instant, Vec<u8>)>(ON_THE_WAY);
+    // Its end is the queue's end.
+    let reader = async move {
+        loop {
+            let mut piece = vec![0; PIECE];
+            let Ok(n @ 1..) = from_server.read(&mut piece).await else { break };
+            piece.truncate(n);
+            if queue.send((tokio::time::Instant::now(), piece)).await.is_err() {
+                break;
+            }
+        }
+        drop(queue);
+    };
+    // Down: each piece in its turn, as late as the fault says now, and never before the one ahead of it.
+    let downward = async {
+        let mut due = tokio::time::Instant::now();
+        while let Some((came, piece)) = queued.recv().await {
+            let now = ask(true);
+            let mut at = due.max(came + now.latency);
+            if let Some(rate) = now.down_rate {
+                at = at.max(tokio::time::Instant::now()) + Duration::from_micros((piece.len() as u64).saturating_mul(1_000_000) / rate.max(1));
+            }
+            due = at;
+            tokio::time::sleep_until(at).await;
+            let now = ask(false);
+            if now.close {
+                return Ok(true);
+            }
+            if now.swallow {
+                continue;
+            }
+            let room = now.room.map_or(piece.len(), |r| usize::try_from(r).unwrap_or(usize::MAX).min(piece.len()));
+            to_app.write_all(&piece[..room]).await?;
+            passed(0, room as u64);
+            if room < piece.len() {
+                if let Ok(mut o) = open.lock()
+                    && let Some(row) = &mut o.row
+                {
+                    row.to = "failed:cut";
+                }
+                return Ok(true);
+            }
+        }
+        to_app.shutdown().await?;
+        Ok::<_, std::io::Error>(false)
+    };
+    // What comes due while nothing is sent: a cut by time or silence, a fault that was armed, a session that ended.
+    let watch = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if ask(false).close {
+                return;
+            }
+        }
+    };
+    tokio::pin!(upward, downward, watch, reader);
+    let (mut up_over, mut read_over) = (false, false);
+    loop {
+        tokio::select! {
+            () = &mut watch => return,
+            () = &mut reader, if !read_over => read_over = true,
+            done = &mut upward, if !up_over => match done {
+                Ok(false) => up_over = true,
+                _ => return,
+            },
+            // Down is done: closed, broken, or all of the server's has arrived and the app has said its last.
+            done = &mut downward => {
+                if matches!(done, Ok(false)) && !up_over {
+                    let _ = (&mut upward).await;
+                }
+                return;
+            }
         }
     }
 }
@@ -160,22 +385,24 @@ async fn connection(mut app: TcpStream, forward: Forward, shared: Arc<Shared>, i
         return;
     }
     let mut head = Vec::new();
-    let (mut met, mut row) = (None, None);
-    if let Some(held) = shared.decide_port(instance, &forward.name, started) {
-        let flow = NewFlow { rule: Some(held.id.clone()), ..flow.clone() };
+    let mut seen = Default::default();
+    let (mut row, mut held_by, mut outcome) = (None, None, "tunnelled");
+    let met = shared.decide_port(instance, &forward.name, true, &mut seen);
+    if let Some(met) = &met
+        && let Some(fault) = met.tcp.at_the_start()
+    {
+        let flow = NewFlow { rule: Some(met.id.clone()), ..flow.clone() };
+        let held = crate::engine::Held { id: met.id.clone(), arm: met.arm, fault };
         // Records the row, and holds the connection as long as its fault says. None: nothing of it goes on.
         let Some(its) = crate::proxy::meet(&mut app, &mut head, &shared, instance, &held, flow, started).await else { return };
-        (row, met) = (its, Some(held));
+        (row, held_by, outcome) = (its, Some(met.arm), if held.fault.throttle.is_some() { "throttled" } else { "tunnelled" });
     }
     let mut server = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&forward.upstream)).await {
         Ok(Ok(server)) => server,
         _ => {
             match (row, shared.sessions.lock()) {
                 // A faulted one has its row already.
-                (Some(id), Ok(mut sessions)) => {
-                    sessions.finish(instance, id, started, "tunnelled", "upstream-error");
-                    sessions.finish(instance, id, started, "throttled", "upstream-error");
-                }
+                (Some(id), Ok(mut sessions)) => sessions.finish(instance, id, started, outcome, "upstream-error"),
                 _ => {
                     record("upstream-error", None);
                 }
@@ -183,36 +410,18 @@ async fn connection(mut app: TcpStream, forward: Forward, shared: Arc<Shared>, i
             return;
         }
     };
-    let _ = (app.set_nodelay(true), server.set_nodelay(true));
     // Connecting can take long: the app may have left meanwhile, or the fault been undone.
-    if let Some(held) = &met
-        && (!shared.still_holds(instance, held.arm) || !crate::unread::there(&mut app, &mut head))
+    if let Some(arm) = held_by
+        && (!shared.still_holds(instance, arm) || !crate::unread::there(&mut app, &mut head))
     {
         if let (Some(id), Ok(mut sessions)) = (row, shared.sessions.lock()) {
-            sessions.finish(instance, id, started, "tunnelled", "abandoned");
-            sessions.finish(instance, id, started, "throttled", "abandoned");
+            sessions.finish(instance, id, started, outcome, "abandoned");
         }
         return;
     }
-    // A slowed or cut one writes its own row down; every other gets one that does.
-    let mut carried = met.as_ref().filter(|h| h.fault.breaks()).map(|h| crate::proxy::Carrying::new(&shared, instance, row, started, &h.fault));
-    let mut up = crate::unread::Meter::new(None, None);
-    let mut down = crate::unread::Meter::new(None, None);
-    let _row = carried.is_none().then(|| Row { id: row.or_else(|| record("tunnelled", None)), shared: shared.clone(), instance, started, up: up.passed(), down: down.passed() });
-    let gone = async {
-        while there(&shared, instance) {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    let (up, down, until) = match &mut carried {
-        Some(c) => (&mut c.up, &mut c.down, c.until),
-        None => (&mut up, &mut down, None),
-    };
-    let cut = tokio::select! {
-        cut = crate::unread::carry(&mut app, &mut server, up, down, until, &head) => cut,
-        () = gone => false,
-    };
-    if cut && let Some(c) = &carried {
-        c.cut();
-    }
+    let _ = (app.set_nodelay(true), server.set_nodelay(true));
+    let id = row.or_else(|| shared.record(instance, NewFlow { outcome: "tunnelled".into(), rule: met.as_ref().map(|m| m.id.clone()), ..flow.clone() }, started));
+    let row = id.map(|id| Row { shared: shared.clone(), instance, id, started, from: outcome, to: outcome, up: 0, down: 0 });
+    let open = std::sync::Mutex::new(Open { name: forward.name.clone(), seen, fault: met, since: Instant::now(), base: 0, last: Instant::now(), swallows: None, row });
+    carry(&mut app, &mut server, &open, &shared, instance, head).await;
 }

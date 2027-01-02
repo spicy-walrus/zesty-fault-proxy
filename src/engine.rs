@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Tcp, Unread, WriteAllowance, climbs, host_matches, too_wide,
+    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Hang, Tcp, Unread, WriteAllowance, climbs, host_matches, too_wide,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -252,8 +252,8 @@ struct Wire {
     /// For a fault of lookups: only `host` and `limits` of it count, and `dns` says the rest.
     unread: Unread,
     dns: Option<Dns>,
-    /// A fault of a declared port: `host` is the port's name.
-    on_port: bool,
+    /// For a fault of a declared port, in place of `fault`: `host` is the port's name.
+    tcp: Option<Tcp>,
     window: Option<Window>,
     matches: u64,
     hits: u64,
@@ -277,6 +277,12 @@ impl Wire {
 
 /// What to do with an unread connection.
 #[derive(Debug, Clone)]
+pub struct PortFault {
+    pub id: String,
+    pub arm: u64,
+    pub tcp: Tcp,
+}
+
 pub struct Held {
     pub id: String,
     pub arm: u64,
@@ -294,6 +300,9 @@ pub struct UnreadStatus {
     /// For lookups of a name, in place of `fault`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dns: Option<Dns>,
+    /// For a declared port, in place of `fault`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<Tcp>,
     pub matches: u64,
     pub hits: u64,
     /// What it does to the next connection, and that zesty can't see what it breaks.
@@ -999,8 +1008,9 @@ impl Engine {
     }
 
     fn arm_tcp(&mut self, tcp: Tcp, window: Option<Window>) -> String {
-        let id = self.arm_wire(tcp.fault(), None, window);
-        self.wires.iter_mut().filter(|w| w.id == id).for_each(|w| w.on_port = true);
+        let as_wire = Unread { id: tcp.id.clone(), host: tcp.on.clone(), limits: tcp.limits.clone(), ..Default::default() };
+        let id = self.arm_wire(as_wire, None, window);
+        self.wires.iter_mut().filter(|w| w.id == id).for_each(|w| w.tcp = Some(tcp.clone()));
         id
     }
 
@@ -1011,7 +1021,7 @@ impl Engine {
 
     fn arm_wire(&mut self, unread: Unread, dns: Option<Dns>, window: Option<Window>) -> String {
         let id = unread.id.clone().unwrap_or_else(|| (1..).map(|n| format!("u{n}")).find(|id| !self.wires.iter().any(|w| &w.id == id) && !self.rules.iter().any(|r| &r.id == id)).unwrap_or_default());
-        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, on_port: false, window, matches: 0, hits: 0, by: None, agent: false, _counted: Counted::new() });
+        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, tcp: None, window, matches: 0, hits: 0, by: None, agent: false, _counted: Counted::new() });
         self.list_changed();
         id
     }
@@ -1030,14 +1040,63 @@ impl Engine {
     /// of them. It counts the connection, and starts the phases' clock if a fault of a phase names its host.
     /// `agents_may_break`: a person lets agents break connections. Without that an agent's `throttle` or `cut` passes a connection by.
     pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<Held> {
-        let i = self.meets(names, Some(port), false, now, &agents_may_break)?;
+        let i = self.meets(names, Some(port), now, &agents_may_break)?;
         Some(self.taken(i))
     }
 
-    /// What a connection to the declared port `name`, begun at `now`, meets.
-    pub fn decide_port(&mut self, name: &str, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<Held> {
-        let i = self.meets(&[name], Some(0), true, now, &agents_may_break)?;
-        Some(self.taken(i))
+    /// The fault that holds now for a connection to the declared port `name`: as it comes (`new`), or while it is open.
+    /// `seen`: what this connection has been counted for, by arming, and whether it took it. Each is judged once.
+    pub fn decide_port(&mut self, name: &str, now: Instant, new: bool, seen: &mut HashMap<u64, bool>, agents_may_break: impl Fn() -> bool) -> Option<PortFault> {
+        if self.before_reset(now) {
+            return None;
+        }
+        let meant = |w: &Wire| w.tcp.is_some() && w.unread.host == name;
+        if new
+            && let Some(plan) = &mut self.plan
+            && run_of(&plan.clock).began.is_none()
+            && plan.start_on.is_none()
+            && self.wires.iter().any(|w| w.window.is_some() && meant(w))
+        {
+            run_of(&plan.clock).began = Some(now);
+        }
+        for i in 0..self.wires.len() {
+            let w = &self.wires[i];
+            let Some(tcp) = w.tcp.as_ref().filter(|_| meant(w)) else { continue };
+            let took = seen.get(&w.arm) == Some(&true);
+            // One that is open meets no delay, and no fault for new ones only, unless it took it as it came.
+            if !new && !took && (tcp.only.is_some() || tcp.delay_ms.is_some()) || w.agent && tcp.breaks() && !agents_may_break() {
+                continue;
+            }
+            if w.window.as_ref().is_some_and(|x| x.at(now).is_some()) {
+                continue;
+            }
+            if let Some(&took) = seen.get(&w.arm) {
+                if took { return Some(PortFault { id: w.id.clone(), arm: w.arm, tcp: tcp.clone() }) }
+                continue;
+            }
+            let (arm, probability, breaks) = (w.arm, w.unread.limits.probability, tcp.breaks());
+            match w.skip(now) {
+                Some(Skip::NotNow | Skip::Expired | Skip::UsedUp) => continue,
+                after => {
+                    self.wires[i].matches += 1;
+                    self.rules_rev = crate::flows::next_change();
+                    if after.is_some() {
+                        seen.insert(arm, false);
+                        continue;
+                    }
+                }
+            }
+            let takes = probability.is_none_or(|p| self.rng.next_f64() < p);
+            seen.insert(arm, takes);
+            if !takes {
+                continue;
+            }
+            self.wires[i].hits += 1;
+            self.broke += u64::from(breaks);
+            let w = &self.wires[i];
+            return w.tcp.clone().map(|tcp| PortFault { id: w.id.clone(), arm, tcp });
+        }
+        None
     }
 
     fn taken(&mut self, i: usize) -> Held {
@@ -1064,7 +1123,7 @@ impl Engine {
         {
             return found(&self.wires, arm?, false);
         }
-        let met = self.meets(&[name], None, false, now, &agents_may_break).map(|i| self.wires[i].arm);
+        let met = self.meets(&[name], None, now, &agents_may_break).map(|i| self.wires[i].arm);
         if self.lookups.len() >= MOST_LOOKUPS {
             self.lookups.clear();
         }
@@ -1073,11 +1132,11 @@ impl Engine {
     }
 
     /// The first fault that takes a connection to `names` on `port`, or without a port a lookup of them. It counts it.
-    fn meets(&mut self, names: &[&str], port: Option<u16>, on_port: bool, now: Instant, agents_may_break: &dyn Fn() -> bool) -> Option<usize> {
+    fn meets(&mut self, names: &[&str], port: Option<u16>, now: Instant, agents_may_break: &dyn Fn() -> bool) -> Option<usize> {
         if self.before_reset(now) {
             return None;
         }
-        let meant = |w: &Wire| w.dns.is_some() == port.is_none() && w.on_port == on_port && names.iter().any(|name| w.unread.is_for(name, port.unwrap_or_default()));
+        let meant = |w: &Wire| w.dns.is_some() == port.is_none() && w.tcp.is_none() && names.iter().any(|name| w.unread.is_for(name, port.unwrap_or_default()));
         if let Some(plan) = &mut self.plan
             && run_of(&plan.clock).began.is_none()
         {
@@ -1137,6 +1196,21 @@ impl Engine {
             let again = if u.breaks() { " A write on its way may be sent again." } else { "" };
             let host = crate::log::tame(&u.host);
             let says = match &w.dns {
+                _ if w.tcp.is_some() => {
+                    let t = w.tcp.as_ref().expect("asked just now");
+                    let what = match (t.refuse, t.hang, t.delay_ms, t.latency_ms) {
+                        (Some(_), ..) => "is closed".to_string(),
+                        (_, Some(Hang::Idle(i)), ..) => format!("swallows what comes after {} s of silence", i.idle_ms as f64 / 1000.0),
+                        (_, Some(_), ..) => "passes nothing on".to_string(),
+                        (.., Some(ms), _) => format!("is made {} s late", ms as f64 / 1000.0),
+                        (.., Some(ms)) => format!("gets every answer {} s late", ms as f64 / 1000.0),
+                        _ if t.cut.is_some() => "is broken off".to_string(),
+                        _ => "is slowed".to_string(),
+                    };
+                    let open = if t.delay_ms.is_some() { "" } else if t.only.is_some() { " Connections that are open are left alone." } else { " Open ones too." };
+                    let again = if t.breaks() { " A write on its way may be sent again." } else { "" };
+                    format!("{phase}A connection to the port {host} {what}.{open}{again}")
+                }
                 Some(d) => {
                     let what = match (d.answer, d.delay_ms) {
                         (Some(Answered::NoSuchHost), _) => "that there is no such host".to_string(),
@@ -1147,11 +1221,10 @@ impl Engine {
                     };
                     format!("{phase}A lookup of {host} is answered {what}. Only phones on WireGuard ask zesty, and connections that are open ask nothing.")
                 }
-                None if w.on_port => format!("{phase}A new connection to the port {host} {what}. Connections that are open are left alone.{again}"),
                 None => format!("{phase}A new connection to {host} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.{again}"),
             };
-            let (fault, dns) = if w.dns.is_some() { (None, w.dns.clone()) } else { (Some(u.clone()), None) };
-            UnreadStatus { id: w.id.clone(), arm: w.arm, fault, dns, matches: w.matches, hits: w.hits, says, by: w.by.clone(), agent: w.agent }
+            let (fault, dns) = if w.dns.is_some() || w.tcp.is_some() { (None, w.dns.clone()) } else { (Some(u.clone()), None) };
+            UnreadStatus { id: w.id.clone(), arm: w.arm, fault, dns, tcp: w.tcp.clone(), matches: w.matches, hits: w.hits, says, by: w.by.clone(), agent: w.agent }
         };
         self.wires.iter().map(status).collect()
     }
@@ -1164,8 +1237,10 @@ impl Engine {
                 format!("{}: only a lookup of {host} meets it, and only by a phone on WireGuard: through a proxy setting an app asks zesty no names. A phone may keep an address for 10 seconds.", w.id)
             } else if w.unread.breaks() {
                 format!("{}: zesty can't see what this breaks on {host}. A write on its way may be sent again, and reach the server twice.", w.id)
-            } else if w.on_port {
-                format!("{}: only new connections to the port {host} meet it: one that is open is left alone.", w.id)
+            } else if let Some(t) = &w.tcp {
+                let open = if t.only.is_some() || t.delay_ms.is_some() { "only new connections" } else { "open connections too" };
+                let again = if t.breaks() { " A write on its way may be sent again, and reach the server twice." } else { "" };
+                format!("{}: {open} to the port {host} meet it.{again}", w.id)
             } else {
                 format!("{}: only new connections to {host} meet it: one that is open is left alone.", w.id)
             }

@@ -63,7 +63,8 @@ pub enum Listen {
     At(String),
 }
 
-/// A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`.
+/// A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `latency_ms`, `throttle`, `cut`. It
+/// takes connections that are open too, unless it says `only: new`.
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tcp {
@@ -71,28 +72,78 @@ pub struct Tcp {
     pub id: Option<String>,
     /// The port's name.
     pub on: String,
-    /// Closed before anything goes on.
+    /// Closed: a new one before anything goes on, an open one at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refuse: Option<bool>,
-    /// Held, and nothing goes on.
+    /// Nothing goes on, either way. With `idle_ms`: from the first word after so long a silence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hang: Option<bool>,
-    /// Connected this long after it came.
+    pub hang: Option<Hang>,
+    /// A new connection is made this long after it came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u64>,
+    /// Everything that the server sends arrives this much later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throttle: Option<Throttle>,
+    /// Broken off. It can make an app send a write again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cut: Option<Cut>,
+    pub cut: Option<TcpCut>,
+    /// `new`: connections that are open are left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
     #[serde(default)]
     pub limits: Limits,
 }
 
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Only {
+    New,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Hang {
+    Now(bool),
+    Idle(Idle),
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Idle {
+    pub idle_ms: u64,
+}
+
+/// Where a `cut` breaks a port's connection: whichever comes first. Bytes and time count from when it took the connection.
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TcpCut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u64>,
+    /// Bytes from the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_bytes: Option<u64>,
+    /// Quiet for this long, either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
+}
+
 impl Tcp {
-    /// The same fault, in the shape that the faults for unread connections have.
-    pub fn fault(&self) -> Unread {
-        let Self { id, on, refuse, hang, delay_ms, throttle, cut, limits } = self.clone();
-        Unread { id, host: on, port: None, refuse, hang, delay_ms, throttle, cut, limits }
+    /// What it does to a connection as it comes, in the shape that the faults for unread connections have. None: it only does
+    /// something to one that has gone on.
+    pub fn at_the_start(&self) -> Option<Unread> {
+        let Self { id, on, refuse, hang, delay_ms, throttle, cut, limits, .. } = self.clone();
+        let hang = matches!(hang, Some(Hang::Now(true))).then_some(true);
+        let cut = cut.filter(|c| c.after_ms.is_some() || c.after_bytes.is_some()).map(|c| Cut { after_ms: c.after_ms, after_bytes: c.after_bytes });
+        let any = refuse.is_some() || hang.is_some() || delay_ms.is_some() || throttle.is_some() || cut.is_some();
+        any.then_some(Unread { id, host: on, port: None, refuse, hang, delay_ms, throttle, cut, limits })
+    }
+
+    /// Whether it can break something that is under way, where a write may be.
+    pub fn breaks(&self) -> bool {
+        let reaches_open = self.only.is_none() && (self.refuse.is_some() || self.hang.is_some());
+        reaches_open || self.latency_ms.is_some() || self.throttle.is_some() || self.cut.is_some()
     }
 }
 
@@ -743,7 +794,7 @@ pub fn validate(doc: &Document) -> Vec<String> {
     let places = doc.tcp.iter().enumerate().map(|(i, t)| (format!("tcp[{i}]"), t));
     let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.tcp.iter().enumerate().map(move |(i, t)| (format!("phases[{p}].tcp[{i}]"), t)));
     for (at, tcp) in places.chain(phased) {
-        out.extend(check_fault(&tcp.fault(), &at, "tcp"));
+        out.extend(check_tcp(tcp, &at));
         // A file that declares ports names its own; one that is armed into a session is checked there.
         if !doc.ports.is_empty() && !doc.ports.iter().any(|p| p.name == tcp.on) {
             out.push(format!("{at}: on: {} is no port of this file", crate::log::tame(&tcp.on)));
@@ -795,6 +846,36 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
         }
     }
     out.extend(check_fault(u, at, "unread"));
+    out
+}
+
+fn check_tcp(t: &Tcp, at: &str) -> Vec<String> {
+    let faults = [t.refuse.is_some(), t.hang.is_some(), t.delay_ms.is_some(), t.latency_ms.is_some(), t.throttle.is_some(), t.cut.is_some()].iter().filter(|x| **x).count();
+    if faults != 1 {
+        return vec![format!("{at}: one of refuse, hang, delay_ms, latency_ms, throttle, cut, and just one")];
+    }
+    let idle = match (t.hang, &t.cut) {
+        (Some(Hang::Idle(i)), _) => Some(i.idle_ms),
+        (_, Some(c)) => c.idle_ms,
+        _ => None,
+    };
+    let mut out = Vec::new();
+    if idle.is_some_and(|ms| !(1..=MAX_CUT_MS).contains(&ms)) {
+        out.push(format!("{at}: idle_ms is 1 to {MAX_CUT_MS} (an hour)"));
+    }
+    if t.latency_ms.is_some_and(|ms| !(1..=MAX_WAIT_MS).contains(&ms)) {
+        out.push(format!("{at}: latency_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
+    }
+    if t.hang == Some(Hang::Now(false)) {
+        out.push(format!("{at}: refuse and hang are true, or left out"));
+    }
+    if t.cut.as_ref().is_some_and(|c| c.after_ms.is_none() && c.after_bytes.is_none() && c.idle_ms.is_none()) {
+        out.push(format!("{at}: cut needs after_ms, after_bytes or idle_ms"));
+    }
+    // The rest as for any connection's fault; one that only reaches open connections is checked here, as a plain one.
+    let mut plain = t.at_the_start().unwrap_or_else(|| Unread { refuse: Some(true), limits: t.limits.clone(), ..Default::default() });
+    plain.id = t.id.clone();
+    out.extend(check_fault(&plain, at, "tcp"));
     out
 }
 

@@ -1694,9 +1694,9 @@ fn may_move_phases(shared: &Shared, engine: &crate::engine::Engine) -> bool {
 /// Why an agent may not arm `doc`'s faults for unread connections: breaking one can make an app send a write twice, as a bad line
 /// can, and `*` meets every host that the device talks to. Both are for a person to allow.
 fn agent_may_not_break(shared: &Shared, doc: &rules::Document) -> Option<&'static str> {
-    let dangerous = doc.all_tcp().any(|t| t.fault().breaks()) || doc.all_unread().any(|u| u.breaks() || rules::too_wide(&u.host)) || doc.all_dns().any(|d| rules::too_wide(&d.name));
+    let dangerous = doc.all_tcp().any(rules::Tcp::breaks) || doc.all_unread().any(|u| u.breaks() || rules::too_wide(&u.host)) || doc.all_dns().any(|d| rules::too_wide(&d.name));
     (dangerous && !May::SlowPhones.is_on(&shared.config.config_dir).unwrap_or(false)).then_some(
-        "nothing was armed: a throttle or a cut of a connection that isn't read can make an app send a write twice, and `*` or a wildcard over one ending (*.com, *.co.nz) takes in nearly everything. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms and name the hosts, such as *.shop.example",
+        "nothing was armed: a throttle or a cut of a connection that isn't read can make an app send a write twice, and `*` or a wildcard over one ending (*.com, *.co.nz) takes in nearly everything. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms and name the hosts, such as *.shop.example. On a port, whatever reaches open connections counts too: delay_ms, or refuse or hang with only: new, need no leave",
     )
 }
 
