@@ -415,6 +415,10 @@ async fn connection(mut app: TcpStream, forward: Forward, declared: SocketAddr, 
     {
         s.engine.note_connection(&forward.name, started);
     }
+    // Accepted just before its session ended: the server hears nothing of it.
+    if !there(&shared, instance) {
+        return;
+    }
     // Asked for each connection: an allow that was taken back holds from the next one on.
     if let Err(why) = may(&shared.config.config_dir, declared, &forward.upstream) {
         record("failed:refuse", Some(why));
