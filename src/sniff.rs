@@ -134,6 +134,14 @@ pub fn dns_address(query: &[u8], address: std::net::Ipv4Addr, secs: u8) -> Optio
     Some(answer)
 }
 
+/// An answer that says `code` in place of the truth: 2 the server failed, 3 no such host, 5 refused. Without an SOA record, so that
+/// no phone should keep it (RFC 2308).
+pub fn dns_says(query: &[u8], code: u8) -> Option<Vec<u8>> {
+    let (_, end) = dns_question(query)?;
+    query.get(end..end + 4)?;
+    Some(dns_no_records(query, end, 0, code))
+}
+
 /// "Too long for one datagram: ask again over TCP."
 pub fn dns_truncated(query: &[u8]) -> Option<Vec<u8>> {
     let (_, end) = dns_question(query)?;

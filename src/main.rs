@@ -686,7 +686,7 @@ fn show_peer(dir: &std::path::Path, peer: &fault_proxy::wireguard::PeerFile, end
     fault_proxy::private::write(&file, &config)?;
     println!("{qr}
 Peer {} ({}): scan in the WireGuard app, or import {}
-The QR code and file hold this phone's private key; don't share them.", peer.name, peer.address, file.display());
+The QR code and file hold this phone's private keys; don't share them.", peer.name, peer.address, file.display());
     Ok(())
 }
 
@@ -1275,7 +1275,8 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 PeerAction::List => {
                     for p in wireguard::list_peers(&dir)? {
-                        println!("{:<20} {}", p.name, p.address);
+                        let lacks = if p.preshared_key.is_some() { String::new() } else { format!("  no preshared key: {}", fault_proxy::devices::anew(&p.name)) };
+                        println!("{:<20} {}{lacks}", p.name, p.address);
                     }
                 }
                 PeerAction::Rm { name } if wireguard::remove_peer(&dir, &name)? => {
@@ -1302,8 +1303,16 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Rules { action: RulesAction::Armed { json } } => {
             let s = Client::from_env(&dir)?.ok("GET", &session, None).await?;
             let rules = client::list(&s, "rules", "which rules are armed")?;
+            // Left out without any.
+            let unread = match s.get("unread") {
+                Some(_) => client::list(&s, "unread", "which unread connections meet a fault")?.as_slice(),
+                None => &[],
+            };
             if json {
                 let mut all = json!({"rules": rules});
+                if !unread.is_empty() {
+                    all["unread"] = json!(unread);
+                }
                 if let Some(why) = s.get("if_all_undone") {
                     all["if_all_undone"] = why.clone();
                 }
@@ -1311,7 +1320,11 @@ async fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             rules.iter().for_each(|r| println!("{}", armed_line(r)));
-            if rules.is_empty() {
+            for u in unread {
+                let (says, id) = u["says"].as_str().zip(u["id"].as_str()).context("what a fault for unread connections does isn't known")?;
+                println!("{}  ({id})", fault_proxy::says::plain(says));
+            }
+            if rules.is_empty() && unread.is_empty() {
                 eprintln!("nothing is armed in session {}", cli.session);
             }
             Ok(())
@@ -1687,7 +1700,8 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
     let scope = rama::graceful::Scope::new();
     let mut sessions = Sessions::new(&doc, seed, Instant::now()).map_err(anyhow::Error::msg)?;
     if let (Some(f), Some(s)) = (&rules_file, sessions.get_mut("default")) {
-        let ids: Vec<String> = s.engine.rules().into_iter().map(|r| r.id).collect();
+        let mut ids: Vec<String> = s.engine.rules().into_iter().map(|r| r.id).collect();
+        ids.extend(s.engine.unread().into_iter().map(|u| u.id));
         s.engine.armed_by(&ids, 0, Some("rules file"), false);
         s.by = Some("rules file".into());
         for w in s.engine.rule_warnings(&doc.all_rules().cloned().collect::<Vec<_>>()).into_iter().chain(s.engine.phase_warnings()) {

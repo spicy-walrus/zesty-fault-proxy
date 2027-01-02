@@ -40,7 +40,7 @@ pub use os::*;
 mod os {
     use std::ffi::c_void;
     use std::fs::File;
-    use std::io::{Error, Result};
+    use std::io::{Error, ErrorKind, Result};
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::io::{AsRawHandle as _, AsRawSocket, FromRawHandle as _};
     use std::path::{Component, Path, Prefix};
@@ -59,7 +59,7 @@ mod os {
     };
     use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount, OpenProcessToken};
 
@@ -201,16 +201,22 @@ mod os {
 
     /// Makes the file `path` for this user alone, open to write and read. One that is there is an error.
     pub fn create_new(path: &Path) -> Result<File> {
-        let path = wide_path(path)?;
-        mine_alone("", |sa| {
-            // Shared as Rust's own files are.
+        let (named, path) = (path, wide_path(path)?);
+        let made = mine_alone("", |sa| {
+            // Shared as Rust's own files are. A link is opened as itself and so is in the way: without that flag CREATE_NEW follows one and makes what
+            // it points to.
             // SAFETY: a text that ends with a zero, and rights that live until the call is over.
-            let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null_mut()) };
+            let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, null_mut()) };
             if h == INVALID_HANDLE_VALUE {
                 return Err(Error::last_os_error());
             }
             // SAFETY: a new handle to a file, and nobody else has it.
             Ok(unsafe { File::from_raw_handle(h) })
+        });
+        // Of a folder or a junction in the way Windows says only "Access is denied".
+        made.map_err(|e| match std::fs::symlink_metadata(named) {
+            Ok(_) => Error::new(ErrorKind::AlreadyExists, format!("something is there already, and a new file is never made over it or through a link: {}", named.display())),
+            Err(_) => e,
         })
     }
 
@@ -382,6 +388,48 @@ mod tests {
     #[test]
     fn what_is_distrusted_can_be_read() {
         assert!(super::distrusted().is_ok());
+    }
+
+    /// What stands at a new file's name is never gone through: otherwise whoever may put a link there says where the file is made.
+    #[cfg(windows)]
+    fn nothing_is_made_through(name: &str, link: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>) {
+        let dir = std::env::temp_dir().join(format!("zesty-link-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (at, target) = (dir.join("new"), dir.join("not-there"));
+        match link(&at, &target) {
+            // Windows wants Developer Mode or a privilege for a link to a file. CI has it.
+            Err(e) if e.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none() => {
+                #[allow(clippy::print_stderr)]
+                {
+                    eprintln!("not tried: this account may not make a link to a file");
+                }
+            }
+            made => {
+                made.unwrap();
+                let said = super::create_new(&at).map(drop).unwrap_err();
+                assert!(!target.exists(), "made what the link points to");
+                assert_eq!(said.kind(), std::io::ErrorKind::AlreadyExists, "{said}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_is_never_made_through_a_link_to_a_file() {
+        nothing_is_made_through("file", |at, target| std::os::windows::fs::symlink_file(target, at));
+    }
+
+    /// A junction needs no rights to make.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_is_never_made_through_a_junction() {
+        nothing_is_made_through("junction", |at, target| {
+            let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(target).output()?;
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            Ok(())
+        });
     }
 
     const ME: &str = "S-1-5-21-1-2-3-1001";

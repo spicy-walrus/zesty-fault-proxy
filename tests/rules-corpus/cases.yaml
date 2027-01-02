@@ -138,6 +138,16 @@ invalid:
   - { rejects: "min is at most max", rule: { match: {}, throttle: { latency_ms: { min: 0, max: 0 } } } }
   - { rejects: "min is at most max", rule: { match: {}, throttle: { latency_ms: { min: 1, max: 600001 } } } }
   - { rejects: "latency_ms", rule: { match: {}, throttle: { latency_ms: { min: 1 } } } }
+  - { rejects: "just one", doc: { version: 1, unread: [{ host: a.test }] } }
+  - { rejects: "just one", doc: { version: 1, unread: [{ host: a.test, refuse: true, hang: true }] } }
+  - { rejects: "refuse and hang are true", doc: { version: 1, unread: [{ host: a.test, refuse: false }] } }
+  - { rejects: "delay_ms is 1 to", doc: { version: 1, unread: [{ host: a.test, delay_ms: 0 }] } }
+  - { rejects: "window_ms", doc: { version: 1, unread: [{ host: a.test, refuse: true, limits: { window_ms: 5 } }] } }
+  - { rejects: "unread[0]", doc: { version: 1, unread: [{ host: "https://a.test", refuse: true }] } }
+  - { rejects: "just one", doc: { version: 1, dns: [{ name: a.test }] } }
+  - { rejects: "just one", doc: { version: 1, dns: [{ name: a.test, answer: refused, delay_ms: 5 }] } }
+  - { rejects: "window_ms", doc: { version: 1, dns: [{ name: a.test, answer: refused, limits: { window_ms: 5 } }] } }
+  - { rejects: "answer", doc: { version: 1, dns: [{ name: a.test, answer: gone }] } }
 # How an unquoted value may be written, read as the value of a key in an answer's body: it arrives as it was written, or the
 # file is refused. Only the daemon is asked (tests/engine.rs): the schema sees what Python's YAML made of it, which is older and
 # reads NO as false, 12:30 as 750 and a date as a date.

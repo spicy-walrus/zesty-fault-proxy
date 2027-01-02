@@ -1442,3 +1442,31 @@ fn run_ends_by_itself_with_what_the_expectations_say() {
         }
     });
 }
+
+#[test]
+fn rules_armed_lists_the_faults_for_unread_connections() {
+    let tmp = tempfile::tempdir().expect("home");
+    with_daemon(tmp.path(), &["--target", "api.example.test"], |run| {
+        let file = tmp.path().join("u.yaml");
+        std::fs::write(&file, "version: 1\nunread: [{ id: pay, host: pay.example.test, refuse: true }]\n").expect("write");
+        let armed = run(&["arm", file.to_str().expect("utf-8")]);
+        assert!(printed(&armed)["warnings"].to_string().contains("only new connections"), "{armed:?}");
+        let listed = String::from_utf8_lossy(&run(&["rules", "armed"]).stdout).into_owned();
+        assert!(listed.contains("pay.example.test") && listed.contains("can't see what it breaks") && listed.contains("(pay)"), "{listed}");
+        assert_eq!(printed(&run(&["rules", "armed", "--json"]))["unread"][0]["id"], "pay");
+        assert!(run(&["disarm", "pay"]).status.success());
+        assert!(stderr(&run(&["rules", "armed"])).contains("nothing is armed"));
+    });
+}
+
+#[test]
+fn faults_for_unread_hosts_and_lookups_from_the_rules_file_say_that_it_armed_them() {
+    let home = tempfile::tempdir().expect("home");
+    let rules = home.path().join("r.yaml");
+    std::fs::write(&rules, "version: 1\nunread: [{ host: a.test, refuse: true }]\ndns: [{ name: b.test, answer: refused }]\n").expect("write");
+    with_daemon(home.path(), &["--rules", rules.to_str().expect("utf-8")], |run| {
+        let armed = printed(&run(&["rules", "armed", "--json"]));
+        let by: Vec<&serde_json::Value> = armed["unread"].as_array().expect("unread").iter().map(|u| &u["by"]).collect();
+        assert_eq!(by, ["rules file", "rules file"], "{armed}");
+    });
+}

@@ -1,0 +1,7 @@
+# Faults for hosts that are not read: zesty sees no request of theirs. See docs/spec/01-rules.md.
+version: 1
+targets: [api.example.com]
+unread:
+  - { host: api.pay.example, refuse: true }        # the payment provider is down
+  - { host: "*.stats.example", hang: true }        # analytics hangs
+  - { host: cdn.example.net, delay_ms: 3000 }      # the CDN is slow to answer

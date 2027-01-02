@@ -5,7 +5,7 @@ description: Make chosen HTTPS requests from a phone, emulator, simulator, brows
 
 # zesty-fault-proxy
 
-This describes **0.7.2**: check `zesty-fault-proxy --version`. An older one lacks some of it: `zesty-fault-proxy --help` says what it has.
+This describes **0.7.3**: check `zesty-fault-proxy --version`. An older one lacks some of it: `zesty-fault-proxy --help` says what it has.
 
 It is a local HTTPS proxy with rules. A device reaches it as its HTTP proxy or over WireGuard. It decrypts only the **target** hosts (the device
 must trust its CA) and passes everything else on unread. Over WireGuard, with an app that looks names up
@@ -114,6 +114,8 @@ One action per rule: `respond` (or a `sequence` of answers), `forward` (`delay_m
 Faults by time, from the app's first request: `phases` in the document (same page, "Phases").
 A phase without `for_ms` waits for `zesty-fault-proxy phase next` (`phase_next`); `flows` and `wait-flow` take `--phase`.
 `zesty-fault-proxy run FILE` runs timed phases once and exits by their `expect`.
+A host that isn't read (pinned, another company's) can still be refused, hung or delayed: `unread` in the document (same page, "Hosts that aren't read"). zesty can't see what that breaks, and it protects no write. `throttle` and `cut` there can make the app send a write twice: for an agent only with the person's leave.
+Over WireGuard a name's lookup can fail or come late: `dns` in the document (same page, "Faults for lookups").
 Check a document with `rules_lint` (`zesty-fault-proxy lint FILE`). Since 0.4.0 it refuses what can't mean what it says: an unknown key, a method that
 doesn't exist, `times: 0`, a rewrite that changes nothing, a pointer without its `/`.
 

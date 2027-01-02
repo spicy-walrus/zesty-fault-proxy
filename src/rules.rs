@@ -29,8 +29,96 @@ pub struct Document {
     /// The request that starts the phases' clock. Absent: any request to a target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_on: Option<Match>,
+    /// Faults for connections that nobody reads (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<Unread>,
+    /// Faults for the names that phones on WireGuard look up (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Dns>,
     #[serde(default)]
     pub expect: Vec<Expectation>,
+}
+
+/// What a lookup is answered in place of the truth.
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(rename = "DnsAnswer")]
+pub enum Answered {
+    NoSuchHost,
+    Refused,
+    ServerFailed,
+    /// Nothing comes back.
+    None,
+}
+
+/// A fault for the lookups of a name. One of `answer`, `delay_ms`.
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dns {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A name, `*.` and a name, or `*`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Answered>,
+    /// The true answer, this much later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// Where a `cut` breaks an unread connection: one or both, whichever comes first.
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cut {
+    /// This long after it was connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u64>,
+    /// At the first byte of the server's beyond this many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_bytes: Option<u64>,
+}
+
+/// A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`.
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unread {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// A name, `*.` and a name, an address, or `*` for every host that isn't read.
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Closed before anything goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse: Option<bool>,
+    /// Held, never connected, until the app gives up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang: Option<bool>,
+    /// Connected this long after it came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    /// Slowed, as it says. It can make an app send a write again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
+    /// Broken off. It can make an app send a write again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+impl Unread {
+    /// Whether it breaks a connection that has gone on, where a write may be on its way.
+    pub fn breaks(&self) -> bool {
+        self.throttle.is_some() || self.cut.is_some()
+    }
+
+    /// Whether it is meant for a connection to `host` and `port`.
+    pub fn is_for(&self, host: &str, port: u16) -> bool {
+        (self.host == "*" || host_matches(&self.host, host)) && self.port.is_none_or(|p| p == port)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +130,10 @@ pub struct Phase {
     pub for_ms: Option<u64>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<Unread>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Dns>,
     /// Counts the requests that began in this phase. Never reached, it fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expectation>,
@@ -82,6 +174,16 @@ impl Document {
     /// Every rule it names, those of its phases first, as they are tried.
     pub fn all_rules(&self) -> impl Iterator<Item = &Rule> {
         self.phases.iter().flat_map(|p| &p.rules).chain(&self.rules)
+    }
+
+    /// Every fault for unread connections it names, those of its phases first.
+    pub fn all_unread(&self) -> impl Iterator<Item = &Unread> {
+        self.phases.iter().flat_map(|p| &p.unread).chain(&self.unread)
+    }
+
+    /// Every fault for lookups it names, those of its phases first.
+    pub fn all_dns(&self) -> impl Iterator<Item = &Dns> {
+        self.phases.iter().flat_map(|p| &p.dns).chain(&self.dns)
     }
 
     /// Every expectation it names, its own first, then those of its phases.
@@ -554,6 +656,26 @@ pub fn validate(doc: &Document) -> Vec<String> {
         }
     }
     out.extend(check_phases(doc));
+    let places = doc.dns.iter().enumerate().map(|(i, d)| (format!("dns[{i}]"), d));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.dns.iter().enumerate().map(move |(i, d)| (format!("phases[{p}].dns[{i}]"), d)));
+    for (at, dns) in places.chain(phased) {
+        out.extend(check_dns(dns, &at));
+        if let Some(id) = &dns.id
+            && !ids.insert(id)
+        {
+            out.push(format!("{at}: id {id} is used twice in this document"));
+        }
+    }
+    let places = doc.unread.iter().enumerate().map(|(i, u)| (format!("unread[{i}]"), u));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.unread.iter().enumerate().map(move |(i, u)| (format!("phases[{p}].unread[{i}]"), u)));
+    for (at, unread) in places.chain(phased) {
+        out.extend(check_unread(unread, &doc.targets, &at));
+        if let Some(id) = &unread.id
+            && !ids.insert(id)
+        {
+            out.push(format!("{at}: id {id} is used twice in this document"));
+        }
+    }
     for (i, a) in doc.allow_writes.iter().enumerate() {
         let host = a.host.as_deref().and_then(host_problem).map(|p| format!("allow_writes[{i}].host: {p}"));
         let rest = [method_problem(&a.method), PathPattern::parse(&a.path).err()].into_iter().flatten().map(|p| format!("allow_writes[{i}]: {p}"));
@@ -565,6 +687,90 @@ pub fn validate(doc: &Document) -> Vec<String> {
         }
     }
     out.extend(check_expectations(&doc.expect));
+    out
+}
+
+fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(id) = &u.id
+        && !valid_id(id)
+    {
+        out.push(format!("{at}: id {id:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit"));
+    }
+    if u.host != "*" {
+        out.extend(host_problem(&u.host).map(|p| format!("{at}: {p}")));
+        if targets.iter().any(|t| host_matches(t, &u.host) || host_matches(&u.host, t)) {
+            out.push(format!("{at}: {} is a target, so its connections are read: take it out of targets or out of unread", u.host));
+        }
+    }
+    let faults = [u.refuse.is_some(), u.hang.is_some(), u.delay_ms.is_some(), u.throttle.is_some(), u.cut.is_some()].iter().filter(|x| **x).count();
+    if faults != 1 {
+        out.push(format!("{at}: one of refuse, hang, delay_ms, throttle, cut, and just one"));
+    }
+    if let Some(t) = &u.throttle {
+        if t.down_kbps == Some(0) || t.up_kbps == Some(0) {
+            out.push(format!("{at}: throttle down_kbps and up_kbps must be at least 1"));
+        }
+        if t.down_kbps.is_none() && t.up_kbps.is_none() && t.latency_ms.most() == 0 {
+            out.push(format!("{at}: throttle does nothing: set latency_ms, up_kbps or down_kbps"));
+        }
+        if let Latency::Between(b) = t.latency_ms
+            && (b.min > b.max || b.max == 0 || b.max > MAX_WAIT_MS)
+        {
+            out.push(format!("{at}: throttle.latency_ms: min is at most max, and max is 1 to {MAX_WAIT_MS}"));
+        }
+    }
+    if let Some(cut) = &u.cut {
+        if cut.after_ms.is_none() && cut.after_bytes.is_none() {
+            out.push(format!("{at}: cut needs after_ms or after_bytes"));
+        }
+        if cut.after_ms.is_some_and(|ms| ms > MAX_CUT_MS) {
+            out.push(format!("{at}: cut.after_ms is at most {MAX_CUT_MS} (an hour)"));
+        }
+    }
+    if u.refuse == Some(false) || u.hang == Some(false) {
+        out.push(format!("{at}: refuse and hang are true, or left out"));
+    }
+    if u.delay_ms.is_some_and(|ms| !(1..=MAX_WAIT_MS).contains(&ms)) {
+        out.push(format!("{at}: delay_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
+    }
+    if u.limits.window_ms.is_some() {
+        out.push(format!("{at}: limits.window_ms is not for unread: a phase's for_ms says how long a fault holds"));
+    }
+    if u.limits.times == Some(0) {
+        out.push(format!("{at}: limits.times must be at least 1"));
+    }
+    if u.limits.probability.is_some_and(|p| !(p > 0.0 && p <= 1.0)) {
+        out.push(format!("{at}: limits.probability must be in (0, 1]"));
+    }
+    out
+}
+
+fn check_dns(d: &Dns, at: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(id) = &d.id
+        && !valid_id(id)
+    {
+        out.push(format!("{at}: id {id:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit"));
+    }
+    if d.name != "*" {
+        out.extend(host_problem(&d.name).map(|p| format!("{at}: {p}")));
+    }
+    if d.answer.is_some() == d.delay_ms.is_some() {
+        out.push(format!("{at}: one of answer, delay_ms, and just one"));
+    }
+    if d.delay_ms.is_some_and(|ms| !(1..=MAX_WAIT_MS).contains(&ms)) {
+        out.push(format!("{at}: delay_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
+    }
+    if d.limits.window_ms.is_some() {
+        out.push(format!("{at}: limits.window_ms is not for dns: a phase's for_ms says how long a fault holds"));
+    }
+    if d.limits.times == Some(0) {
+        out.push(format!("{at}: limits.times must be at least 1"));
+    }
+    if d.limits.probability.is_some_and(|p| !(p > 0.0 && p <= 1.0)) {
+        out.push(format!("{at}: limits.probability must be in (0, 1]"));
+    }
     out
 }
 
@@ -662,6 +868,17 @@ fn check_rule(rule: &Rule, place: &str) -> Vec<String> {
         say("limits.window_ms must be at least 1".into());
     }
     out
+}
+
+/// Endings of two labels under which anybody can register a name: `*.co.nz` is as wide as `*.nz`. Not the whole public list, only
+/// what is common enough to be a slip.
+const DOUBLE_ENDINGS: [&str; 24] = ["co.nz", "net.nz", "org.nz", "ac.nz", "govt.nz", "school.nz", "com.au", "net.au", "org.au", "edu.au", "gov.au", "co.uk", "org.uk", "ac.uk", "gov.uk", "co.jp", "ne.jp", "com.br", "com.cn", "co.in", "co.za", "com.mx", "co.kr", "com.sg"];
+
+/// Whether `pattern` takes in far more than one company's hosts: `*`, or a wildcard over a single ending.
+pub fn too_wide(pattern: &str) -> bool {
+    let Some(under) = pattern.strip_prefix("*.") else { return pattern == "*" };
+    let under = under.trim_end_matches('.').to_ascii_lowercase();
+    !under.contains('.') || DOUBLE_ENDINGS.contains(&under.as_str())
 }
 
 /// The longest wait a rule can ask for: 10 minutes.

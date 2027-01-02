@@ -8,6 +8,8 @@ use fault_proxy::flows::{Flow, FlowLog, NewFlow};
 use fault_proxy::rules::{self, Action};
 use serde_json::json;
 
+const PHONE: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2));
+
 fn engine(yaml: &str) -> (Engine, Instant) {
     let now = Instant::now();
     (Engine::new(&rules::parse(yaml).expect("valid rules"), 42, now).expect("engine"), now)
@@ -1917,4 +1919,111 @@ fn a_phases_expectation_counts_what_began_in_it_and_fails_if_the_phase_never_beg
     e.disarm_all(false);
     assert!(e.verify().is_empty(), "they go with their phases");
     assert!(rules::parse("version: 1\nphases: [{ name: a, expect: [{ name: n, match: {}, count: 1, within_ms: 5 }] }]\n").unwrap_err().to_string().contains("within_ms is not for"));
+}
+
+// --- Faults for connections that nobody reads ---
+
+const UNREAD: &str = "version: 1\ntargets: [api.example.com]\nunread:\n  - { id: pay, host: pay.test, refuse: true, limits: { times: 1 } }\n  - { id: stats, host: \"*.stats.test\", port: 443, hang: true }\n  - { id: all, host: \"*\", delay_ms: 5 }\n";
+
+fn met(e: &mut Engine, names: &[&str], port: u16, at: Instant) -> Option<String> {
+    e.decide_unread(names, port, at, || false).map(|h| h.id)
+}
+
+#[test]
+fn a_fault_for_unread_connections_goes_by_any_name_the_connection_has_the_first_one_wins() {
+    let (mut e, now) = engine(UNREAD);
+    assert_eq!(met(&mut e, &["pay.test"], 443, now).as_deref(), Some("pay"));
+    assert_eq!(met(&mut e, &["pay.test"], 443, now).as_deref(), Some("all"), "used up");
+    assert_eq!(met(&mut e, &["127.0.0.1", "a.stats.test"], 443, now).as_deref(), Some("stats"), "by the second name");
+    assert_eq!(met(&mut e, &["a.stats.test"], 8443, now).as_deref(), Some("all"), "another port");
+    assert!(e.is_unread("stats") && e.disarm("stats") && !e.is_unread("stats"));
+    // No host of theirs is read for it, and with no list of targets either.
+    let (e, _) = engine("version: 1\nunread: [{ host: pay.test, refuse: true }]\n");
+    assert!(!e.is_target("pay.test") && e.hosts().is_empty());
+}
+
+#[test]
+fn a_fault_of_a_phase_holds_while_the_phase_is_on_and_a_connection_it_names_starts_the_clock() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: well, for_ms: 10000 }\n  - name: down\n    for_ms: 10000\n    unread: [{ id: off, host: pay.test, refuse: true }]\n");
+    assert_eq!(met(&mut e, &["other.test"], 443, now), None);
+    assert!(!e.phases(now).unwrap().started, "nothing names that host");
+    assert_eq!(met(&mut e, &["pay.test"], 443, now), None, "the first phase has no fault");
+    assert!(e.phases(now).unwrap().started);
+    let down = e.decide_unread(&["pay.test"], 443, now + Duration::from_secs(12), || false).expect("down");
+    assert!(e.still_holds(down.arm, now + Duration::from_secs(19)) && !e.still_holds(down.arm, now + Duration::from_secs(21)));
+    assert_eq!(met(&mut e, &["pay.test"], 443, now + Duration::from_secs(21)), None);
+}
+
+#[test]
+fn a_host_that_is_read_takes_no_unread_fault() {
+    for unread in ["{ host: api.example.com, refuse: true }", "{ host: \"*.example.com\", refuse: true }"] {
+        let err = rules::parse(&format!("version: 1\ntargets: [api.example.com]\nunread: [{unread}]\n")).unwrap_err().to_string();
+        assert!(err.contains("is a target"), "{err}");
+    }
+}
+
+#[test]
+fn an_agents_cut_or_throttle_passes_a_connection_by_without_a_persons_leave() {
+    let (mut e, now) = engine("version: 1\nunread:\n  - { id: c, host: a.test, cut: { after_ms: 5 } }\n  - { id: t, host: a.test, throttle: { latency_ms: { min: 10, max: 20 } } }\n  - { id: r, host: a.test, refuse: true }\n");
+    e.armed_by(&["c".into(), "t".into(), "r".into()], 0, None, true);
+    assert_eq!(e.decide_unread(&["a.test"], 443, now, || false).unwrap().id, "r");
+    assert_eq!(e.decide_unread(&["a.test"], 443, now, || true).unwrap().id, "c");
+    assert!(e.disarm("c"));
+    let slowed = e.decide_unread(&["a.test"], 443, now, || true).unwrap();
+    assert!(matches!(slowed.fault.throttle.map(|t| t.latency_ms), Some(rules::Latency::Fixed(10..=20))), "drawn");
+    assert!(e.unread()[0].says.contains("may be sent again") && e.unread_warnings()[0].contains("twice"));
+}
+
+#[test]
+fn a_cut_without_a_place_to_cut_is_refused() {
+    for (unread, says) in [("{ host: a.test, cut: {} }", "after_ms or after_bytes"), ("{ host: a.test, throttle: {} }", "does nothing"), ("{ host: a.test, cut: { after_ms: 1 }, refuse: true }", "just one")] {
+        let err = rules::parse(&format!("version: 1\nunread: [{unread}]\n")).unwrap_err().to_string();
+        assert!(err.contains(says), "{unread}: {err}");
+    }
+}
+
+// --- Faults for lookups ---
+
+#[test]
+fn a_fault_for_lookups_takes_no_connection_and_the_other_way_round() {
+    let (mut e, now) = engine("version: 1\nunread: [{ id: conn, host: pay.test, refuse: true }]\ndns: [{ id: look, name: pay.test, answer: refused, limits: { times: 2 } }, { id: any, name: \"*\", answer: none }]\n");
+    let asked = |e: &mut Engine, name: &str, may| e.decide_dns(PHONE, name, now, || may).map(|(id, ..)| id);
+    assert_eq!(e.decide_unread(&["pay.test"], 443, now, || false).unwrap().id, "conn");
+    let later = |e: &mut Engine, secs| e.decide_dns(PHONE, "pay.test", now + Duration::from_secs(secs), || false).map(|(id, ..)| id);
+    assert_eq!((asked(&mut e, "pay.test", false), later(&mut e, 10)), (Some("look".into()), Some("look".into())));
+    assert_eq!(later(&mut e, 20), Some("any".into()), "used up");
+    e.armed_by(&["any".into()], 0, None, true);
+    assert_eq!((asked(&mut e, "x.test", false), asked(&mut e, "y.test", true)), (None, Some("any".into())));
+    assert!(!e.is_target("pay.test") && e.unread().iter().filter(|u| u.dns.is_some()).count() == 2);
+}
+
+#[test]
+fn a_lookup_starts_the_clock_of_a_phase_that_has_a_fault_for_its_name() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: down, for_ms: 10000, dns: [{ name: pay.test, answer: no-such-host }] }\n");
+    assert!(e.decide_dns(PHONE, "other.test", now, || false).is_none() && !e.phases(now).unwrap().started);
+    assert!(e.decide_dns(PHONE, "pay.test", now, || false).is_some() && e.phases(now).unwrap().started);
+    assert!(e.decide_dns(PHONE, "pay.test", now + Duration::from_secs(11), || false).is_none());
+    assert!(e.unread_warnings()[0].contains("proxy setting"), "{:?}", e.unread_warnings());
+}
+
+#[test]
+fn the_questions_of_one_lookup_meet_the_same_fault_and_count_once() {
+    let (mut e, now) = engine("version: 1\ndns: [{ id: once, name: api.test, answer: no-such-host, limits: { times: 1 } }]\n");
+    let asked = |e: &mut Engine, ms: u64| e.decide_dns(PHONE, "api.test", now + Duration::from_millis(ms), || false).map(|(id, _, first)| (id, first));
+    // A, AAAA, HTTPS, and one asked again.
+    assert_eq!((asked(&mut e, 0), asked(&mut e, 5), asked(&mut e, 900)), (Some(("once".into(), true)), Some(("once".into(), false)), Some(("once".into(), false))));
+    assert_eq!(asked(&mut e, 4000), None, "the next lookup: used up");
+    assert_eq!(e.unread()[0].hits, 1);
+    // A fault that is undone holds for none of them.
+    let (mut e, now) = engine("version: 1\ndns: [{ id: gone, name: api.test, answer: refused }]\n");
+    assert!(e.decide_dns(PHONE, "api.test", now, || false).is_some());
+    assert!(e.disarm("gone") && e.decide_dns(PHONE, "api.test", now, || false).is_none());
+}
+
+#[test]
+fn two_phones_that_ask_for_one_name_at_once_are_two_lookups() {
+    let (mut e, now) = engine("version: 1\ndns: [{ name: api.test, answer: refused, limits: { times: 1 } }]\n");
+    let other = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3));
+    assert!(e.decide_dns(PHONE, "api.test", now, || false).is_some_and(|(.., first)| first));
+    assert!(e.decide_dns(other, "api.test", now, || false).is_none(), "the one use is spent: the second phone's is another lookup");
 }

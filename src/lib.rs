@@ -37,6 +37,7 @@ pub mod show;
 pub mod shown;
 pub mod sniff;
 pub mod start;
+pub mod unread;
 pub mod upstream;
 pub mod wireguard;
 pub mod ws;

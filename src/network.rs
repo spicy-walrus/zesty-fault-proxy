@@ -409,7 +409,7 @@ mod tests {
     fn peers() -> [PeerFile; 2] {
         use base64::Engine as _;
         let text = |k: &[u8]| base64::engine::general_purpose::STANDARD.encode(k);
-        [("a", 2), ("b", 3)].map(|(name, n)| PeerFile { name: name.into(), address: [10, 66, 0, n].into(), private_key: text(key(n).to_bytes().as_ref()), public_key: text(PublicKey::from(&key(n)).as_bytes()) })
+        [("a", 2), ("b", 3)].map(|(name, n)| PeerFile { name: name.into(), address: [10, 66, 0, n].into(), private_key: text(key(n).to_bytes().as_ref()), public_key: text(PublicKey::from(&key(n)).as_bytes()), preshared_key: None })
     }
 
     /// Two phones, each with a session of its own, `a` and `b`.

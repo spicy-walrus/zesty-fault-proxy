@@ -1150,8 +1150,12 @@ impl FaultProxyMcp {
         // From the session's own reply: `/rules` also holds each rule, whose fixtures don't belong in an agent's context.
         let mut result = self.api("GET", &self.s(), None).await?;
         if result.is_error != Some(true) && let Some(v) = &mut result.structured_content {
-            let all = v["if_all_undone"].take();
+            let (all, unread) = (v["if_all_undone"].take(), v["unread"].take());
             *v = json!({"rules": known(v, "rules", "which rules are armed")?});
+            // Left out without any. Anything else than a list says nothing.
+            if !unread.is_null() {
+                v["unread"] = unread.as_array().ok_or_else(|| unclear("which unread connections meet a fault"))?.clone().into();
+            }
             if !all.is_null() {
                 v["if_all_undone"] = all;
             }
@@ -1436,7 +1440,7 @@ const SESSIONS: usize = 10;
 
 /// Leaves the sessions that matter: the own one, and those that let writes through, have something armed or record a run. Says what is left out.
 fn short_list(all: &mut Vec<Value>, current: &str) -> Option<String> {
-    let matters = |s: &Value| s["name"] == current || s["armed"] != 0 || s["run_id"].is_string() || s["allow_writes"].as_array().is_none_or(|w| !w.is_empty());
+    let matters = |s: &Value| s["name"] == current || s["armed"] != 0 || !s["unread_faults"].is_null() || s["run_id"].is_string() || s["allow_writes"].as_array().is_none_or(|w| !w.is_empty());
     all.sort_by_key(|s| !matters(s)); // stable: else in the order they have
     let keep = SESSIONS.max(all.iter().filter(|s| matters(s)).count());
     let left = all.len().saturating_sub(keep);

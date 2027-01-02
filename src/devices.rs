@@ -100,6 +100,9 @@ pub struct Device {
     /// This phone has not connected since the daemon started, and its settings as saved here lead to an address this machine doesn't have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_address: Option<OldAddress>,
+    /// This WireGuard phone was added by a version that gave no preshared key, and goes on without one. How to give it one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_preshared_key: Option<String>,
     /// This phone's line is bad on purpose, or ending. Absent: it isn't, or the daemon is older and doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<crate::network::NetworkReply>,
@@ -300,7 +303,7 @@ impl Seen {
 
 impl Device {
     fn new(id: String, kind: DeviceKind, port: Option<u16>) -> Self {
-        Self { id, kind, names: vec![], session: None, port, shared: false, ca_placed: false, attached_earlier: false, open_connections: 0, handshake_ms_ago: None, connected_ms_ago: None, decrypted: None, handshake_failed: None, old_address: None, network: None }
+        Self { id, kind, names: vec![], session: None, port, shared: false, ca_placed: false, attached_earlier: false, open_connections: 0, handshake_ms_ago: None, connected_ms_ago: None, decrypted: None, handshake_failed: None, old_address: None, no_preshared_key: None, network: None }
     }
 
     /// Fill in what was seen on connections opened `since` this device got its way in: an earlier one is another's, however
@@ -345,6 +348,11 @@ pub fn android_id(serial: &str) -> String {
     format!("android:{serial}")
 }
 
+/// For a phone without a preshared key: nothing forces it.
+pub fn anew(name: &str) -> String {
+    format!("add the phone anew to give it one: zesty-fault-proxy wg peer rm {name}, then wg peer add {name} --endpoint IP, and scan the new code")
+}
+
 pub fn wireguard_id(name: &str) -> String {
     format!("wireguard:{name}")
 }
@@ -385,7 +393,7 @@ pub async fn list(shared: &Shared, main: SocketAddr, now: Instant) -> Result<Vec
 
     let mut out: Vec<Device> = Vec::new();
     for (p, served, old_address) in served {
-        let device = Device { names: vec![p.name.clone()], old_address, ..Device::new(wireguard_id(&p.name), DeviceKind::Wireguard, None) };
+        let device = Device { names: vec![p.name.clone()], old_address, no_preshared_key: p.preshared_key.is_none().then(|| anew(&p.name)), ..Device::new(wireguard_id(&p.name), DeviceKind::Wireguard, None) };
         let Some((since, handshake)) = served else {
             out.push(device); // it runs without WireGuard, or hasn't read the file yet
             continue;

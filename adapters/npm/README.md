@@ -34,6 +34,25 @@ test("bills fail once, then recover", async ({ browser, faultSession }) => {
 });
 ```
 
+**Fail for 30 seconds, then recover:** a session takes a rules document, and a [phase](https://github.com/spicy-walrus/zesty-fault-proxy/blob/main/docs/spec/01-rules.md#phases) counts from the app's first request.
+
+```ts
+import { FaultProxy } from "@spicy-walrus/zesty-fault-proxy";
+
+const fp = await FaultProxy.connect();
+const session = await fp.createSession("outage", {
+  port: 0,
+  document: `
+version: 1
+targets: [api.example.com]
+phases:
+  - { name: down, for_ms: 30000, rules: [{ match: { path: /** }, respond: { status: 503 } }] }
+`,
+});
+// Point the app at session.proxy. After 30 seconds of 503 it gets the real answers again.
+await session.end();
+```
+
 What an app sent over a WebSocket you allowed is in no expectation. The test passes all the same, and gets an annotation `zesty-fault-proxy` in the report that says so. In a session that you share (`FAULT_PROXY_SESSION`) it gets none: whoever ends that session finds it in `unchecked`.
 
 If a wait runs out, look at `session.warnings`: it says which rule can never be served there, and why.

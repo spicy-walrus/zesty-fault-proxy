@@ -251,6 +251,60 @@ phases:
   first request, says each phase, and ends the session after the last. Its exit code says whether the expectations held. Stopped with Ctrl+C, it leaves the session as it is.
 - An agent ends or restarts only phases that an agent armed. It arms, ends or restarts them in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
 
+## Hosts that aren't read
+
+A connection to a host that is no target goes on unread. `unread`, beside `rules`, makes a fault of it. zesty sees no request there: it can't see what it breaks.
+
+```yaml
+version: 1
+targets: [api.example.com]
+unread:
+  - { host: api.pay.example, refuse: true }        # the payment provider is down
+  - { host: "*.stats.example", hang: true }        # analytics hangs
+  - { host: cdn.example.net, delay_ms: 3000 }      # the CDN is slow to answer
+```
+
+| Fault | The app sees |
+|---|---|
+| `refuse: true` | Through a proxy setting a 502 to its `CONNECT`, where that names the host; else, and over WireGuard, its connection closes |
+| `hang: true` | No connection, until it gives up, at most 10 minutes. The server is never called |
+| `delay_ms` | A connection that begins that late |
+| `throttle: { latency_ms, up_kbps, down_kbps }` | A slow connection, as for a request ([`throttle`](#throttle)) |
+| `cut: { after_ms, after_bytes }` | A connection that breaks, this long after it began, or at the first byte of the server's beyond so many |
+
+**`throttle` and `cut` can make a write real twice.** zesty can't see what is on its way. An app that loses an answer may send the write again by itself: `curl` and Chrome do on a kept connection, and the
+server gets it twice while the app is told that it worked. A slow line can do the same, when the app gives up on a write that arrived. Arming one says so. An agent arms them, and a `host` that is too wide (`*`, or a wildcard over one ending such as `*.com` or `*.co.nz`), only where a
+person [lets agents make a phone's line bad](03-mcp.md#what-only-a-person-can-allow); with that leave gone, what an agent armed breaks no new connection.
+
+- **Only new connections meet a fault.** One that is open is left alone, so an app that holds one notices nothing until it opens another.
+- **Nothing goes on that was held,** not later either: when the app leaves, when the fault is undone or its phase ends, the connection is closed. So `refuse`, `hang` and `delay_ms` can't send a write twice.
+  A held app that sends more than 64 KB is closed. One session holds 64 connections at once, and all together 256: one more is closed, and its flow says why.
+- `host` is a name, `*.` and a name, an address, or `*` for every host that isn't read; `port` narrows it. The first that fits wins. A host in `targets` is refused here.
+  `limits` are `times`, `after` and `probability`, and count connections.
+- The name is the one the app asked for: the `CONNECT` line, or over WireGuard the name it looked up. Else the one in its TLS hello. With an encrypted hello (ECH) that one is a cover name.
+- **It protects nothing:** writes to these hosts go through, as they do without it.
+- What a server says first is slowed and cut like the rest. By an address alone, zesty waits one second for a hello before it lets a server speak first.
+- `unread` also stands in a phase. A connection starts the phases' clock if a phase has a fault for its host, or `start_on` is a `host` alone that fits.
+- A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, `throttled`, `failed:cut`, or `abandoned` for one that was held and closed. A slowed or cut one that is over has `passed`: the bytes that went up and down. Bytes that went up may have been a write. It is written however the connection ended. `DELETE .../rules/{id}` undoes one; a connection already slowed or cut goes on as it is.
+- The faults are listed as `unread` beside the rules: in the session, its rules, summary and end, by `rules armed` and `rule_list`; `session list` counts them. A verdict of a run that slowed or cut one says so in `unchecked`.
+
+## Faults for lookups
+
+`dns`, beside `rules`, answers a phone's question for a name with something else. **Only for phones on WireGuard:** they ask zesty. Through a proxy setting an app asks no names, and one that brings its own encrypted DNS goes round.
+
+```yaml
+version: 1
+dns:
+  - { name: api.pay.example, answer: no-such-host }   # or refused, server-failed, none
+  - { name: "*.cdn.example.net", delay_ms: 5000 }     # the true answer, late
+```
+
+- `name` is a name, `*.` and a name, or `*`. One of `answer` and `delay_ms`. `none` sends nothing back. The first that fits wins. The questions one phone asks for one name within three seconds, of whatever kind, are one lookup: they meet the same fault, and `limits` count it once. A late one keeps no other name waiting. One session delays 64 lookups at once, and all together 256, apart from the connections they hold: one more goes straight on, and its flow says `dns:not-delayed` and why.
+- zesty gives a phone an address that it may keep for 10 seconds, and its faulted answers carry no SOA record, so they should not be kept. How long a phone or an app keeps either has not been measured. Open connections ask nothing.
+- The fault meets every app of the phone that asks for the name. An agent arms `*`, or a wildcard over one ending, only where a person lets agents make a phone's line bad.
+- `dns` also stands in a phase. A question starts the phases' clock if a phase has a fault for its name.
+- The flow says `dns:no-such-host`, `dns:refused`, `dns:server-failed`, `dns:none`, `dns:delayed` or `dns:not-delayed`, with `unread: true`. The faults are listed with those for unread connections, with `dns` in place of `fault`, and undone by their id.
+
 ## Expectations
 
 ```yaml
