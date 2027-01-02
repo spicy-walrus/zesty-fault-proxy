@@ -14,6 +14,9 @@ test("after starting Zesty, the first device step stays in sight in an empty ses
   await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport({ ratio: 1 });
   await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport({ ratio: 1 });
   await expect(setup.locator(".tiles small").first()).toBeInViewport({ ratio: 1 });
+  await expect(setup.locator(".tile .icon")).toHaveCount(6);
+  await expect(setup.locator(".tile .icon").first()).toHaveCSS("width", "18px");
+  await expect(setup.locator(".tile").first()).toHaveCSS("height", "28px");
   for (const name of ["Android emulator", "iPhone", "Android phone", "Browser"]) await expect(setup.getByText(name, { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 480, height: 360 });
@@ -41,7 +44,7 @@ test("release lookup waits for the settings button and says the newest version",
   await open(page, [HOST]);
   await expect.poll(() => calls(page, "news")).toBe(0);
   await page.getByRole("button", { name: /Running/ }).click();
-  await expect(page.getByText("Version 0.8.0")).toBeVisible();
+  await expect(page.getByText("Version 0.8.0-beta.1")).toBeVisible();
   await expect(page.getByText("Asks GitHub for the newest version number.")).toBeVisible();
   await expect.poll(() => calls(page, "news")).toBe(0);
   await page.getByRole("button", { name: "Check for updates" }).click();
@@ -54,7 +57,7 @@ test("one release lookup stays busy, offers the release page and Ubuntu command"
   await page.getByRole("button", { name: /Running/ }).click();
   await page.evaluate(() => {
     window.zesty.holdNews = true;
-    window.zesty.news = { state: "update", ours: "0.7.2", version: "0.8.0", command: "sudo apt install zesty_0.8.0_amd64.deb" };
+    window.zesty.news = { state: "update", ours: "0.7.2", version: "0.8.0-beta.1", command: "wget -O ./Zesty-linux.deb https://github.com/spicy-walrus/zesty-fault-proxy/releases/download/v0.8.0-beta.1/Zesty-linux.deb && sudo apt install ./Zesty-linux.deb" };
   });
   const check = page.locator("#zesty-now button").filter({ hasText: /Check for updates|Checking/ });
   await check.click();
@@ -62,7 +65,7 @@ test("one release lookup stays busy, offers the release page and Ubuntu command"
   await check.click({ force: true });
   expect(await calls(page, "news")).toBe(1);
   await page.evaluate(() => window.zesty.releaseNews?.());
-  await expect(page.getByRole("status").filter({ hasText: "0.8.0 is there." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "0.8.0-beta.1 is there." })).toBeVisible();
   await page.getByRole("button", { name: "Open release page" }).click();
   expect(await calls(page, "open_release")).toBe(1);
   await expect(page.getByRole("button", { name: "Copy Ubuntu command" })).toBeVisible();
@@ -128,8 +131,8 @@ test("what a start from the menu bar said is in the window, also once zesty runs
 
 test("a different zesty version names what this app brings and what to do", async ({ page }) => {
   await open(page, [HOST]);
-  await page.evaluate(() => Object.assign(window.zesty, { version: "0.7.1", app_version: "0.8.0" }));
-  await expect(page.getByRole("status").filter({ hasText: "The proxy 0.7.1 is running; this app brings 0.8.0." })).toContainText("Install matching versions, then restart the proxy.");
+  await page.evaluate(() => Object.assign(window.zesty, { version: "0.7.1", app_version: "0.8.0-beta.1" }));
+  await expect(page.getByRole("status").filter({ hasText: "The proxy 0.7.1 is running; this app brings 0.8.0-beta.1." })).toContainText("Install matching versions, then restart the proxy.");
   await expect(page.getByRole("status").filter({ hasText: "The proxy 0.7.1 is running" })).toBeVisible();
 });
 

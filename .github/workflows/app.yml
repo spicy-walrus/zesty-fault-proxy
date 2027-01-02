@@ -109,9 +109,18 @@ jobs:
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
           deb=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
+          dpkg-deb -c "$deb"
+          deb_version=${v/-beta/~beta}
           mkdir -p "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/package"
+          dpkg-deb -R "$deb" "$RUNNER_TEMP/pkg"
+          sed -i "s/^Version: .*/Version: $deb_version/" "$RUNNER_TEMP/pkg/DEBIAN/control"
+          dpkg-deb -b "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/package/Zesty-linux.deb"
+          deb="$RUNNER_TEMP/package/Zesty-linux.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$deb_version"
+          dpkg --compare-versions 0.8.0~beta.1 lt 0.8.0
+          dpkg --compare-versions 0.8.0-beta.1 gt 0.8.0
+          rm -rf "$RUNNER_TEMP/pkg"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
-          test "$(dpkg-deb -f "$deb" Version)" = "$v"
           cli="$RUNNER_TEMP/pkg/usr/bin/zesty-fault-proxy"
           notices="$RUNNER_TEMP/pkg/usr/share/doc/zesty/libraries.txt"
           app="$RUNNER_TEMP/pkg/usr/bin/zesty-studio"
@@ -122,7 +131,6 @@ jobs:
           grep -Fx 'Name=Zesty' "$desktop"
           node smoke.mjs "$app" "$cli" "$notices" "$v"
           test "$(dpkg-deb -f "$deb" Package)" = zesty
-          cp "$deb" "$RUNNER_TEMP/package/Zesty-linux.deb"
           echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/Zesty-linux.deb")"
         id: package-linux
         working-directory: apps/studio

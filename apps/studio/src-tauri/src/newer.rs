@@ -1,6 +1,6 @@
 //! A release lookup happens only after someone presses the settings button. It reads the version number and nothing else.
 
-use fault_proxy::newer::{self, OURS, RELEASES};
+use fault_proxy::newer::{self, LINUX_PACKAGE, OURS, RELEASES};
 
 pub const ID: &str = "newer";
 
@@ -21,24 +21,12 @@ pub enum News {
     },
 }
 
-fn package(version: &str) -> String {
-    format!(
-        "zesty_{version}_{}.deb",
-        if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "amd64"
-        }
-    )
-}
-
 fn command(version: &str) -> Option<String> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let file = package(version);
     Some(format!(
-        "wget -O /tmp/{file} {RELEASES}/download/v{version}/{file} && sudo apt install /tmp/{file}"
+        "wget -O ./{LINUX_PACKAGE} {RELEASES}/download/v{version}/{LINUX_PACKAGE} && sudo apt install ./{LINUX_PACKAGE}"
     ))
 }
 
@@ -128,7 +116,11 @@ mod tests {
             News::Update {
                 ours: "0.7.2",
                 version: "0.8.0".into(),
-                command: command("0.8.0")
+                command: if cfg!(target_os = "linux") {
+                    Some(format!("wget -O ./{LINUX_PACKAGE} {RELEASES}/download/v0.8.0/{LINUX_PACKAGE} && sudo apt install ./{LINUX_PACKAGE}"))
+                } else {
+                    None
+                }
             }
         );
         assert_eq!(

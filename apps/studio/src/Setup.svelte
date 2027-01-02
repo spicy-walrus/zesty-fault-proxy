@@ -55,7 +55,7 @@
     {#each all as w (w.id)}
       <label class={{ tile: true, off: !possible(w) }}>
         <input type="radio" name="way" value={w.id} checked={w.id === way.id} onchange={() => (picked = w.id)} />
-        <span>{w.name}</span>
+        <Icon name={w.id} /><span>{w.name}</span>
         <small>{possible(w) ? opens(w) : "Not in this session"}</small>
       </label>
     {/each}
@@ -147,13 +147,19 @@
   .tile {
     display: flex;
     align-items: center;
-    gap: 8px 14px;
+    box-sizing: border-box;
+    gap: 8px 10px;
     min-height: 28px;
     border-bottom: 1px solid var(--line);
-    padding: 5px 2px;
+    padding: 2px;
     background: transparent;
     font-weight: 600;
     line-height: 1.25;
+  }
+  .tile :global(.icon) {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
   }
   small {
     color: var(--muted);
