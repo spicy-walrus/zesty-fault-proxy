@@ -117,7 +117,9 @@ jobs:
           app="$RUNNER_TEMP/pkg/usr/bin/zesty-studio"
           "$cli" --version | grep -Fx "zesty-fault-proxy $v"
           test -s "$notices"
-          grep -Fx 'Name=Zesty' "$RUNNER_TEMP/pkg/usr/share/applications/zesty.desktop"
+          desktop=$(find "$RUNNER_TEMP/pkg/usr/share/applications" -maxdepth 1 -name '*.desktop' -print -quit)
+          test -n "$desktop"
+          grep -Fx 'Name=Zesty' "$desktop"
           node smoke.mjs "$app" "$cli" "$notices" "$v"
           test "$(dpkg-deb -f "$deb" Package)" = zesty
           cp "$deb" "$RUNNER_TEMP/package/Zesty-linux.deb"
