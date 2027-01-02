@@ -46,6 +46,8 @@ uv run scripts/check_schema.py
 cargo deny --locked check                                            # only if a dependency changed; for the app's in apps/studio/src-tauri
 ```
 
+What reads bytes from outside has a fuzz target in `fuzz/` (a workspace of its own; nightly Rust and `cargo install cargo-fuzz`). CI runs each for a few seconds when such a file changes. By hand: `fuzz/run.sh 600`, ten minutes for each; on Windows in WSL: `wsl bash -lc 'cd ~/zesty-fault-proxy && fuzz/run.sh 3600'`. What it finds becomes an ordinary test.
+
 **On Windows** its firewall may ask about the tests: some start WireGuard, and one listens at the machine's public address. Choose Cancel: they pass all the same.
 `npm run check` is run on macOS or Linux: on Windows its file patterns find nothing. `npm test` runs on Windows too.
 

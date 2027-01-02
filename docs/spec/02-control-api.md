@@ -304,6 +304,8 @@ In rules read back and in captured bodies, and so in a HAR with bodies and in a 
 A secret under any other name stays visible. So does one inside a longer string, or in a pair such as
 `{name: password, value: ...}`. Add a name to `redact` to mask it. Captured bodies have no headers or query.
 
+**Phases** ([01](01-rules.md#phases)) are armed with their document. `GET /v1/sessions/{id}`, `/summary` and the session's end carry `phases`; `GET /v1/sessions` carries `phase` and `phase_left_ms`; health lists the feature `phases`. `POST /v1/sessions/{id}/phase/next` → `{phases, note?}`; 409 without phases, after the last, and for an agent where [01](01-rules.md#phases) says so.
+
 ## Flows and evidence
 
 | Method | Path | Purpose |

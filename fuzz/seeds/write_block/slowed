@@ -1,0 +1,10 @@
+POST
+
+/v1/pay
+
+
+version: 1
+targets: [api.example.com]
+rules:
+  - match: { path: "/v1/**" }
+    throttle: { latency_ms: 10 }

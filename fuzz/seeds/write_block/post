@@ -1,0 +1,10 @@
+POST
+
+/v1/pay
+_method=GET
+x-http-method-override: PUT
+version: 1
+targets: [api.example.com, "*.example.org"]
+rules:
+  - match: { path: "/v1/**" }
+    respond: { status: 500 }

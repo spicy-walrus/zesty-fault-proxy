@@ -1,0 +1,7 @@
+GET
+1
+/v1/pay
+_method=DELETE
+x-http-method-override: PUT
+version: 1
+targets: ["*.example.org"]

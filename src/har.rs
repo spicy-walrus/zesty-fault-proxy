@@ -70,6 +70,9 @@ fn entry(f: &Flow, started_unix_ms: u64, captures: &Captures, redact: &[String],
         "_outcome": f.outcome,
         "_rule": f.rule,
     });
+    if let Some(phase) = &f.phase {
+        entry["_phase"] = json!(phase);
+    }
     if let Some(talk) = &f.websocket {
         entry["_websocket"] = json!(talk);
     }
@@ -132,7 +135,7 @@ mod tests {
             path: Some("/v1/bills".into()),
             status: Some(503),
             outcome: "served".into(),
-            rule: Some("bills-down".into()),
+            rule: Some("bills-down".into()), phase: None,
             to: None,
             reached: None,
             duration_ms: 42,

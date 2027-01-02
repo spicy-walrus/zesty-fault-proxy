@@ -176,7 +176,14 @@ export interface Fail {
 export interface Throttle {
   down_kbps?: number | null;
   up_kbps?: number | null;
-  latency_ms?: number;
+  /**
+   * A wait: always the same, or another one each time, evenly spread from `min` to `max`.
+   */
+  latency_ms?: number | Between;
+}
+export interface Between {
+  min: number;
+  max: number;
 }
 export interface Block {
   status?: number | null;
@@ -399,6 +406,10 @@ export interface Flow {
   reason?: string;
   rule: string | null;
   /**
+   * The phase of the session's rules that it began in.
+   */
+  phase?: string;
+  /**
    * The server a rule sent this to instead of `host` (`forward.to`).
    */
   to?: string;
@@ -573,6 +584,11 @@ export interface SessionInfo {
    */
   faults_served: number;
   /**
+   * The phase that is on now, and how long it still lasts. Absent without phases, before the first request and after the last.
+   */
+  phase?: string;
+  phase_left_ms?: number;
+  /**
    * The hosts it reads, `*.example.com` for all below one: its targets, or without any those that its rules name.
    */
   hosts: string[];
@@ -632,6 +648,7 @@ export interface SessionReply {
   no_cache: boolean;
   capture_bodies: boolean;
   run_id?: string;
+  phases?: Phases | null;
 }
 export interface RuleStatus {
   id: string;
@@ -681,6 +698,48 @@ export interface ExpectationResult {
    * An agent added it, over MCP.
    */
   agent?: boolean;
+  /**
+   * The phase whose requests it counts.
+   */
+  phase?: string;
+  /**
+   * That phase has not begun, so it fails: nothing was checked.
+   */
+  never_began?: boolean;
+}
+/**
+ * Where a session's phases stand.
+ */
+export interface Phases {
+  /**
+   * The clock runs: a request or `phase next` has started it.
+   */
+  started: boolean;
+  /**
+   * The last phase has ended.
+   */
+  over: boolean;
+  /**
+   * The one that is on now. Absent before the clock starts, and after the last.
+   */
+  phase?: string;
+  /**
+   * How long it still lasts. Absent for one that waits for `phase next`.
+   */
+  left_ms?: number;
+  phases: PhaseState[];
+}
+export interface PhaseState {
+  name: string;
+  /**
+   * Counted from the clock's start. Absent while nobody knows when it will begin.
+   */
+  from_ms?: number;
+  until_ms?: number;
+  /**
+   * The requests to targets that began in it.
+   */
+  requests: number;
 }
 export interface RulesReply {
   rules: ArmedRule[];
@@ -887,6 +946,7 @@ export interface SessionEnded {
   flows: Summary;
   rules: RuleStatus[];
   expectations: ExpectationResult[];
+  phases?: Phases | null;
   /**
    * What can reach the real API now: writes to hosts that nothing reads any more, and those that the app's next session lets through.
    */

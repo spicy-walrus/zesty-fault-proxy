@@ -8280,3 +8280,75 @@ async fn an_open_websocket_is_cut_now() {
         assert!(code == status && body["detail"].as_str().unwrap().contains(why), "{code} {body}");
     }
 }
+
+#[tokio::test]
+async fn a_write_refused_in_a_phase_never_reaches_the_server_later() {
+    let h = harness("version: 1\ntargets: [localhost]\nallow_writes: [{ method: POST, path: /pay }]\nphases:\n  - name: down\n    for_ms: 1000\n    rules: [{ match: { path: /pay }, respond: { status: 503, delay_ms: 1300 } }]\n  - { name: recovered }\n", true).await;
+    let pay = "POST /pay HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    // Its answer comes when the phase is over: it began in it, and keeps what it got.
+    let refused = https(&h, &h.proxy_ca, pay).await.unwrap();
+    assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+    let listed = h.control.ok("GET", "/v1/sessions", None).await.unwrap();
+    assert_eq!(listed["sessions"][0]["phase"], "recovered", "{listed}");
+    assert_eq!(h.upstream_hits.load(Ordering::SeqCst), 0, "nothing was queued for the next phase");
+    let after = https(&h, &h.proxy_ca, pay).await.unwrap();
+    assert!(after.starts_with("HTTP/1.1 200"), "{after}");
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+    let phases: Vec<&str> = flows["flows"].as_array().unwrap().iter().filter_map(|f| f["phase"].as_str()).collect();
+    assert_eq!(phases.len(), 2, "{flows}");
+    assert!(phases.contains(&"down") && phases.contains(&"recovered"), "{flows}");
+    let har = h.control.ok("GET", "/v1/sessions/default/har", None).await.unwrap().to_string();
+    assert!(har.contains(r#""_phase":"down""#) && har.contains(r#""_phase":"recovered""#), "{har}");
+    for path in ["/v1/sessions/default", "/v1/sessions/default/summary"] {
+        let told = h.control.ok("GET", path, None).await.unwrap();
+        assert_eq!((&told["phases"]["phase"], &told["phases"]["phases"][0]["requests"], &told["phases"]["phases"][1]["requests"]), (&serde_json::json!("recovered"), &serde_json::json!(1), &serde_json::json!(1)), "{told}");
+    }
+    let made = h.control.ok("POST", "/v1/sessions", Some(r#"{"name": "lane", "document": "version: 1\ntargets: [localhost]\nphases: [{ name: only }]\n"}"#)).await.unwrap();
+    let ended = h.control.ok("DELETE", "/v1/sessions/lane", None).await.unwrap();
+    assert_eq!(ended["phases"]["phases"][0]["name"], "only", "{made} {ended}");
+}
+
+#[tokio::test]
+async fn an_agent_arms_no_phase_where_writes_are_let_through_unless_a_person_allows_it() {
+    let h = harness("version: 1\ntargets: [localhost]\nallow_writes: [{ method: POST, path: /pay }]\n", true).await;
+    let settings = h.home.path().join("settings");
+    fault_proxy::agents::May::AllowWrites.set(&settings, false).unwrap();
+    let doc = "version: 1\nphases:\n  - name: down\n    for_ms: 1000\n    rules: [{ match: { path: /pay }, respond: { status: 503 } }]\n";
+    let (status, no) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some(doc)).await.unwrap();
+    assert_eq!(status, 409, "{no}");
+    let rules = h.control.ok("GET", "/v1/sessions/default/rules", None).await.unwrap();
+    assert_eq!(rules["rules"], serde_json::json!([]), "nothing was armed");
+    let (status, ok) = h.control.call("POST", "/v1/sessions/default/scenarios", Some(doc)).await.unwrap();
+    assert_eq!(status, 201, "a person may: {ok}");
+    assert!(ok["warnings"].to_string().contains("phase down"), "{ok}");
+    // The same for a session that it makes; and with the leave gone, it starts none of its phases again.
+    let whole = "version: 1\ntargets: [localhost]\nallow_writes: [{ method: POST, path: /pay }]\nphases:\n  - name: down\n    rules: [{ match: { path: /pay }, respond: { status: 503 } }]\n";
+    let body = serde_json::json!({"name": "lane", "document": whole}).to_string();
+    let (status, no) = h.control.call("POST", "/v1/sessions?agent=1", Some(&body)).await.unwrap();
+    assert_eq!(status, 409, "{no}");
+    fault_proxy::agents::May::AllowWrites.set(&settings, true).unwrap();
+    let (status, made) = h.control.call("POST", "/v1/sessions?agent=1", Some(&body)).await.unwrap();
+    assert_eq!(status, 201, "{made}");
+    fault_proxy::agents::May::AllowWrites.set(&settings, false).unwrap();
+    let (status, no) = h.control.call("POST", "/v1/sessions/lane/reset?agent=1", None).await.unwrap();
+    assert_eq!(status, 409, "{no}");
+}
+
+#[tokio::test]
+async fn next_ends_a_phase_and_a_wait_names_one_and_an_agent_moves_only_an_agents() {
+    let h = harness("version: 1\ntargets: [localhost]\nphases:\n  - name: down\n    rules: [{ match: {}, respond: { status: 503 } }]\n  - { name: up }\n", true).await;
+    let get = "GET /x HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    assert!(https(&h, &h.proxy_ca, get).await.unwrap().starts_with("HTTP/1.1 503"));
+    let (status, no) = h.control.call("POST", "/v1/sessions/default/phase/next?agent=1", None).await.unwrap();
+    assert_eq!(status, 409, "a person's phases: {no}");
+    let moved = h.control.ok("POST", "/v1/sessions/default/phase/next", None).await.unwrap();
+    assert_eq!(moved["phases"]["phase"], "up", "{moved}");
+    assert!(https(&h, &h.proxy_ca, get).await.unwrap().starts_with("HTTP/1.1 200"));
+    for (phase, status) in [("down", 503), ("up", 200)] {
+        let came = h.control.ok("POST", &format!("/v1/sessions/default/flows/wait?phase={phase}&timeout_ms=1000"), None).await.unwrap();
+        assert_eq!(came["rows"][0]["status"], status, "{came}");
+    }
+    h.control.ok("POST", "/v1/sessions?agent=1", Some(r#"{"name": "lane", "document": "version: 1\ntargets: [localhost]\nphases: [{ name: only }]\n"}"#)).await.unwrap();
+    let moved = h.control.ok("POST", "/v1/sessions/lane/phase/next?agent=1", None).await.unwrap();
+    assert_eq!(moved["phases"]["phase"], "only", "its own, whose clock it starts: {moved}");
+}

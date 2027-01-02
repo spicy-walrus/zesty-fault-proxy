@@ -1,0 +1,2 @@
+{"a":{"zzSecret":"x","list":[{"b":1,"zzsecret":2}]},"n":1}
+{"merge":{"a":{"list":null}},"set":[{"pointer":"/n","value":2}]}
