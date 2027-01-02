@@ -5252,7 +5252,10 @@ mod tests {
                 (got, stream)
             });
             let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
-            let (mut data, mut acks) = (Way::<usize>(VecDeque::new()), Way::<(usize, usize)>(VecDeque::new()));
+            let (mut data, mut acks) = (
+                Way::<usize>(VecDeque::new()),
+                Way::<(usize, usize, Vec<(usize, usize)>)>(VecDeque::new()),
+            );
             let base_rto = Duration::from_millis(200) + 2 * DELAY;
             let (mut una, mut nxt, mut cwnd, mut ssthresh, mut window) = (0usize, 0usize, 10 * MSS, usize::MAX, 65_535usize);
             let (mut dups, mut recover, mut rto, mut timer) = (0, None::<usize>, base_rto, None::<Instant>);
@@ -5265,6 +5268,8 @@ mod tests {
                     &vec![7; MSS.min(total - at)],
                 )
             };
+            // What the stack says it has beyond a gap, by segment, and when a hole was last sent again.
+            let (mut has, mut again) = (std::collections::BTreeSet::new(), BTreeMap::new());
             let start = Instant::now();
             while una < total {
                 if start.elapsed() > GIVE_UP {
@@ -5273,7 +5278,9 @@ mod tests {
                 }
                 // Send what the windows allow.
                 while nxt < total && nxt - una + MSS.min(total - nxt) <= cwnd.min(window.max(MSS)) {
-                    data.put(nxt, &mut dice);
+                    if !has.contains(&nxt) {
+                        data.put(nxt, &mut dice);
+                    }
                     nxt += MSS.min(total - nxt);
                     timer.get_or_insert(Instant::now() + rto);
                 }
@@ -5289,11 +5296,39 @@ mod tests {
                         let header = tcp_header_of(&packet);
                         if header.ack {
                             let acked = header.acknowledgment_number.wrapping_sub(1001) as usize;
-                            acks.put((acked, usize::from(header.window_size) << scale), &mut dice);
+                            let offset = |at: u32| at.wrapping_sub(1001) as usize;
+                            let stretches = header
+                                .options_iterator()
+                                .flatten()
+                                .filter_map(|o| match o {
+                                    TcpOptionElement::SelectiveAcknowledgement(a, rest) => Some(std::iter::once(a).chain(rest.into_iter().flatten())),
+                                    _ => None,
+                                })
+                                .flatten()
+                                .map(|(a, b)| (offset(a), offset(b)))
+                                .collect();
+                            acks.put((acked, usize::from(header.window_size) << scale, stretches), &mut dice);
                         }
                     }
                     () = tokio::time::sleep_until(next) => {
-                        if let Some((acked, open)) = acks.take() {
+                        if let Some((acked, open, stretches)) = acks.take() {
+                            for &(from, to) in &stretches {
+                                has.extend((from..to).step_by(MSS));
+                            }
+                            // With stretches it repairs as Linux does: every hole with three segments beyond it, once a round trip.
+                            if !stretches.is_empty() {
+                                let holes: Vec<usize> = (acked..nxt).step_by(MSS).filter(|at| !has.contains(at) && has.range(at + 1..).count() >= 3).collect();
+                                for at in holes {
+                                    if again.get(&at).is_none_or(|sent: &Instant| sent.elapsed() > 2 * DELAY + DELAY / 2) {
+                                        if recover.is_none() {
+                                            ssthresh = ((nxt - una) / 2).max(2 * MSS);
+                                            (cwnd, recover) = (ssthresh, Some(nxt));
+                                        }
+                                        again.insert(at, Instant::now());
+                                        data.put(at, &mut dice);
+                                    }
+                                }
+                            }
                             if acked > una {
                                 window = open;
                                 let newly = acked - una;
@@ -5302,13 +5337,17 @@ mod tests {
                                 (dups, rto) = (0, base_rto);
                                 match recover {
                                     // Another was lost in the same flight: send it at once (NewReno).
-                                    Some(end) if acked < end => data.put(una, &mut dice),
+                                    Some(end) if acked < end => {
+                                        if has.is_empty() {
+                                            data.put(una, &mut dice);
+                                        }
+                                    }
                                     Some(_) => (recover, cwnd) = (None, ssthresh),
                                     None if cwnd < ssthresh => cwnd += newly.min(MSS),
                                     None => cwnd += MSS * MSS / cwnd,
                                 }
                                 timer = (una < nxt).then(|| Instant::now() + rto);
-                            } else if acked == una && nxt > una {
+                            } else if acked == una && nxt > una && has.is_empty() {
                                 // The same number with another window is no duplicate to a sender.
                                 if open != window {
                                     window = open;
