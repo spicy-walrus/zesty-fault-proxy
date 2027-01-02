@@ -29,10 +29,15 @@ pub struct Forward {
 /// A forward whose listener is there, and not yet served.
 pub struct Bound {
     forward: Forward,
+    /// The address as the rules file says it, which is what a person allows: port 0 stands for any.
+    declared: SocketAddr,
     listener: TcpListener,
 }
 
 const ALLOWED: &str = "ports-allowed";
+/// So many connections are open through one port at once. It bounds a ring of ports that lead to each other, also over two
+/// sessions; a database takes some hundred.
+pub const MOST_OPEN: usize = 256;
 
 /// What a person has allowed, a line each: `upstream HOST:PORT` or `listen ADDRESS:PORT`.
 pub fn allowed(dir: &Path) -> Result<Vec<String>> {
@@ -75,9 +80,13 @@ fn is_here(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
 
-fn may_reach(dir: &Path, upstream: &str) -> Result<(), String> {
-    let here = upstream_parts(upstream).is_some_and(|(host, _)| is_here(host));
-    if here || allowed(dir).is_ok_and(|a| a.iter().any(|l| l.strip_prefix("upstream ") == Some(upstream))) {
+/// Whether a port that listens on `at` may lead to `upstream`. Asked when it is opened, and again for each connection.
+fn may(dir: &Path, at: SocketAddr, upstream: &str) -> Result<(), String> {
+    let allows = |line: String| allowed(dir).is_ok_and(|a| a.contains(&line));
+    if !at.ip().is_loopback() && !allows(format!("listen {at}")) {
+        return Err(format!("{at} is open to the network, and whoever reaches it reaches {upstream}. Only a person allows it, at their terminal: zesty-fault-proxy ports allow --listen {at}"));
+    }
+    if upstream_parts(upstream).is_some_and(|(host, _)| is_here(host)) || allows(format!("upstream {upstream}")) {
         return Ok(());
     }
     Err(format!("{upstream} isn't on this computer, and a port holds nothing back: what the app writes there is written. Only a person allows it, at their terminal: zesty-fault-proxy ports allow {upstream}"))
@@ -89,10 +98,7 @@ fn refused(dir: &Path, port: &Port) -> Option<String> {
     if at.port() == to && is_here(host) {
         return Some(format!("it would forward to itself, on port {to}"));
     }
-    if !at.ip().is_loopback() && !allowed(dir).is_ok_and(|a| a.iter().any(|l| l.strip_prefix("listen ") == Some(&at.to_string()))) {
-        return Some(format!("{at} is open to the network, and whoever reaches it reaches {}. Only a person allows it, at their terminal: zesty-fault-proxy ports allow --listen {at}", port.upstream));
-    }
-    may_reach(dir, &port.upstream).err()
+    may(dir, at, &port.upstream).err()
 }
 
 /// Listens for each of them, or says why one can't and keeps none.
@@ -104,8 +110,8 @@ pub async fn bind(dir: &Path, ports: &[Port]) -> Result<Vec<Bound>, String> {
         }
         let at = listen_addr(&port.listen).ok_or("listen isn't an address")?;
         let listener = TcpListener::bind(at).await.map_err(|e| format!("port {}: can't listen on {at}: {e}", port.name))?;
-        let at = listener.local_addr().map_err(|e| e.to_string())?;
-        bound.push(Bound { forward: Forward { name: port.name.clone(), listen: at.to_string(), upstream: port.upstream.clone() }, listener });
+        let got = listener.local_addr().map_err(|e| e.to_string())?;
+        bound.push(Bound { forward: Forward { name: port.name.clone(), listen: got.to_string(), upstream: port.upstream.clone() }, declared: at, listener });
     }
     Ok(bound)
 }
@@ -113,12 +119,14 @@ pub async fn bind(dir: &Path, ports: &[Port]) -> Result<Vec<Bound>, String> {
 impl Bound {
     /// Serves it for the session `instance`, until the handle is aborted.
     pub fn serve(self, shared: Arc<Shared>, instance: u64) -> (Forward, tokio::task::AbortHandle) {
-        let Self { forward, listener } = self;
+        let Self { forward, declared, listener } = self;
         let told = forward.clone();
         let task = tokio::spawn(async move {
+            let places = Arc::new(tokio::sync::Semaphore::new(MOST_OPEN));
             loop {
                 let (app, _) = crate::proxy::accept(&listener).await;
-                tokio::spawn(connection(app, told.clone(), shared.clone(), instance));
+                let place = places.clone().try_acquire_owned().ok();
+                tokio::spawn(connection(app, told.clone(), declared, place, shared.clone(), instance));
             }
         });
         (forward, task.abort_handle())
@@ -291,6 +299,15 @@ async fn carry(app: &mut TcpStream, server: &mut TcpStream, open: &std::sync::Mu
                 if let Some(rate) = now.up_rate {
                     due = due.max(tokio::time::Instant::now()) + Duration::from_micros((piece.len() as u64).saturating_mul(1_000_000) / rate.max(1));
                     tokio::time::sleep_until(due).await;
+                    // Asked again: a hang, or a cut, may have come while it waited.
+                    let then = ask(false);
+                    if then.close {
+                        return Ok(true);
+                    }
+                    if then.swallow {
+                        piece.clear();
+                        continue;
+                    }
                 }
                 to_server.write_all(&piece).await?;
                 passed(piece.len() as u64, 0);
@@ -374,16 +391,21 @@ async fn carry(app: &mut TcpStream, server: &mut TcpStream, open: &std::sync::Mu
     }
 }
 
-async fn connection(mut app: TcpStream, forward: Forward, shared: Arc<Shared>, instance: u64) {
+async fn connection(mut app: TcpStream, forward: Forward, declared: SocketAddr, place: Option<tokio::sync::OwnedSemaphorePermit>, shared: Arc<Shared>, instance: u64) {
     let started = Instant::now();
     let listen = forward.listen.rsplit(':').next().and_then(|p| p.parse().ok());
     let flow = NewFlow { host: forward.name.clone(), port: listen, to: Some(forward.upstream.clone()), unread: true, ..Default::default() };
     let record = |outcome: &str, reason: Option<String>| shared.record(instance, NewFlow { outcome: outcome.into(), reason, ..flow.clone() }, started);
     // Asked for each connection: an allow that was taken back holds from the next one on.
-    if let Err(why) = may_reach(&shared.config.config_dir, &forward.upstream) {
+    if let Err(why) = may(&shared.config.config_dir, declared, &forward.upstream) {
         record("failed:refuse", Some(why));
         return;
     }
+    // Held to the end of it.
+    let Some(_place) = place else {
+        record("failed:refuse", Some(format!("closed, as {MOST_OPEN} connections are open through this port at once. Ports that lead to each other do that")));
+        return;
+    };
     let mut head = Vec::new();
     let mut seen = Default::default();
     let (mut row, mut held_by, mut outcome) = (None, None, "tunnelled");

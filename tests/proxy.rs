@@ -9020,3 +9020,63 @@ async fn a_saved_run_of_a_port_holds_no_byte_of_what_went_over_it() {
     let saved = h.control.ok("GET", &format!("/v1/runs/{run}"), None).await.unwrap().to_string();
     assert!(saved.contains(r#""total":1"#) && !saved.contains("hunter2"), "{saved}");
 }
+
+#[tokio::test]
+async fn an_allow_to_listen_beyond_this_computer_that_was_taken_back_holds_from_the_next_connection() {
+    let h = harness("version: 1\n", true).await;
+    let settings = h.home.path().join("settings");
+    let (server, reached) = greeting(3).await;
+    fault_proxy::ports::allow(&settings, "listen 0.0.0.0:0", true).unwrap();
+    let port = ported(&h, &format!("ports: [{{ name: pg, listen: \"0.0.0.0:0\", upstream: 127.0.0.1:{server} }}]\n")).await[0];
+    assert_eq!(all_of(&mut dialled(port).await, 500).await.0, 3);
+    fault_proxy::ports::allow(&settings, "listen 0.0.0.0:0", false).unwrap();
+    assert_eq!(all_of(&mut dialled(port).await, 2000).await, (0, true));
+    assert_eq!(reached.load(Ordering::SeqCst), 1, "the second never got to the server");
+    let flows = h.control.ok("GET", "/v1/sessions/db/flows", None).await.unwrap();
+    assert!(flows["flows"][0]["reason"].as_str().unwrap().contains("ports allow --listen 0.0.0.0:0"), "{flows}");
+}
+
+#[tokio::test]
+async fn two_ports_that_lead_to_each_other_stop_at_so_many_connections() {
+    // The program raises its own limit on open files; a test has what the shell gave, which can be 256.
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let now = getrlimit(Resource::Nofile);
+        if now.current.is_some_and(|n| n < 4096) {
+            let _ = setrlimit(Resource::Nofile, Rlimit { current: Some(now.maximum.map_or(4096, |max| max.min(4096))), maximum: now.maximum });
+        }
+    }
+    let h = harness("version: 1\n", true).await;
+    // Two ports that are free now, each the other's upstream.
+    let two = [TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap()];
+    let [a, b] = [0, 1].map(|i| two[i].local_addr().unwrap().port());
+    drop(two);
+    ported(&h, &format!("ports: [{{ name: a, listen: {a}, upstream: 127.0.0.1:{b} }}, {{ name: b, listen: {b}, upstream: 127.0.0.1:{a} }}]\n")).await;
+    let _one = dialled(a).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let flows = h.control.ok("GET", "/v1/sessions/db/flows?limit=1000", None).await.unwrap();
+    let rows = flows["flows"].as_array().unwrap();
+    assert!(rows.len() <= 2 * fault_proxy::ports::MOST_OPEN + 2, "{} connections from one", rows.len());
+    assert!(rows.iter().any(|r| r["reason"].as_str().is_some_and(|why| why.contains("open through this port"))), "{}", rows.len());
+    h.control.ok("DELETE", "/v1/sessions/db", None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_piece_that_waited_for_a_throttle_goes_nowhere_when_a_hang_has_come_meanwhile() {
+    let h = harness("version: 1\n", true).await;
+    let (port, _) = faulted(&h, 0, "").await;
+    let mut sock = dialled(port).await;
+    assert_eq!(asked(&mut sock, 2000).await.as_deref(), Some("ok"));
+    // 1000 bytes a second: these wait two seconds.
+    arm_port(&h, "{ id: slow, port: pg, throttle: { up_kbps: 8 } }").await;
+    sock.write_all(&[b'x'; 2000]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    arm_port(&h, "{ id: stuck, port: pg, hang: true }").await;
+    h.control.ok("DELETE", "/v1/sessions/db/rules/slow", None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    h.control.ok("DELETE", "/v1/sessions/db/rules/stuck", None).await.unwrap();
+    assert!(all_of(&mut sock, 1500).await.1);
+    let flows = h.control.ok("GET", "/v1/sessions/db/flows", None).await.unwrap();
+    assert_eq!(flows["flows"][0]["passed"]["up_bytes"], 1, "only the first question: {flows}");
+}
