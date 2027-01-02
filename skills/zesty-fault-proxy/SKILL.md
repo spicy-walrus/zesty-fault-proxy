@@ -5,7 +5,7 @@ description: Make chosen HTTPS requests from a phone, emulator, simulator, brows
 
 # zesty-fault-proxy
 
-This describes **0.7.2**: check `zesty-fault-proxy --version`. An older one lacks some of it: `zesty-fault-proxy --help` says what it has.
+This describes **0.7.3**: check `zesty-fault-proxy --version`. An older one lacks some of it: `zesty-fault-proxy --help` says what it has.
 
 It is a local HTTPS proxy with rules. A device reaches it as its HTTP proxy or over WireGuard. It decrypts only the **target** hosts (the device
 must trust its CA) and passes everything else on unread. Over WireGuard, with an app that looks names up

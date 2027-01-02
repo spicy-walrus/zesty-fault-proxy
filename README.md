@@ -15,7 +15,7 @@ Make the first HTTPS request fail and the retry succeed: `zesty-fault-proxy` sho
 
 ```sh
 brew install spicy-walrus/tap/zesty-fault-proxy                   # Apple silicon Mac, or x86_64 Linux
-docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.2    # or in containers and CI
+docker pull ghcr.io/spicy-walrus/zesty-fault-proxy:0.7.3    # or in containers and CI
 ```
 
 [By hand, from source, or from an older version](docs/install.md) · [The Docker guide](docs/containers.md) · [On Windows](docs/windows.md): a zip in the releases, not signed, so Windows may warn
@@ -57,6 +57,27 @@ The first request failed, the retry worked, and the write was blocked. Newest fi
 ```
 
 `zesty-fault-proxy session end demo`, then `zesty-fault-proxy stop`, cleans up.
+
+## Fail for 30 seconds, then recover
+
+One phase, counted from your app's first request. After it, everything goes to your API again:
+
+```yaml
+version: 1
+targets: [api.example.com]
+phases:
+  - name: down
+    for_ms: 30000
+    rules:
+      - match: { path: /** }
+        respond: { status: 503 }
+    expect:
+      - { name: no retry storm, match: {}, count: { max: 10 } }
+  - { name: recovered, for_ms: 30000 }
+```
+
+Save it as `outage.yaml`. With `zesty-fault-proxy start` running, `zesty-fault-proxy run outage.yaml --port 8901` prints each phase as it begins, ends after the last, and exits 0 if the app didn't hammer your API while it was down.
+Point your app at port 8901 as below. [All about phases](docs/spec/01-rules.md#phases)
 
 ## Send your program through it
 

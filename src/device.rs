@@ -69,7 +69,7 @@ pub fn journal(dir: &Path) -> Result<Vec<Entry>> {
 /// (an emulator left on a proxy that `restore` doesn't know about). Released when the file closes.
 fn locked<T>(dir: &Path, f: impl FnOnce() -> T) -> Result<T> {
     crate::private::folder(dir)?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("device-journal.lock"))?;
+    let lock = crate::private::lock_file(&dir.join("device-journal.lock"))?;
     lock.lock().context("lock the device journal")?;
     Ok(f())
 }
@@ -89,7 +89,7 @@ fn devices_dir() -> Result<PathBuf> {
 /// never deadlock.
 fn device_lock(devices: &Path, serial: &str) -> Result<std::fs::File> {
     let path = devices.join(format!("{}.lock", device_file_name(serial)));
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
+    let f = crate::private::lock_file(&path).with_context(|| format!("open {}", path.display()))?;
     f.lock().context("lock the device")?;
     Ok(f)
 }
@@ -179,8 +179,9 @@ fn home(dir: &Path) -> Result<PathBuf> {
 /// Write a file as a whole or not at all: a temporary file beside it, then a rename.
 pub(crate) fn write_atomically(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("replace {}", path.display()))
+    let _ = std::fs::remove_file(&tmp); // what a crash left, or a link that somebody put there: removed itself, never what it leads to
+    std::io::Write::write_all(&mut crate::private::new_file(&tmp).with_context(|| format!("write {}", tmp.display()))?, bytes.as_ref()).with_context(|| format!("write {}", tmp.display()))?;
+    crate::private::patiently(|| std::fs::rename(&tmp, path)).with_context(|| format!("replace {}", path.display()))
 }
 
 fn save(dir: &Path, entries: &[Entry]) -> Result<()> {
