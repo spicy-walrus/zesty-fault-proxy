@@ -16,6 +16,9 @@ pub(super) const RTO: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Ceiling on the backed-off retransmission timeout; RFC 6298 §2.5 permits one of at least 60 seconds
 const MAX_RTO: std::time::Duration = std::time::Duration::from_secs(60);
+/// The least that a measured timeout stands above the round trip. RFC 6298 §2.4 says a timeout SHOULD be one second at least;
+/// Linux takes 200 ms on top of the round trip, and so does this: a second for each loss is most of the time on a lossy line.
+const MIN_RTO: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// R2, the transmission count at which the connection closes. Seven reaches 123 seconds against
 /// RFC 9293 §3.8.3's SHLD-11 of at least 100.
@@ -79,6 +82,14 @@ pub(crate) struct Tcb {
     inflight_fin: Option<InflightFin>,
     persist_probe: Option<PersistProbe>,
     recovery: Option<Recovery>,
+    /// Both sides said on their SYN that the peer may acknowledge stretches beyond a gap (RFC 2018).
+    selective: bool,
+    /// This line has let one segment overtake another: a gap is then no loss until a round trip says so (RFC 8985 §6.2).
+    overtaking: bool,
+    /// A tail was probed, and nothing has been acknowledged since: one probe for each silence.
+    probed: bool,
+    /// Where the newest segment beyond a gap began: its stretch is told first (RFC 2018 §4).
+    newest_beyond: Option<SeqNum>,
     /// The shortest round trip seen, from the SYN|ACK and segments sent once.
     min_rtt: Option<Duration>,
     time_wait_deadline: Option<tokio::time::Instant>,
@@ -96,6 +107,8 @@ pub(crate) struct Tcb {
     /// RFC 6298 §2's round-trip estimator is absent, so this starts at the configured timeout and
     /// returns to it rather than being recomputed from a measurement.
     current_rto: std::time::Duration,
+    /// The smoothed round trip and its variation (RFC 6298 §2), once one was measured.
+    rtt: Option<(std::time::Duration, std::time::Duration)>,
     max_retransmit_count: usize,
 }
 
@@ -154,6 +167,10 @@ impl Tcb {
             inflight_fin: None,
             persist_probe: None,
             recovery: None,
+            selective: false,
+            overtaking: false,
+            probed: false,
+            newest_beyond: None,
             min_rtt: None,
             time_wait_deadline: None,
             unordered_packets: BTreeMap::new(),
@@ -166,6 +183,7 @@ impl Tcb {
             max_count_for_dup_ack,
             rto,
             current_rto: rto,
+            rtt: None,
             max_retransmit_count,
         }
     }
@@ -211,11 +229,23 @@ impl Tcb {
     }
 
     pub fn is_duplicate_ack_threshold_reached(&self) -> bool {
-        self.max_count_for_dup_ack > 0 && self.duplicate_ack_count == self.max_count_for_dup_ack
+        // A peer that says which stretches it has is repaired by those (`resend_for_stretches`), not by counting.
+        if self.inflight_packets.values().any(|p| p.sacked) {
+            return false;
+        }
+        // Fewer than four in flight can't give three duplicates: then one for each that followed the first is enough (RFC 5827).
+        let enough = match self.inflight_packets.len() {
+            n @ 2..4 => (n - 1).min(self.max_count_for_dup_ack),
+            _ => self.max_count_for_dup_ack,
+        };
+        self.max_count_for_dup_ack > 0 && self.duplicate_ack_count == enough
     }
 
     /// Buffers an incoming segment and returns whether its end sequence number fit within the receive window.
     pub(super) fn add_unordered_packet(&mut self, mut seq: SeqNum, mut buf: Vec<u8>) -> bool {
+        if seq > self.ack {
+            self.newest_beyond = Some(seq);
+        }
         if seq < self.ack {
             // A retransmission re-segmented across the ack: keep the bytes past it.
             let received = self.ack.distance(seq) as usize;
@@ -557,14 +587,35 @@ impl Tcb {
             Some((&seq, _)) if ack <= seq => return,
             _ => {}
         }
+        self.probed = false;
+        // The same, seen by what is acknowledged at once: the segment that all was waiting for, with later ones already there,
+        // arrives and went only once.
+        if self.inflight_packets.values().any(|p| p.sacked && p.seq >= ack) {
+            self.overtaking |= self
+                .inflight_packets
+                .values()
+                .next()
+                .is_some_and(|head| head.seq < ack && !head.sacked && !head.was_resent());
+        }
         // RFC 6298 §3: a sample from a retransmitted segment is ambiguous, so only a segment sent
         // once is the measurement §5's note collapses the backed-off timeout on.
         let mut measured = false;
+        // The round trip of the newest segment that this acknowledges, if none of them was sent again: one that arrived long ago
+        // and waited behind a lost one would measure the repair and not the line (Karn, and as Linux does).
+        let mut sample = None;
+        let resent = self
+            .inflight_packets
+            .values()
+            .take_while(|p| p.seq < ack)
+            .any(InflightPacket::was_resent);
         // An ACK for a resent segment that comes sooner than any round trip answers its first copy: what is in flight was only
         // late, and is arriving. Resending more would bring duplicate ACKs, which ask for more again. The first ACK after a
         // timer is measured, not judged: a peer that was slow to wake up may be quicker now than ever before.
         for packet in self.inflight_packets.values().take_while(|p| p.seq < ack) {
-            if packet.retransmit_count == 0 {
+            if !resent && packet.seq + packet.payload.len() as u32 <= ack {
+                sample = Some(packet.sent_at.elapsed());
+            }
+            if !packet.was_resent() {
                 self.min_rtt = Some(self.min_rtt.map_or(packet.sent_at.elapsed(), |m| m.min(packet.sent_at.elapsed())));
             } else if self.recovery.is_some_and(|r| r.after_timer) {
                 self.min_rtt = Some(
@@ -591,25 +642,132 @@ impl Tcb {
                 inflight_packet.seq = ack;
                 self.inflight_packets.insert(ack, inflight_packet);
             } else {
-                measured |= inflight_packet.retransmit_count == 0;
+                measured |= !inflight_packet.was_resent();
             }
         }
         self.inflight_packets.retain(|_, p| {
             if ack < p.seq + p.payload.len() as u32 {
                 return true; // keep the packet in the inflight_packets
             }
-            measured |= p.retransmit_count == 0;
+            measured |= !p.was_resent();
             false // remove this packet
         });
+        if let Some(r) = sample {
+            // RFC 6298 §2.2 and §2.3.
+            self.rtt = Some(match self.rtt {
+                None => (r, r / 2),
+                Some((srtt, var)) => ((srtt * 7 + r) / 8, (var * 3 + srtt.abs_diff(r)) / 4),
+            });
+        }
         if measured {
-            // With no estimator, the computation RFC 6298 §5's note calls for gives the configured
-            // timeout back, collapsing whatever §5.5 backed it off to.
-            self.current_rto = self.rto;
+            // A new measurement collapses whatever §5.5 backed the timeout off to (§5's note).
+            self.current_rto = self.timeout_of_rtt();
         }
         if let Some(head) = self.inflight_packets.values_mut().next() {
             // RFC 6298 §5.3: restart the retransmission timer when an ACK acknowledges new data.
             head.send_time = tokio::time::Instant::now();
         }
+    }
+
+    /// The timeout that the measured round trips give; before one, the configured one.
+    fn timeout_of_rtt(&self) -> std::time::Duration {
+        let of = |(srtt, var): (std::time::Duration, std::time::Duration)| srtt + (var * 4).max(MIN_RTO);
+        self.rtt.map_or(self.rto, of).min(MAX_RTO.max(self.rto))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_round_trip(&mut self) {
+        (self.rtt, self.current_rto) = (None, self.rto);
+    }
+
+    /// Up to three stretches that are here beyond a gap, for a peer that takes them: the newest's first.
+    pub(crate) fn stretches_beyond(&self) -> Vec<(u32, u32)> {
+        if !self.selective {
+            return Vec::new();
+        }
+        let mut stretches: Vec<(SeqNum, SeqNum)> = Vec::new();
+        for (&seq, buf) in &self.unordered_packets {
+            let end = seq + buf.len() as u32;
+            match stretches.last_mut() {
+                Some(last) if seq <= last.1 => last.1 = if end > last.1 { end } else { last.1 },
+                _ if seq > self.ack => stretches.push((seq, end)),
+                _ => {}
+            }
+        }
+        if let Some(newest) = self.newest_beyond {
+            stretches.sort_by_key(|&(from, to)| !(from <= newest && newest < to));
+        }
+        stretches.into_iter().take(3).map(|(from, to)| (from.0, to.0)).collect()
+    }
+
+    pub(crate) fn set_selective(&mut self) {
+        self.selective = true;
+    }
+
+    pub(crate) fn is_selective(&self) -> bool {
+        self.selective
+    }
+
+    /// Notes the stretches that the peer says it has, and gives back what is to be sent again at once: every segment that it
+    /// hasn't, with enough that it has after it to count as lost (RFC 6675 §4), and not sent again within the last round trip.
+    pub(crate) fn resend_for_stretches(&mut self, stretches: &[(SeqNum, SeqNum)]) -> Vec<InflightPacket> {
+        if !self.selective || self.send_window == 0 {
+            return Vec::new();
+        }
+        // Overtaken: the stretch named first, which holds what has just arrived (RFC 2018 §4), lies wholly before one that was
+        // already known to be there, and holds a segment that went only once. A report that was merely lost doesn't look so.
+        let known = self.inflight_packets.values().rev().find(|p| p.sacked).map(|p| p.seq);
+        let newest = stretches.first().copied().filter(|&(_, to)| known.is_some_and(|known| to <= known));
+        for packet in self.inflight_packets.values_mut() {
+            let end = packet.seq + packet.payload.len() as u32;
+            let within = |&(from, to): &(SeqNum, SeqNum)| from <= packet.seq && end <= to;
+            self.overtaking |= !packet.sacked && !packet.was_resent() && newest.as_ref().is_some_and(within);
+            packet.sacked |= stretches.iter().any(within);
+        }
+        // Fewer after it than three can't be, at the end of what is in flight: then one for each that followed (RFC 5827).
+        let enough = self.max_count_for_dup_ack.min(self.inflight_packets.len().saturating_sub(1).max(1));
+        // Never none at all: a measured round trip of nothing would send every hole again on every ACK.
+        let round_trip = self.rtt.map_or(self.current_rto, |(srtt, _)| {
+            (srtt + srtt / 4).max(std::time::Duration::from_millis(10))
+        });
+        let mut after = self.inflight_packets.values().filter(|p| p.sacked).count();
+        let mut lost = Vec::new();
+        for packet in self.inflight_packets.values_mut() {
+            if packet.sacked {
+                after -= 1;
+            } else if after >= enough
+                && (!packet.was_resent() && !self.overtaking || packet.asked_again.unwrap_or(packet.send_time).elapsed() > round_trip)
+            {
+                packet.count_resend();
+                packet.asked_again = Some(tokio::time::Instant::now());
+                lost.push(packet.clone());
+            }
+        }
+        lost
+    }
+
+    /// When the tail is to be probed (RFC 8985 §7): two round trips after the last segment went, and with only one in flight
+    /// long enough for a peer that delays its answer. None once probed, and where the timer comes first anyway.
+    fn probe_due(&self) -> Option<tokio::time::Instant> {
+        let (srtt, _) = self.rtt.filter(|_| !self.probed && self.send_window > 0)?;
+        let delayed = if self.inflight_packets.len() == 1 {
+            MIN_RTO
+        } else {
+            std::time::Duration::ZERO
+        };
+        let wait = srtt * 2 + delayed;
+        let last = self.inflight_packets.values().map(|p| p.send_time).max()?;
+        last.checked_add(wait).filter(|_| wait < self.current_rto)
+    }
+
+    /// The last segment that the peer hasn't said it has, to be sent once more: its answer says what else is missing. It is no
+    /// timeout: nothing backs off. It is one of the segment's transmissions, and the timer starts again from it.
+    fn probe_tail(&mut self) -> Option<InflightPacket> {
+        self.probed = true;
+        let packet = self.inflight_packets.values_mut().rev().find(|p| !p.sacked)?;
+        packet.count_resend();
+        packet.send_time = tokio::time::Instant::now();
+        Some(packet.clone())
     }
 
     pub(crate) fn arm_inflight_syn(&mut self, seq: SeqNum) {
@@ -628,6 +786,10 @@ impl Tcb {
         if let Some(syn) = self.inflight_syn.take()
             && syn.retransmit_count == 0
         {
+            let r = syn.send_time.elapsed();
+            // The first measurement (RFC 6298 §2.2): without it a loss in the first flight waits the whole configured timeout.
+            self.rtt = Some((r, r / 2));
+            self.current_rto = self.timeout_of_rtt();
             self.min_rtt = Some(syn.send_time.elapsed());
         }
     }
@@ -713,7 +875,8 @@ impl Tcb {
     /// retransmission timeout, when the sum fits the clock.
     pub(crate) fn get_retransmission_deadline(&self) -> Option<tokio::time::Instant> {
         if let Some(packet) = self.inflight_packets.values().next() {
-            return packet.send_time.checked_add(self.current_rto);
+            let timer = packet.send_time.checked_add(self.current_rto);
+            return self.probe_due().into_iter().chain(timer).min();
         }
         if self.state == TcpState::SynReceived
             && let Some(syn) = self.inflight_syn
@@ -814,11 +977,17 @@ impl Tcb {
     /// The earliest segment if its deadline has passed, and whether it reached R2, the transmission
     /// count RFC 9293 §3.8.3 closes the connection at. At R2 the segment is `None`.
     pub(crate) fn collect_timed_out_inflight_packet(&mut self) -> (Option<InflightPacket>, bool) {
+        let probe = self.probe_due();
         let Some(packet) = self.inflight_packets.values_mut().next() else {
             return (None, false);
         };
         if !packet.is_timed_out(self.current_rto) {
-            return (None, false);
+            return (
+                probe
+                    .filter(|at| *at <= tokio::time::Instant::now())
+                    .and_then(|_| self.probe_tail()),
+                false,
+            );
         }
         if advance_r2_or_probe(
             self.send_window,
@@ -833,7 +1002,7 @@ impl Tcb {
             packet.probed_zero_window = true;
         }
         packet.send_time = tokio::time::Instant::now(); // restart the timer, per RFC 6298 §5.6
-        if packet.retransmit_count == 1 {
+        if packet.retransmit_count == 1 && !packet.early {
             packet.sent_at = packet.send_time;
         }
         let packet = packet.clone();
@@ -848,6 +1017,8 @@ impl Tcb {
             });
         }
         self.backoff_rto(); // back off the timer, per RFC 6298 §5.5
+        // RFC 2018 §8: the peer may have thrown away what it said it had. After a timer nothing of it is believed.
+        self.inflight_packets.values_mut().for_each(|p| p.sacked = false);
         (Some(packet), false)
     }
 
@@ -889,7 +1060,7 @@ impl Tcb {
             if lost.len() == recovery.per_ack || packet.seq >= recovery.until {
                 break;
             }
-            if packet.seq >= recovery.next {
+            if packet.seq >= recovery.next && !packet.sacked {
                 packet.count_resend();
                 packet.send_time = tokio::time::Instant::now();
                 recovery.next = packet.seq + packet.payload.len() as u32;
@@ -992,6 +1163,14 @@ pub struct InflightPacket {
     pub send_time: tokio::time::Instant,
     /// When it was sent, and once it was resent, when that was done first. `send_time` moves with the timer.
     sent_at: tokio::time::Instant,
+    /// The peer has it, though something before it is missing.
+    sacked: bool,
+    /// Sent again before any timer: by duplicates, by what the peer said it has, or as a probe.
+    early: bool,
+    /// When what the peer said it has last asked for it. Apart from `send_time`, which is the timer's: if this moved that, a peer
+    /// that keeps asking and never acknowledges would hold the connection open for ever.
+    asked_again: Option<tokio::time::Instant>,
+    /// How often the timer has sent it again; at `max_retransmit_count` the connection is closed.
     pub retransmit_count: usize,
     unanswered_probes: usize,
     window_opened: bool,
@@ -1005,17 +1184,27 @@ impl InflightPacket {
             payload,
             send_time: tokio::time::Instant::now(),
             sent_at: tokio::time::Instant::now(),
+            sacked: false,
+            early: false,
+            asked_again: None,
             retransmit_count: 0,
             unanswered_probes: 0,
             window_opened: false,
             probed_zero_window: false,
         }
     }
+    /// Whether it has gone more than once: its answer then says nothing of the round trip (Karn).
+    fn was_resent(&self) -> bool {
+        self.early || self.retransmit_count > 0
+    }
+
+    /// It is sent again without a timer. That doesn't count towards closing the connection: on a crowded line there are many of
+    /// these for a segment that arrives in the end.
     fn count_resend(&mut self) {
-        if self.retransmit_count == 0 {
+        if !self.was_resent() {
             self.sent_at = tokio::time::Instant::now();
         }
-        self.retransmit_count += 1;
+        self.early = true;
     }
     pub(crate) fn contains_seq_num(&self, seq: SeqNum) -> bool {
         self.seq <= seq && seq < self.seq + self.payload.len() as u32
@@ -1254,11 +1443,152 @@ mod tests {
         assert!(tcb.is_inflight_queue_empty());
         assert_eq!(tcb.current_rto, RTO * 2);
 
-        // a segment sent exactly once, whose acknowledgement is the measurement
+        // a segment sent exactly once, whose acknowledgement is the measurement: here of no time at all, so the shortest
         tcb.add_inflight_packet(vec![2; 500]).unwrap();
         tcb.update_inflight_packet_queue(tcb.get_seq());
         assert!(tcb.is_inflight_queue_empty());
-        assert_eq!(tcb.current_rto, RTO);
+        assert_eq!(tcb.current_rto, MIN_RTO);
+    }
+
+    /// With two segments in flight one duplicate is all that can come; with four it takes three.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_short_flight_is_repaired_by_the_duplicates_it_can_give() {
+        for (flight, enough) in [(2, 1), (3, 2), (4, 3), (8, 3)] {
+            let mut tcb = default_tcb(SeqNum(1000));
+            (0..flight).for_each(|_| tcb.add_inflight_packet(vec![1; 500]).unwrap());
+            let reached = |count| {
+                tcb.duplicate_ack_count = count;
+                tcb.is_duplicate_ack_threshold_reached()
+            };
+            assert_eq!([enough - 1, enough].map(reached), [false, true], "{flight}");
+        }
+    }
+
+    /// Every hole that has three segments beyond it goes again at once, once for a round trip, and what the peer has never.
+    #[tokio::test(start_paused = true)]
+    async fn test_the_stretches_a_peer_has_name_every_hole_at_once() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.set_selective();
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        let first = tcb.get_seq();
+        (0..8).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        let at = |n: u32| first + n * 100;
+        let has = [(at(1), at(2)), (at(3), at(8))];
+        let resent = |tcb: &mut Tcb| tcb.resend_for_stretches(&has).iter().map(|p| p.seq).collect::<Vec<_>>();
+        assert_eq!(resent(&mut tcb), [at(0), at(2)]);
+        assert!(resent(&mut tcb).is_empty(), "its copy may still be on the way");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert_eq!(resent(&mut tcb), [at(0), at(2)]);
+        assert!(!tcb.is_duplicate_ack_threshold_reached());
+    }
+
+    /// What is here beyond a gap is told, the newest stretch first, and to nobody who didn't say it can take it.
+    #[test]
+    fn test_stretches_beyond_a_gap_are_told_newest_first() {
+        let mut tcb = window_tcb(u16::MAX, None, 10_000);
+        let from = tcb.get_ack();
+        let add = |tcb: &mut Tcb, at: u32| assert!(tcb.add_unordered_packet(from + at, vec![1; 100]));
+        for at in [300, 400, 100] {
+            add(&mut tcb, at);
+        }
+        assert!(tcb.stretches_beyond().is_empty());
+        tcb.set_selective();
+        let at = |a: u32, b: u32| ((from + a).0, (from + b).0);
+        assert_eq!(tcb.stretches_beyond(), [at(100, 200), at(300, 500)]);
+        add(&mut tcb, 500);
+        assert_eq!(tcb.stretches_beyond(), [at(300, 600), at(100, 200)]);
+    }
+
+    /// Silence after a flight: the last segment goes once more, after two round trips and before the timer, once, without backing off.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_silent_tail_is_probed_once() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        tcb.add_inflight_packet(vec![1; 500]).unwrap();
+        tokio::time::advance(Duration::from_millis(40)).await;
+        tcb.update_inflight_packet_queue(tcb.get_seq());
+        (2..5).for_each(|n| tcb.add_inflight_packet(vec![n; 500]).unwrap());
+        let last = *tcb.inflight_packets.last_key_value().unwrap().0;
+        assert_eq!(
+            tcb.get_retransmission_deadline(),
+            Some(tokio::time::Instant::now() + Duration::from_millis(80))
+        );
+        tokio::time::advance(Duration::from_millis(79)).await;
+        assert!(tcb.collect_timed_out_inflight_packet().0.is_none());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(tcb.collect_timed_out_inflight_packet().0.unwrap().seq, last);
+        assert_eq!(tcb.current_rto, MIN_RTO + Duration::from_millis(40), "no backing off");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(tcb.collect_timed_out_inflight_packet().0.is_none(), "one probe for each silence");
+    }
+
+    /// Early resends, however many, leave the connection all its timer expiries.
+    #[tokio::test(start_paused = true)]
+    async fn test_early_resends_do_not_count_towards_closing() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        tcb.add_inflight_packet(vec![1; 500]).unwrap();
+        let head = *tcb.inflight_packets.first_key_value().unwrap().0;
+        (0..3 * MAX_RETRANSMIT_COUNT).for_each(|_| assert!(tcb.start_fast_retransmit(head).is_some()));
+        tokio::time::advance(MAX_RTO).await;
+        assert!(!tcb.collect_timed_out_inflight_packet().1, "not closed at its first expiry");
+    }
+
+    /// A gap is repaired at once, until the line has shown that it lets one overtake another: then a round trip is waited.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_line_that_overtakes_is_given_a_round_trip_before_a_gap_counts() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.set_selective();
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        let first = tcb.get_seq();
+        (0..8).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        let at = |n: u32| first + n * 100;
+        assert_eq!(tcb.resend_for_stretches(&[(at(1), at(5))]).len(), 1, "at once");
+        // The sixth arrives, and only then the fifth: it had been overtaken.
+        assert!(tcb.resend_for_stretches(&[(at(6), at(7))]).is_empty());
+        assert!(tcb.resend_for_stretches(&[(at(5), at(6))]).is_empty());
+        tcb.add_inflight_packet(vec![1; 100]).unwrap();
+        tcb.update_inflight_packet_queue(at(7));
+        (0..4).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        assert!(tcb.resend_for_stretches(&[(at(8), at(13))]).is_empty(), "not yet");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!tcb.resend_for_stretches(&[(at(8), at(13))]).is_empty());
+    }
+
+    /// A round trip that measured as nothing still spaces the resends.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_round_trip_of_nothing_still_spaces_the_resends() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.set_selective();
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        tcb.rtt = Some((Duration::ZERO, Duration::ZERO));
+        let first = tcb.get_seq();
+        (0..8).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        let has = [(first + 100, first + 800)];
+        assert_eq!(tcb.resend_for_stretches(&has).len(), 1);
+        tokio::time::advance(Duration::from_millis(5)).await;
+        assert!(tcb.resend_for_stretches(&has).is_empty());
+        tokio::time::advance(Duration::from_millis(6)).await;
+        assert_eq!(tcb.resend_for_stretches(&has).len(), 1);
+    }
+
+    /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.
+    #[tokio::test(start_paused = true)]
+    async fn test_an_ack_that_covers_a_resent_segment_is_no_round_trip() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.add_inflight_packet(vec![1; 500]).unwrap();
+        tokio::time::advance(Duration::from_millis(40)).await;
+        tcb.update_inflight_packet_queue(tcb.get_seq());
+        let measured = MIN_RTO + Duration::from_millis(40);
+        assert_eq!(tcb.current_rto, measured);
+
+        tcb.add_inflight_packet(vec![2; 500]).unwrap();
+        tcb.add_inflight_packet(vec![3; 500]).unwrap();
+        tokio::time::advance(measured).await;
+        assert!(tcb.collect_timed_out_inflight_packet().0.is_some());
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tcb.update_inflight_packet_queue(tcb.get_seq());
+        assert_eq!(tcb.timeout_of_rtt(), measured);
     }
 
     /// RFC 6298 §2.4: a configured timeout below one second is raised to one second.
@@ -1472,6 +1802,10 @@ mod tests {
         let first_seq = tcb.get_seq();
         tcb.add_inflight_packet(vec![1; 100]).unwrap();
         tcb.add_inflight_packet(vec![2; 100]).unwrap();
+        // Four or more in flight, also after the first is acknowledged, so that it takes three duplicates.
+        tcb.add_inflight_packet(vec![3; 100]).unwrap();
+        tcb.add_inflight_packet(vec![4; 100]).unwrap();
+        tcb.add_inflight_packet(vec![5; 100]).unwrap();
 
         let make_hdr = |seq: u32, ack: u32, window: u16, fin: bool| {
             let mut hdr = TcpHeader::new(12345, 80, seq, window);

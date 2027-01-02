@@ -237,6 +237,13 @@ impl IpStackTcpStream {
         }) {
             tcb.set_peer_mss(mss);
         }
+        if tcp
+            .options_iterator()
+            .flatten()
+            .any(|option| option == TcpOptionElement::SelectiveAcknowledgementPermitted)
+        {
+            tcb.set_selective();
+        }
 
         let (stream_sender, stream_receiver) = tokio::sync::mpsc::unbounded_channel::<NetworkPacket>();
         let data_channel_len = config.read_buffer_size.div_ceil(READ_CHUNK).max(1);
@@ -1016,6 +1023,38 @@ async fn tcp_main_logic_loop(
             }
         }
 
+        // Also on an ACK that acknowledges nothing new: those say what is beyond the gap.
+        if !is_old_ack {
+            let stretches: Vec<(SeqNum, SeqNum)> = tcp_header
+                .options_iterator()
+                .flatten()
+                .filter_map(|option| match option {
+                    TcpOptionElement::SelectiveAcknowledgement(first, rest) => {
+                        Some(std::iter::once(first).chain(rest.into_iter().flatten()))
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .map(|(from, to)| (SeqNum(from), SeqNum(to)))
+                .collect();
+            let lost = if stretches.is_empty() {
+                Vec::new()
+            } else {
+                tcb.resend_for_stretches(&stretches)
+            };
+            for packet in lost {
+                write_packet_to_device(
+                    &up_packet_sender,
+                    network_tuple,
+                    &tcb,
+                    None,
+                    TcpFlags::ACK | TcpFlags::PSH,
+                    Some(packet.seq),
+                    Some(packet.payload),
+                )?;
+            }
+        }
+
         let pkt_type = tcb.check_pkt_type(tcp_header, &payload);
 
         let (state, seq, ack) = { (tcb.get_state(), tcb.get_seq(), tcb.get_ack()) };
@@ -1428,6 +1467,19 @@ pub(crate) fn write_packet_to_device(
     {
         tcp_options.push(TcpOptionElement::WindowScale(shift));
     }
+    if flags.contains(TcpFlags::SYN) && tcb.is_selective() {
+        tcp_options.push(TcpOptionElement::SelectiveAcknowledgementPermitted);
+    }
+    // On a bare ACK, what is here beyond a gap: the peer then sends the holes and nothing else.
+    if payload.is_none() && flags == TcpFlags::ACK {
+        let mut blocks = tcb.stretches_beyond().into_iter();
+        if let Some(first) = blocks.next() {
+            tcp_options.push(TcpOptionElement::SelectiveAcknowledgement(
+                first,
+                [blocks.next(), blocks.next(), None],
+            ));
+        }
+    }
     let calc = |ip_header_len: usize, tcp_header_len: usize| tcb.calculate_payload_max_len(ip_header_len, tcp_header_len);
     let packet = create_raw_packet(
         src,
@@ -1620,6 +1672,8 @@ mod tests {
         let local_seq = tcp_header_of(&syn_ack).sequence_number + 1;
         stream.stream_sender().send(peer_ack(1001, local_seq)).unwrap();
         wait_for_handshake(&stream).await.expect("handshake did not complete");
+        // These cases are about the configured timer: a handshake on a paused clock measures no time at all.
+        stream.tcb.lock().unwrap().forget_round_trip();
 
         (stream, up_rx, local_seq)
     }
@@ -1758,6 +1812,80 @@ mod tests {
             TcpOptionElement::WindowScale(shift) => Some(shift),
             _ => None,
         })
+    }
+
+    /// An acknowledgement that says, if anything, that `stretch` is already there.
+    fn peer_has(ack: u32, stretch: Option<(u32, u32)>) -> NetworkPacket {
+        let (src, dst) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
+        let options: Vec<TcpOptionElement> = stretch
+            .map(|s| TcpOptionElement::SelectiveAcknowledgement(s, [None, None, None]))
+            .into_iter()
+            .collect();
+        create_raw_packet(
+            src,
+            dst,
+            |_, _| usize::MAX,
+            TcpFlags::ACK,
+            TTL,
+            1001,
+            ack,
+            u16::MAX,
+            Vec::new(),
+            &options,
+        )
+        .unwrap()
+    }
+
+    /// `segments` of 100 bytes in flight to a peer that takes selective acknowledgements, and where the first begins.
+    async fn in_flight(segments: usize) -> (IpStackTcpStream, PacketReceiver, u32) {
+        let (mut stream, mut up_rx, local_seq) = established().await;
+        stream.tcb.lock().unwrap().set_selective();
+        stream.write_all(&[7; 100]).await.unwrap();
+        up_rx.recv().await.unwrap();
+        tokio::time::advance(Duration::from_millis(40)).await;
+        stream.stream_sender().send(peer_ack(1001, local_seq + 100)).unwrap();
+        written(&mut up_rx).await;
+        for _ in 0..segments {
+            stream.write_all(&[7; 100]).await.unwrap();
+        }
+        written(&mut up_rx).await;
+        (stream, up_rx, local_seq + 100)
+    }
+
+    /// A peer that keeps saying it has what lies beyond the first segment, and never acknowledges that one: hostile, or on a path
+    /// that the first segment is too big for. The resends that this asks for must not hold the timer off for ever.
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_whose_first_segment_never_arrives_is_closed_whatever_the_peer_says_it_has(#[values(100, 900)] every: u64) {
+        let (stream, mut up_rx, head) = in_flight(5).await;
+        let start = tokio::time::Instant::now();
+        while stream.tcb.lock().unwrap().get_state() != TcpState::Closed {
+            assert!(start.elapsed() < Duration::from_secs(600), "still open after {:?}", start.elapsed());
+            let _ = stream.stream_sender().send(peer_has(head, Some((head + 100, head + 500))));
+            tokio::time::sleep(Duration::from_millis(every)).await;
+            written(&mut up_rx).await;
+        }
+    }
+
+    /// RFC 2018 §8: a peer may take back what it said it had. A timer expiry forgets it all, and the repair goes on as without it.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_takes_back_its_stretches_is_still_repaired_in_seconds() {
+        let (stream, mut up_rx, head) = in_flight(10).await;
+        stream
+            .stream_sender()
+            .send(peer_has(head, Some((head + 100, head + 1000))))
+            .unwrap();
+        let (start, mut have) = (tokio::time::Instant::now(), head);
+        while have < head + 1000 {
+            assert!(start.elapsed() < Duration::from_secs(10), "{} of 1000", have - head);
+            for packet in written(&mut up_rx).await {
+                if tcp_header_of(&packet).sequence_number == have {
+                    have += 100;
+                    stream.stream_sender().send(peer_has(have, None)).unwrap();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// An acknowledgement from the peer, carrying no data.
@@ -2730,6 +2858,11 @@ mod tests {
         up_rx.recv().await.unwrap();
         stream.write_all(b"tail").await.unwrap();
         up_rx.recv().await.unwrap();
+        // Four in flight, so that it takes three duplicates.
+        for more in [b"more", b"last"] {
+            stream.write_all(more).await.unwrap();
+            up_rx.recv().await.unwrap();
+        }
 
         // Non-duplicate-ACK segments (data, window updates, keepalives) must not trigger Fast Retransmit.
         let mut peer_seq = 1001;
@@ -3008,7 +3141,7 @@ mod tests {
     #[case::one_in_twenty(Line { lose: Some(20), answers: 2, ..LINE }, 980_000, 54.6)]
     #[case::one_in_twenty_after_a_slow_start(Line { lose: Some(20), wakes: Duration::from_millis(300), ..LINE }, 980_000, 54.6)]
     #[case::narrow(NARROW, 0, 19.1)]
-    #[case::narrow_and_far(Line { delay: Duration::from_millis(100), ..NARROW }, 0, 92.6)]
+    #[case::narrow_and_far(Line { delay: Duration::from_millis(100), wakes: Duration::from_millis(200), ..NARROW }, 0, 92.6)]
     #[tokio::test(start_paused = true)]
     async fn a_line_that_loses_packets_gets_them_again_and_little_else(#[case] line: Line, #[case] most: usize, #[case] seconds: f64) {
         let (again, took, packets) = download(12_000_000, line).await;
@@ -5012,5 +5145,583 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_eq!(destroy_rx.try_recv(), Ok(()));
+    }
+
+    /// A table, not a case: `cargo test --locked --lib --manifest-path vendor/ipstack/Cargo.toml loss_table -- --ignored --nocapture`.
+    /// A stand-in phone on a clock of its own, so the machine's load changes nothing and each seed runs the same again.
+    /// Down: it acknowledges as a receiver without selective acknowledgement. Up: it sends as a NewReno sender, which is what
+    /// a phone is to this library, as it offers no selective acknowledgement. It is not Linux: Linux's own is measured apart.
+    mod loss_table {
+        use super::*;
+        use std::collections::{BTreeMap, VecDeque};
+        use tokio::io::AsyncReadExt as _;
+        use tokio::time::Instant;
+
+        const DELAY: Duration = Duration::from_millis(20);
+        const WIDTH: Duration = Duration::from_micros(100);
+        const MSS: usize = 1400;
+        const GIVE_UP: Duration = Duration::from_secs(600);
+
+        /// What the line and the connection are like, beside the loss. One test runs on one thread.
+        #[derive(Clone, Copy)]
+        struct Net {
+            /// How much may be on its way to the phone.
+            window: u32,
+            /// Each packet takes up to this more or less than the delay, and may overtake another.
+            jitter: Duration,
+            /// With jitter: a late packet holds back the ones behind it, as a queue does.
+            in_order: bool,
+            /// How long the line takes over each packet, and how many may wait for it; more are lost.
+            width: Duration,
+            queue: usize,
+        }
+
+        const NET: Net = Net {
+            window: 32 * 1024,
+            jitter: Duration::ZERO,
+            in_order: false,
+            width: WIDTH,
+            queue: usize::MAX,
+        };
+
+        thread_local! {
+            static NOW: std::cell::Cell<Net> = const { std::cell::Cell::new(NET) };
+            /// Bytes sent that had been sent before.
+            static AGAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        /// Lost: `permille` in a thousand packets, by a generator that the seed fixes.
+        struct Dice(u64, u64);
+
+        impl Dice {
+            fn lost(&mut self) -> bool {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 11) % 1000 < self.1
+            }
+        }
+
+        /// One way of the line: what is on it, and when each arrives.
+        struct Way<T>(VecDeque<(Instant, T)>);
+
+        impl<T> Way<T> {
+            fn put(&mut self, what: T, dice: &mut Dice) {
+                if dice.lost() {
+                    return;
+                }
+                let net = NOW.get();
+                let mut at = Instant::now() + DELAY;
+                if net.jitter.is_zero() {
+                    at = self.0.back().map_or(at, |last| at.max(last.0 + net.width));
+                    // The queue is full: what waits is more than it holds.
+                    if net.queue != usize::MAX && at.saturating_duration_since(Instant::now() + DELAY) > net.width * net.queue as u32 {
+                        return;
+                    }
+                } else {
+                    dice.lost();
+                    let spread = net.jitter.as_micros() as u64 * 2;
+                    at = at - net.jitter + Duration::from_micros((dice.0 >> 17) % spread);
+                    if net.in_order {
+                        at = self.0.back().map_or(at, |last| at.max(last.0 + net.width));
+                    }
+                }
+                let place = self.0.partition_point(|x| x.0 <= at);
+                self.0.insert(place, (at, what));
+            }
+            fn due(&self) -> Option<Instant> {
+                self.0.front().map(|x| x.0)
+            }
+            fn take(&mut self) -> Option<T> {
+                self.0.pop_front_if(|x| x.0 <= Instant::now()).map(|x| x.1)
+            }
+        }
+
+        /// A connection to the stack, handshake done: the stream, what the stack writes, its first byte's number and its window scale.
+        async fn open() -> (IpStackTcpStream, PacketReceiver, u32, u8, bool) {
+            let config = TcpConfig {
+                max_unacked_bytes: NOW.get().window,
+                ..TcpConfig::default()
+            };
+            let mut syn = TcpHeader::new(12345, 80, 1000, u16::MAX);
+            syn.syn = true;
+            // As Linux, Android and iOS do, it says that it can acknowledge selectively.
+            syn.set_options(&[
+                TcpOptionElement::WindowScale(7),
+                TcpOptionElement::SelectiveAcknowledgementPermitted,
+            ])
+            .unwrap();
+            let (up_tx, mut up_rx) = tokio::sync::mpsc::unbounded_channel::<NetworkPacket>();
+            let (peer, local) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
+            let stream = IpStackTcpStream::new(peer, local, syn, 7, up_tx, 1500, None, Arc::new(config)).unwrap();
+            let answer = up_rx.recv().await.unwrap();
+            let header = tcp_header_of(&answer);
+            let scale = header.options_iterator().filter_map(Result::ok).find_map(|o| match o {
+                TcpOptionElement::WindowScale(s) => Some(s),
+                _ => None,
+            });
+            let selective = header
+                .options_iterator()
+                .filter_map(Result::ok)
+                .any(|o| o == TcpOptionElement::SelectiveAcknowledgementPermitted);
+            let first = header.sequence_number + 1;
+            // The answer to the handshake takes a round trip, as on the line.
+            tokio::time::sleep(2 * DELAY).await;
+            stream
+                .stream_sender()
+                .send(peer_segment(1001, first, TcpFlags::ACK, 8192, &[]))
+                .unwrap();
+            wait_for_handshake(&stream).await.unwrap();
+            (stream, up_rx, first, scale.unwrap_or(0), selective)
+        }
+
+        /// The phone's answer: all up to `have`, and of what is beyond a gap up to three stretches, that of the newest first
+        /// (RFC 2018). Only where the stack said it takes them.
+        fn answer(first: u32, have: usize, ahead: &BTreeMap<usize, usize>, newest: usize, selective: bool) -> NetworkPacket {
+            let mut stretches: Vec<(usize, usize)> = Vec::new();
+            for (&at, &length) in ahead {
+                match stretches.last_mut() {
+                    Some(last) if at <= last.1 => last.1 = last.1.max(at + length),
+                    _ => stretches.push((at, at + length)),
+                }
+            }
+            stretches.sort_by_key(|x| !(x.0..x.1).contains(&newest));
+            let seq = |at: usize| first.wrapping_add(at as u32);
+            let block = |i: usize| stretches.get(i).map(|x| (seq(x.0), seq(x.1)));
+            let options: Vec<TcpOptionElement> = block(0)
+                .filter(|_| selective)
+                .map(|b| TcpOptionElement::SelectiveAcknowledgement(b, [block(1), block(2), None]))
+                .into_iter()
+                .collect();
+            let (src, dst) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
+            create_raw_packet(
+                src,
+                dst,
+                |_, _| usize::MAX,
+                TcpFlags::ACK,
+                TTL,
+                1001,
+                seq(have),
+                8192,
+                Vec::new(),
+                &options,
+            )
+            .unwrap()
+        }
+
+        async fn down(total: usize, permille: u64, seed: u64) -> Option<Duration> {
+            let (mut stream, mut up_rx, first, _, selective) = open().await;
+            let to_stack = stream.stream_sender();
+            let writer = tokio::spawn(async move {
+                let mut left = total;
+                while left > 0 {
+                    let piece = left.min(4096);
+                    if stream.write_all(&vec![7; piece]).await.is_err() {
+                        break;
+                    }
+                    left -= piece;
+                }
+                stream
+            });
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
+            let (mut data, mut acks) = (Way::<(usize, usize)>(VecDeque::new()), Way::<NetworkPacket>(VecDeque::new()));
+            let (mut have, mut ahead, mut sent) = (0usize, BTreeMap::new(), 0usize);
+            let start = Instant::now();
+            while have < total {
+                if start.elapsed() > GIVE_UP {
+                    writer.abort();
+                    return None;
+                }
+                let next = [data.due(), acks.due()]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + DELAY);
+                tokio::select! {
+                    biased;
+                    packet = up_rx.recv() => {
+                        let packet = packet?;
+                        let length = packet.payload.as_ref().map_or(0, |p| p.len());
+                        if length > 0 {
+                            sent += length;
+                            data.put((tcp_header_of(&packet).sequence_number.wrapping_sub(first) as usize, length), &mut dice);
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        if let Some(said) = acks.take() {
+                            to_stack.send(said).ok()?;
+                        } else if let Some((at, length)) = data.take() {
+                            ahead.insert(at, length);
+                            while let Some((&at, &length)) = ahead.first_key_value() && at <= have {
+                                have = have.max(at + length);
+                                ahead.pop_first();
+                            }
+                            // Each packet is answered at once: with a gap, the same number again.
+                            acks.put(answer(first, have, &ahead, at, selective), &mut dice);
+                        }
+                    }
+                }
+            }
+            writer.abort();
+            AGAIN.set(AGAIN.get() + sent.saturating_sub(total));
+            Some(start.elapsed())
+        }
+
+        fn put_segment(data: &mut Way<usize>, at: usize, dice: &mut Dice, sent: &mut usize) {
+            *sent += MSS;
+            data.put(at, dice);
+        }
+
+        async fn up(total: usize, permille: u64, seed: u64) -> Option<Duration> {
+            let (mut stream, mut up_rx, first, scale, _) = open().await;
+            let to_stack = stream.stream_sender();
+            let reader = tokio::spawn(async move {
+                let (mut got, mut buf) = (0, vec![0; 16 * 1024]);
+                while got < total {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got += n,
+                    }
+                }
+                (got, stream)
+            });
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
+            let (mut data, mut acks) = (
+                Way::<usize>(VecDeque::new()),
+                Way::<(usize, usize, Vec<(usize, usize)>)>(VecDeque::new()),
+            );
+            let base_rto = Duration::from_millis(200) + 2 * DELAY;
+            let (mut una, mut nxt, mut cwnd, mut ssthresh, mut window) = (0usize, 0usize, 10 * MSS, usize::MAX, 65_535usize);
+            let (mut dups, mut recover, mut rto, mut timer) = (0, None::<usize>, base_rto, None::<Instant>);
+            let segment = |at: usize| {
+                peer_segment(
+                    1001u32.wrapping_add(at as u32),
+                    first,
+                    TcpFlags::ACK | TcpFlags::PSH,
+                    8192,
+                    &vec![7; MSS.min(total - at)],
+                )
+            };
+            // What the stack says it has beyond a gap, by segment, and when a hole was last sent again.
+            let (mut has, mut again) = (std::collections::BTreeSet::new(), BTreeMap::new());
+            let mut sent = 0;
+            let start = Instant::now();
+            while una < total {
+                if start.elapsed() > GIVE_UP {
+                    reader.abort();
+                    return None;
+                }
+                // Send what the windows allow.
+                while nxt < total
+                    && nxt - una + MSS.min(total - nxt) <= window.max(MSS)
+                    && (nxt - una + MSS.min(total - nxt)).saturating_sub(has.range(una..nxt).count() * MSS) <= cwnd
+                {
+                    if !has.contains(&nxt) {
+                        put_segment(&mut data, nxt, &mut dice, &mut sent);
+                    }
+                    nxt += MSS.min(total - nxt);
+                    timer.get_or_insert(Instant::now() + rto);
+                }
+                let next = [data.due(), acks.due(), timer]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + DELAY);
+                tokio::select! {
+                    biased;
+                    packet = up_rx.recv() => {
+                        let packet = packet?;
+                        let header = tcp_header_of(&packet);
+                        if header.ack {
+                            let acked = header.acknowledgment_number.wrapping_sub(1001) as usize;
+                            let offset = |at: u32| at.wrapping_sub(1001) as usize;
+                            let stretches = header
+                                .options_iterator()
+                                .flatten()
+                                .filter_map(|o| match o {
+                                    TcpOptionElement::SelectiveAcknowledgement(a, rest) => Some(std::iter::once(a).chain(rest.into_iter().flatten())),
+                                    _ => None,
+                                })
+                                .flatten()
+                                .map(|(a, b)| (offset(a), offset(b)))
+                                .collect();
+                            acks.put((acked, usize::from(header.window_size) << scale, stretches), &mut dice);
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        if let Some((acked, open, stretches)) = acks.take() {
+                            for &(from, to) in &stretches {
+                                has.extend((from..to).step_by(MSS));
+                            }
+                            // With stretches it repairs as Linux does: every hole with three segments beyond it, once a round trip.
+                            if !stretches.is_empty() {
+                                let holes: Vec<usize> = (acked..nxt).step_by(MSS).filter(|at| !has.contains(at) && has.range(at + 1..).count() >= 3).collect();
+                                for at in holes {
+                                    if again.get(&at).is_none_or(|sent: &Instant| sent.elapsed() > 2 * DELAY + DELAY / 2) {
+                                        if recover.is_none() {
+                                            ssthresh = ((nxt - una) / 2).max(2 * MSS);
+                                            (cwnd, recover) = (ssthresh, Some(nxt));
+                                        }
+                                        again.insert(at, Instant::now());
+                                        put_segment(&mut data, at, &mut dice, &mut sent);
+                                    }
+                                }
+                            }
+                            if acked > una {
+                                window = open;
+                                let newly = acked - una;
+                                una = acked;
+                                nxt = nxt.max(una);
+                                (dups, rto) = (0, base_rto);
+                                match recover {
+                                    // Another was lost in the same flight: send it at once (NewReno).
+                                    Some(end) if acked < end => {
+                                        if has.is_empty() {
+                                            put_segment(&mut data, una, &mut dice, &mut sent);
+                                        }
+                                    }
+                                    Some(_) => (recover, cwnd) = (None, ssthresh),
+                                    None if cwnd < ssthresh => cwnd += newly.min(MSS),
+                                    None => cwnd += MSS * MSS / cwnd,
+                                }
+                                timer = (una < nxt).then(|| Instant::now() + rto);
+                            } else if acked == una && nxt > una && has.is_empty() {
+                                // The same number with another window is no duplicate to a sender.
+                                if open != window {
+                                    window = open;
+                                } else {
+                                    dups += 1;
+                                    if dups == 3 && recover.is_none() {
+                                        ssthresh = ((nxt - una) / 2).max(2 * MSS);
+                                        cwnd = ssthresh + 3 * MSS;
+                                        recover = Some(nxt);
+                                        put_segment(&mut data, una, &mut dice, &mut sent);
+                                    } else if recover.is_some() {
+                                        cwnd += MSS;
+                                    }
+                                }
+                            }
+                        } else if let Some(at) = data.take() {
+                            to_stack.send(segment(at)).ok()?;
+                        } else if timer.is_some_and(|t| t <= Instant::now()) {
+                            ssthresh = ((nxt - una) / 2).max(2 * MSS);
+                            (cwnd, nxt, dups, recover) = (MSS, una, 0, None);
+                            rto = (rto * 2).min(Duration::from_secs(60));
+                            timer = None;
+                        }
+                    }
+                }
+            }
+            // All acknowledged: the application has it all, or soon does.
+            let (got, _stream) = tokio::time::timeout(Duration::from_secs(5), reader).await.ok()?.ok()?;
+            AGAIN.set(AGAIN.get() + sent.saturating_sub(total));
+            (got == total).then(|| start.elapsed())
+        }
+
+        fn row(name: &str, mut runs: Vec<Option<Duration>>) -> String {
+            let failed = runs.iter().filter(|r| r.is_none()).count();
+            runs.sort_by_key(|r| r.unwrap_or(Duration::MAX));
+            let say = |r: &Option<Duration>| r.map_or("never".into(), |d| format!("{:.1} s", d.as_secs_f64()));
+            format!(
+                "{name:<22} middle {:>8}  worst {:>8}{}",
+                say(&runs[runs.len() / 2]),
+                say(&runs[runs.len() - 1]),
+                if failed > 0 {
+                    format!("  ({failed} of {} never)", runs.len())
+                } else {
+                    String::new()
+                }
+            )
+        }
+
+        /// `n` downloads of `total` at once over one line: how long until the last has all.
+        async fn together(n: usize, total: usize, permille: u64, seed: u64) -> Option<Duration> {
+            let (to_one, mut from_all) = tokio::sync::mpsc::unbounded_channel::<(usize, NetworkPacket)>();
+            let (mut firsts, mut stacks, mut tasks, mut selective) = (Vec::new(), Vec::new(), Vec::new(), false);
+            for i in 0..n {
+                let (mut stream, mut up_rx, first, _, s) = open().await;
+                selective = s;
+                firsts.push(first);
+                stacks.push(stream.stream_sender());
+                let to_one = to_one.clone();
+                tasks.push(tokio::spawn(async move {
+                    while let Some(packet) = up_rx.recv().await {
+                        let _ = to_one.send((i, packet));
+                    }
+                }));
+                tasks.push(tokio::spawn(async move {
+                    let mut left = total;
+                    while left > 0 {
+                        let piece = left.min(4096);
+                        if stream.write_all(&vec![7; piece]).await.is_err() {
+                            break;
+                        }
+                        left -= piece;
+                    }
+                    std::future::pending::<()>().await;
+                }));
+            }
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
+            let (mut data, mut acks) = (
+                Way::<(usize, usize, usize)>(VecDeque::new()),
+                Way::<(usize, NetworkPacket)>(VecDeque::new()),
+            );
+            let mut have = vec![(0usize, BTreeMap::new()); n];
+            let start = Instant::now();
+            while have.iter().any(|h| h.0 < total) {
+                if start.elapsed() > GIVE_UP {
+                    break;
+                }
+                let next = [data.due(), acks.due()]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + DELAY);
+                tokio::select! {
+                    biased;
+                    packet = from_all.recv() => {
+                        let (i, packet) = packet?;
+                        let length = packet.payload.as_ref().map_or(0, |p| p.len());
+                        if length > 0 {
+                            data.put((i, tcp_header_of(&packet).sequence_number.wrapping_sub(firsts[i]) as usize, length), &mut dice);
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        if let Some((i, said)) = acks.take() {
+                            stacks[i].send(said).ok()?;
+                        } else if let Some((i, at, length)) = data.take() {
+                            let (got, ahead) = &mut have[i];
+                            ahead.insert(at, length);
+                            while let Some((&at, &length)) = ahead.first_key_value() && at <= *got {
+                                *got = (*got).max(at + length);
+                                ahead.pop_first();
+                            }
+                            acks.put((i, answer(firsts[i], *got, ahead, at, selective)), &mut dice);
+                        }
+                    }
+                }
+            }
+            tasks.iter().for_each(|t| t.abort());
+            have.iter().all(|h| h.0 >= total).then(|| start.elapsed())
+        }
+
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn windows_and_jitter() {
+            let narrow = Net {
+                width: Duration::from_micros(560),
+                queue: 50,
+                ..NET
+            };
+            for window in [32, 128] {
+                let net = Net {
+                    window: window * 1024,
+                    ..NET
+                };
+                println!("== {window} KB on its way");
+                for permille in [0, 10, 30, 50, 100] {
+                    NOW.set(net);
+                    let mut runs = Vec::new();
+                    for seed in 1..=11 {
+                        runs.push(down(2_000_000, permille, seed).await);
+                    }
+                    println!("{}", row(&format!("{} % down 2 MB", permille / 10), runs));
+                }
+                for queue in [50, 200] {
+                    for n in [1, 6, 30] {
+                        NOW.set(Net {
+                            window: window * 1024,
+                            queue,
+                            ..narrow
+                        });
+                        AGAIN.set(0);
+                        let took = together(n, 2_000_000, 0, 1).await;
+                        println!(
+                            "20 Mbit/s, queue {queue:<3} {n:>2} x 2 MB   {}",
+                            took.map_or("never".into(), |d| format!("{:.1} s", d.as_secs_f64()))
+                        );
+                    }
+                }
+                for (jitter, in_order) in [(10, true), (10, false)] {
+                    NOW.set(Net {
+                        jitter: Duration::from_millis(jitter),
+                        in_order,
+                        ..net
+                    });
+                    println!("-- jitter {jitter} ms, {}", if in_order { "in order" } else { "overtaking" });
+                    for (name, total, up_too) in [("2 MB", 2_000_000, true), ("5 KB", 5_000, false)] {
+                        let (mut downs, mut ups) = (Vec::new(), Vec::new());
+                        AGAIN.set(0);
+                        for seed in 1..=11 {
+                            downs.push(down(total, 0, seed).await);
+                        }
+                        let again_down = AGAIN.replace(0) / 11;
+                        println!(
+                            "{}  sent again {again_down} bytes a run",
+                            row(&format!("jitter {jitter} down {name}"), downs)
+                        );
+                        if up_too {
+                            for seed in 1..=11 {
+                                ups.push(up(1_000_000, 0, seed).await);
+                            }
+                            let again_up = AGAIN.replace(0) / 11;
+                            println!(
+                                "{}  phone sent again {again_up} bytes a run",
+                                row(&format!("jitter {jitter} up 1 MB"), ups)
+                            );
+                        }
+                    }
+                }
+            }
+            NOW.set(NET);
+        }
+
+        /// Thirty downloads through one narrow queue: the case where a sender that resends too eagerly chokes the line.
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn thirty_on_a_narrow_line() {
+            for (window, queue) in [(32, 50), (32, 200)] {
+                NOW.set(Net {
+                    window: window * 1024,
+                    width: Duration::from_micros(560),
+                    queue,
+                    ..NET
+                });
+                let took = together(30, 2_000_000, 0, 1).await;
+                println!(
+                    "THIRTY {window} KB queue {queue}: {}",
+                    took.map_or("never".into(), |d| format!("{:.1} s", d.as_secs_f64()))
+                );
+            }
+            NOW.set(NET);
+        }
+
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn loss_table() {
+            for permille in [0, 10, 30, 50, 100] {
+                let (mut downs, mut ups) = (Vec::new(), Vec::new());
+                for seed in 1..=11 {
+                    downs.push(down(2_000_000, permille, seed).await);
+                    ups.push(up(1_000_000, permille, seed).await);
+                }
+                println!("{}", row(&format!("{} % down 2 MB", permille / 10), downs));
+                println!("{}", row(&format!("{} % up 1 MB", permille / 10), ups));
+                // A short answer, as an API gives: four segments. Many seeds, as most runs lose nothing.
+                let mut small = Vec::new();
+                for seed in 1..=101 {
+                    small.push(down(5_000, permille, seed * 7919).await);
+                }
+                small.sort_by_key(|r| r.unwrap_or(Duration::MAX));
+                let at = |i: usize| small[i].map_or("never".into(), |d| format!("{} ms", d.as_millis()));
+                println!(
+                    "{:<22} middle {:>8}  9 in 10 {:>8}  worst {:>8}",
+                    format!("{} % down 5 KB", permille / 10),
+                    at(50),
+                    at(90),
+                    at(100)
+                );
+            }
+        }
     }
 }
