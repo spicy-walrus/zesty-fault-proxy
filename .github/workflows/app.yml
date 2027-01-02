@@ -28,6 +28,9 @@ jobs:
       - run: cargo build --release --locked --bin zesty-fault-proxy
       - if: runner.os != 'Linux'
         run: mkdir -p apps/studio/src-tauri/resources && cp target/release/zesty-fault-proxy${{ runner.os == 'Windows' && '.exe' || '' }} apps/studio/src-tauri/resources/
+      - if: runner.os == 'macOS'
+        run: codesign --force --sign - --options runtime --identifier zesty-fault-proxy src-tauri/resources/zesty-fault-proxy && codesign --verify --strict src-tauri/resources/zesty-fault-proxy
+        working-directory: apps/studio
       - if: runner.os == 'Linux'
         run: bash deb.sh "$GITHUB_WORKSPACE/target/release/zesty-fault-proxy"
         working-directory: apps/studio
@@ -39,12 +42,42 @@ jobs:
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
           npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked
           mkdir -p "$RUNNER_TEMP/package"
-          ditto -c -k --sequesterRsrc --keepParent "src-tauri/target/release/bundle/macos/zesty Studio.app" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
-          app="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/MacOS/zesty-studio"
-          cli="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/Resources/zesty-fault-proxy"
-          notices="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/Resources/libraries.txt"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/Info.plist" | grep -Fx "$v"
+          bundle="src-tauri/target/release/bundle/macos/zesty Studio.app"
+          codesign --verify --strict --deep "$bundle"
+          codesign -dv --verbose=4 "$bundle" > "$RUNNER_TEMP/signature.txt" 2>&1
+          cat "$RUNNER_TEMP/signature.txt"
+          grep -Fx 'Identifier=dev.zesty.studio' "$RUNNER_TEMP/signature.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/signature.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/signature.txt"; then echo '::error::the app bundle only has the linker signature'; exit 1; fi
+          ditto -c -k --keepParent "$bundle" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          ditto -x -k "$RUNNER_TEMP/package/zesty-studio-macos.zip" "$RUNNER_TEMP/unpacked"
+          checked="$RUNNER_TEMP/unpacked/zesty Studio.app"
+          codesign --verify --strict --deep "$checked"
+          codesign -dv --verbose=4 "$checked" > "$RUNNER_TEMP/unpacked-signature.txt" 2>&1
+          grep -Fx 'Identifier=dev.zesty.studio' "$RUNNER_TEMP/unpacked-signature.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/unpacked-signature.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/unpacked-signature.txt"; then echo '::error::the zipped app lost its bundle signature'; exit 1; fi
+          codesign --verify --strict "$checked/Contents/Resources/zesty-fault-proxy"
+          codesign -dv --verbose=4 "$checked/Contents/Resources/zesty-fault-proxy" > "$RUNNER_TEMP/cli-signature.txt" 2>&1
+          grep -Fx 'Identifier=zesty-fault-proxy' "$RUNNER_TEMP/cli-signature.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/cli-signature.txt"
+          grep -E 'flags=.*runtime' "$RUNNER_TEMP/cli-signature.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/cli-signature.txt"; then echo '::error::the packed zesty program has only the linker signature'; exit 1; fi
+          app="$checked/Contents/MacOS/zesty-studio"
+          cli="$checked/Contents/Resources/zesty-fault-proxy"
+          notices="$checked/Contents/Resources/libraries.txt"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$checked/Contents/Info.plist" | grep -Fx "$v"
           node smoke.mjs "$app" "$cli" "$notices" "$v"
+          xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$checked"
+          if spctl -a -vv "$checked" > "$RUNNER_TEMP/spctl.txt" 2>&1; then echo '::error::quarantined, unnotarized app was accepted'; cat "$RUNNER_TEMP/spctl.txt"; exit 1; fi
+          cat "$RUNNER_TEMP/spctl.txt"
+          grep -qi 'rejected' "$RUNNER_TEMP/spctl.txt"
+          if syspolicy_check distribution "$checked" > "$RUNNER_TEMP/syspolicy.txt" 2>&1; then echo '::error::unnotarized app passed distribution assessment'; cat "$RUNNER_TEMP/syspolicy.txt"; exit 1; fi
+          cat "$RUNNER_TEMP/syspolicy.txt"
+          grep -q 'Adhoc Signed App' "$RUNNER_TEMP/syspolicy.txt"
+          grep -q 'Notary Ticket Missing' "$RUNNER_TEMP/syspolicy.txt"
+          if grep -Eiq 'Codesign Error|code has no resources|does not fully cover|invalid signature|damaged' "$RUNNER_TEMP/syspolicy.txt"; then echo '::error::the app has an invalid or incomplete signature'; exit 1; fi
           echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/zesty-studio-macos.zip")"
         id: package-macos
         working-directory: apps/studio
