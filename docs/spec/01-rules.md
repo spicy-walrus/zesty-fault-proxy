@@ -273,18 +273,19 @@ unread:
 | `cut: { after_ms, after_bytes }` | A connection that breaks, this long after it began, or at the first byte of the server's beyond so many |
 
 **`throttle` and `cut` can make a write real twice.** zesty can't see what is on its way. An app that loses an answer may send the write again by itself: `curl` and Chrome do on a kept connection, and the
-server gets it twice while the app is told that it worked. A slow line can do the same, when the app gives up on a write that arrived. Arming one says so. An agent arms them, and `host: "*"`, only where a
+server gets it twice while the app is told that it worked. A slow line can do the same, when the app gives up on a write that arrived. Arming one says so. An agent arms them, and a `host` that is too wide (`*`, or a wildcard over one ending such as `*.com` or `*.co.nz`), only where a
 person [lets agents make a phone's line bad](03-mcp.md#what-only-a-person-can-allow); with that leave gone, what an agent armed breaks no new connection.
 
 - **Only new connections meet a fault.** One that is open is left alone, so an app that holds one notices nothing until it opens another.
 - **Nothing goes on that was held,** not later either: when the app leaves, when the fault is undone or its phase ends, the connection is closed. So `refuse`, `hang` and `delay_ms` can't send a write twice.
-  A held app that sends more than 64 KB is closed, and while 256 connections are held at once, one more is closed.
+  A held app that sends more than 64 KB is closed. One session holds 64 connections at once, and all together 256: one more is closed, and its flow says why.
 - `host` is a name, `*.` and a name, an address, or `*` for every host that isn't read; `port` narrows it. The first that fits wins. A host in `targets` is refused here.
   `limits` are `times`, `after` and `probability`, and count connections.
 - The name is the one the app asked for: the `CONNECT` line, or over WireGuard the name it looked up. Else the one in its TLS hello. With an encrypted hello (ECH) that one is a cover name.
 - **It protects nothing:** writes to these hosts go through, as they do without it.
+- What a server says first is slowed and cut like the rest. By an address alone, zesty waits one second for a hello before it lets a server speak first.
 - `unread` also stands in a phase. A connection starts the phases' clock if a phase has a fault for its host, or `start_on` is a `host` alone that fits.
-- A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, `throttled`, `failed:cut`, or `abandoned` for one that was held and closed. A slowed or cut one that is over has `passed`: the bytes that went up and down. Bytes that went up may have been a write. `DELETE .../rules/{id}` undoes one; a connection already slowed or cut goes on as it is.
+- A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, `throttled`, `failed:cut`, or `abandoned` for one that was held and closed. A slowed or cut one that is over has `passed`: the bytes that went up and down. Bytes that went up may have been a write. It is written however the connection ended. `DELETE .../rules/{id}` undoes one; a connection already slowed or cut goes on as it is.
 - The faults are listed as `unread` beside the rules: in the session, its rules, summary and end, by `rules armed` and `rule_list`; `session list` counts them. A verdict of a run that slowed or cut one says so in `unchecked`.
 
 ## Faults for lookups
@@ -298,9 +299,9 @@ dns:
   - { name: "*.cdn.example.net", delay_ms: 5000 }     # the true answer, late
 ```
 
-- `name` is a name, `*.` and a name, or `*`. One of `answer` and `delay_ms`. `none` sends nothing back. The first that fits wins; `limits` count questions, and a phone asks several for one name.
+- `name` is a name, `*.` and a name, or `*`. One of `answer` and `delay_ms`. `none` sends nothing back. The first that fits wins. The questions a phone asks for one name within three seconds, of whatever kind, are one lookup: they meet the same fault, and `limits` count it once. A late one keeps no other name waiting.
 - zesty gives a phone an address that it may keep for 10 seconds, and its faulted answers carry no SOA record, so they should not be kept. How long a phone or an app keeps either has not been measured. Open connections ask nothing.
-- The fault meets every app of the phone that asks for the name. An agent arms `*` only where a person lets agents make a phone's line bad.
+- The fault meets every app of the phone that asks for the name. An agent arms `*`, or a wildcard over one ending, only where a person lets agents make a phone's line bad.
 - `dns` also stands in a phase. A question starts the phases' clock if a phase has a fault for its name.
 - The flow says `dns:no-such-host`, `dns:refused`, `dns:server-failed`, `dns:none` or `dns:delayed`, with `unread: true`. The faults are listed with those for unread connections, with `dns` in place of `fault`, and undone by their id.
 

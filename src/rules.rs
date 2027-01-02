@@ -870,6 +870,17 @@ fn check_rule(rule: &Rule, place: &str) -> Vec<String> {
     out
 }
 
+/// Endings of two labels under which anybody can register a name: `*.co.nz` is as wide as `*.nz`. Not the whole public list, only
+/// what is common enough to be a slip.
+const DOUBLE_ENDINGS: [&str; 24] = ["co.nz", "net.nz", "org.nz", "ac.nz", "govt.nz", "school.nz", "com.au", "net.au", "org.au", "edu.au", "gov.au", "co.uk", "org.uk", "ac.uk", "gov.uk", "co.jp", "ne.jp", "com.br", "com.cn", "co.in", "co.za", "com.mx", "co.kr", "com.sg"];
+
+/// Whether `pattern` takes in far more than one company's hosts: `*`, or a wildcard over a single ending.
+pub fn too_wide(pattern: &str) -> bool {
+    let Some(under) = pattern.strip_prefix("*.") else { return pattern == "*" };
+    let under = under.trim_end_matches('.').to_ascii_lowercase();
+    !under.contains('.') || DOUBLE_ENDINGS.contains(&under.as_str())
+}
+
 /// The longest wait a rule can ask for: 10 minutes.
 pub const MAX_WAIT_MS: u64 = 600_000;
 

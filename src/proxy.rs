@@ -119,7 +119,7 @@ pub struct Shared {
     /// How many requests of an address are still sending their body, and whether the log has said that they were too many.
     uploads: Mutex<std::collections::HashMap<IpAddr, (usize, bool)>>,
     /// Unread connections that a fault holds now.
-    held: std::sync::atomic::AtomicUsize,
+    held: Arc<crate::unread::Places>,
     /// Told whenever a session may have a new target, for the tunnels that are open (`until_targeted`).
     retargeted: tokio::sync::watch::Sender<()>,
     /// The iOS Simulator's route.
@@ -179,18 +179,27 @@ impl Shared {
 
     /// What the faults for unread connections do with one to `names` of this session, and counts it.
     fn decide_unread(&self, session: u64, names: &[&str], port: u16, started: Instant) -> Option<crate::engine::Held> {
-        let may = crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
+        // Nothing armed anywhere: no lock and no file for it.
+        if !crate::engine::any_wires() {
+            return None;
+        }
+        // Read only where an agent's fault would need it.
+        let may = || crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
         let mut sessions = self.sessions.lock().ok()?;
         sessions.by_instance_mut(session)?.engine.decide_unread(names, port, started, may)
     }
 
-    /// What the faults for lookups do with this question of `client`, which is counted and shown as a flow: the name, and the fault.
+    /// What the faults for lookups do with this question of `client`: the name, and the fault. A lookup, of whatever kinds, is
+    /// counted and shown as a flow once.
     pub(crate) fn decide_dns(&self, client: &Client, query: &[u8]) -> Option<(String, crate::rules::Dns)> {
+        if !crate::engine::any_wires() {
+            return None;
+        }
         let name = crate::sniff::dns_qname(query).filter(|n| n.len() <= 253)?;
         let session = self.pick(client, None);
-        let may = crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
+        let may = || crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
         let started = Instant::now();
-        let (rule, fault) = self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_dns(&name, started, may)?;
+        let (rule, fault, first) = self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_dns(&name, started, may)?;
         let outcome = match fault.answer {
             Some(crate::rules::Answered::NoSuchHost) => "dns:no-such-host",
             Some(crate::rules::Answered::Refused) => "dns:refused",
@@ -200,13 +209,15 @@ impl Shared {
         };
         // The name is a stranger's word: never as it came into what a terminal shows.
         let shown = crate::log::tame(&name);
-        self.record(session, NewFlow { host: shown.clone(), outcome: outcome.into(), rule: Some(rule), unread: true, phone: self.own_phone(client, session), ..Default::default() }, started);
+        if first {
+            self.record(session, NewFlow { host: shown.clone(), outcome: outcome.into(), rule: Some(rule), unread: true, phone: self.own_phone(client, session), ..Default::default() }, started);
+        }
         Some((shown, fault))
     }
 
-    /// A place among the held, for as long as it is kept.
-    pub(crate) fn hold_place(&self) -> Option<crate::unread::Place<'_>> {
-        crate::unread::Place::take(&self.held)
+    /// A place among the held for one of the client's, for as long as it is kept.
+    pub(crate) fn hold_place(&self, client: &Client) -> Result<crate::unread::Place, &'static str> {
+        self.held.take(self.pick(client, None))
     }
 
     /// Whether that fault still holds.
@@ -228,7 +239,7 @@ impl Shared {
     /// may pass unread: then every host is one, and its requests are refused.
     /// Whether this session has a fault for unread connections.
     fn has_unread(&self, session: u64) -> bool {
-        self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| !s.engine.unread().is_empty()))
+        crate::engine::any_wires() && self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| s.engine.has_wires()))
     }
 
     pub fn any_targets(&self, host: &str) -> bool {
@@ -310,7 +321,7 @@ async fn handle_connection(mut sock: TcpStream, client: Client, shared: Arc<Shar
     let leftover = head[used..].to_vec();
     // A refusal is said in the answer to CONNECT where the name is in it. By an address alone, the hello may still say one.
     let mut met = None;
-    if host.parse::<IpAddr>().is_err() && !shared.any_targets(&host) {
+    if crate::engine::any_wires() && host.parse::<IpAddr>().is_err() && !shared.any_targets(&host) {
         let session = shared.pick(&client, None);
         met = Some(shared.decide_unread(session, &[&host], port, started));
         if let Some(Some(held)) = &met
@@ -406,8 +417,11 @@ impl Tunnel {
             head = crate::sniff::read_head(&mut io, head).await?;
         }
         let mut asked = self.met.take();
-        // A connection that a fault slows or cuts, and the row that says so.
-        let mut shape = None;
+        // A connection that a fault slows or cuts: its meters, and the row that says so.
+        let mut carried: Option<Carrying> = None;
+        // A fault held it, so it is asked once more, right before anything goes on.
+        let mut held_by: Option<(u64, Option<u64>)> = None;
+        let mut broken: Option<(crate::rules::Unread, Option<u64>)> = None;
         let target = loop {
             if dst.is_some() {
                 self = self.named_by(&head);
@@ -466,12 +480,16 @@ impl Tunnel {
                         // The name it goes by: the one it was sent to, else the one its hello says.
                         let hello = if dst.is_some() { crate::sniff::tls_sni(&head) } else { self.connect.clone() };
                         let by_address = to.parse::<IpAddr>().is_ok();
-                        if asked.is_none() && by_address && head.is_empty() && shared.has_unread(session)
-                            && let Ok(read) = tokio::time::timeout(shared.config.head_wait, crate::sniff::read_head(&mut io, Vec::new())).await
-                        {
-                            head = read?;
-                            spoke = true;
-                            return Ok(());
+                        // By an address alone, its hello may name it. Waited for once, and briefly: a server may be the one that speaks first.
+                        if asked.is_none() && by_address && head.is_empty() && shared.has_unread(session) {
+                            match tokio::time::timeout(Duration::from_secs(1), io.read_buf(&mut head)).await {
+                                Ok(Ok(0) | Err(_)) => return Ok(()),
+                                Ok(Ok(_)) => {
+                                    spoke = true;
+                                    return Ok(());
+                                }
+                                Err(_) => {}
+                            }
                         }
                         let names: Vec<&str> = hello.as_deref().filter(|_| by_address).into_iter().chain([to.as_str()]).collect();
                         let met = asked.take().unwrap_or_else(|| shared.decide_unread(session, &names, self.port, started));
@@ -481,8 +499,9 @@ impl Tunnel {
                             };
                             visit.unread();
                             relayed.get_or_insert(row);
+                            held_by = Some((held.arm, row));
                             if held.fault.breaks() {
-                                shape = Some((shape_of(&held.fault), row));
+                                broken = Some((held.fault.clone(), row));
                             }
                         }
                         // Nothing more is asked of it, whatever comes round again.
@@ -493,7 +512,13 @@ impl Tunnel {
                         None => match dial(&to, self.port, &shared).await {
                             Ok(upstream) => upstream,
                             Err(None) => {
-                                record("upstream-error");
+                                // A faulted one has its row already.
+                                if let (Some((_, Some(id))), Ok(mut sessions)) = (held_by, shared.sessions.lock()) {
+                                    sessions.finish(session, id, started, "tunnelled", "upstream-error");
+                                    sessions.finish(session, id, started, "throttled", "upstream-error");
+                                } else {
+                                    record("upstream-error");
+                                }
                                 return Ok(());
                             }
                             Err(Some(reason)) => {
@@ -502,10 +527,28 @@ impl Tunnel {
                             }
                         },
                     };
+                    // Connecting can take long: the app may have left meanwhile, or the fault been undone. Then nothing goes on.
+                    if let Some((arm, row)) = held_by.take()
+                        && (!shared.still_holds(session, arm) || !crate::unread::there(&mut io, &mut head))
+                    {
+                        if let (Some(id), Ok(mut sessions)) = (row, shared.sessions.lock()) {
+                            sessions.finish(session, id, started, "tunnelled", "abandoned");
+                            sessions.finish(session, id, started, "throttled", "abandoned");
+                        }
+                        return Ok(());
+                    }
+                    if let Some((fault, row)) = broken.take() {
+                        carried = Some(Carrying::new(&shared, session, row, started, &fault));
+                    }
                     let mut server = Heard { io: &mut upstream, moved: &moved };
                     // CONNECT can arrive alone. Wait for either peer, including a server greeting.
                     if head.is_empty() {
-                        first_bytes(&mut io, &mut head, &mut server, || { relayed.get_or_insert_with(pass); }).await?;
+                        // What a server says first is slowed and cut like all that follows.
+                        let meter = carried.as_mut().map(|c| (&mut c.down, c.until));
+                        if first_bytes(&mut io, &mut head, &mut server, || { relayed.get_or_insert_with(pass); }, meter).await? {
+                            carried.iter().for_each(Carrying::cut);
+                            return Ok(());
+                        }
                         if (dst.is_some() || tls(&head)) && !head.is_empty() {
                             spoke = true;
                             dialled = Some(upstream);
@@ -514,24 +557,19 @@ impl Tunnel {
                     }
                     // A cancelled write_all could already have sent part of the hello. Track the first write.
                     // A slowed or cut one sends it at its own pace, below.
-                    if shape.is_none() {
+                    if carried.is_none() {
                         let sent = if head.is_empty() { 0 } else { server.write(&head).await? };
                         relayed.get_or_insert_with(pass);
                         server.write_all(&head[sent..]).await?;
                     }
                     let mut io = Watched { io: &mut io, watch: watch.as_mut(), wanted: |h: &str| shared.any_targets(h), named: &mut named };
-                    let Some((shape, row)) = shape else {
+                    let Some(c) = &mut carried else {
                         let _ = tokio::io::copy_bidirectional(&mut io, &mut server).await;
                         return Ok(());
                     };
-                    let carried = crate::unread::carry(&mut io, &mut server, shape, &head).await;
-                    if let (Some(id), Ok(mut sessions)) = (row, shared.sessions.lock()) {
-                        let from = if shape.cut_after.is_some() || shape.cut_beyond.is_some() { "tunnelled" } else { "throttled" };
-                        let to = if carried.cut { "failed:cut" } else { from };
-                        sessions.carried(session, id, started, (from, to), crate::flows::Passed { up_bytes: carried.up, down_bytes: carried.down });
+                    if crate::unread::carry(&mut io, &mut server, &mut c.up, &mut c.down, c.until, &head).await {
+                        c.cut();
                     }
-                    // Its row is finished: nothing else is to be noted of it.
-                    relayed = Some(None);
                     Ok(())
                 } => match named {
                     Some(host) => {
@@ -580,11 +618,48 @@ impl Tunnel {
     }
 }
 
-/// How a `throttle` or a `cut` breaks a connection.
-fn shape_of(fault: &crate::rules::Unread) -> crate::unread::Shape {
-    let (t, cut) = (fault.throttle.as_ref(), fault.cut.unwrap_or_default());
-    let rate = |kbps: Option<u64>| kbps.map(crate::rules::kbps_to_bytes_per_sec);
-    crate::unread::Shape { up: rate(t.and_then(|t| t.up_kbps)), down: rate(t.and_then(|t| t.down_kbps)), cut_after: cut.after_ms.map(Duration::from_millis), cut_beyond: cut.after_bytes }
+/// A slowed or cut connection. However it ends, also when it is dropped half way, what went on is written down: bytes that
+/// went up may have been a write.
+struct Carrying {
+    up: crate::unread::Meter,
+    down: crate::unread::Meter,
+    /// When a `cut` by time is due.
+    until: Option<tokio::time::Instant>,
+    shared: Arc<Shared>,
+    session: u64,
+    row: Option<u64>,
+    started: Instant,
+    /// Its row's outcome while it goes on.
+    outcome: &'static str,
+    was_cut: std::cell::Cell<bool>,
+    passed: (Arc<std::sync::atomic::AtomicU64>, Arc<std::sync::atomic::AtomicU64>),
+}
+
+impl Carrying {
+    fn new(shared: &Arc<Shared>, session: u64, row: Option<u64>, started: Instant, fault: &crate::rules::Unread) -> Self {
+        let (t, cut) = (fault.throttle.as_ref(), fault.cut.unwrap_or_default());
+        let rate = |kbps: Option<u64>| kbps.map(crate::rules::kbps_to_bytes_per_sec);
+        let up = crate::unread::Meter::new(rate(t.and_then(|t| t.up_kbps)), None);
+        let down = crate::unread::Meter::new(rate(t.and_then(|t| t.down_kbps)), cut.after_bytes);
+        let passed = (up.passed(), down.passed());
+        let until = cut.after_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+        let outcome = if fault.cut.is_some() { "tunnelled" } else { "throttled" };
+        Self { up, down, until, shared: shared.clone(), session, row, started, outcome, was_cut: Default::default(), passed }
+    }
+
+    fn cut(&self) {
+        self.was_cut.set(true);
+    }
+}
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        let (up, down) = (self.passed.0.load(Ordering::SeqCst), self.passed.1.load(Ordering::SeqCst));
+        let to = if self.was_cut.get() { "failed:cut" } else { self.outcome };
+        if let (Some(id), Ok(mut sessions)) = (self.row, self.shared.sessions.lock()) {
+            sessions.carried(self.session, id, self.started, (self.outcome, to), crate::flows::Passed { up_bytes: up, down_bytes: down });
+        }
+    }
 }
 
 /// The row of an unread connection that a fault met.
@@ -601,9 +676,12 @@ async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Sh
         record("failed:refuse", None);
         return None;
     }
-    let Some(_place) = crate::unread::Place::take(&shared.held) else {
-        record("failed:refuse", Some("too many connections are held at once, so this one is closed"));
-        return None;
+    let _place = match shared.held.take(session) {
+        Ok(place) => place,
+        Err(why) => {
+            record("failed:refuse", Some(&format!("closed, as {why}")));
+            return None;
+        }
     };
     let still = || shared.still_holds(session, held.arm);
     if let Some(t) = &fault.throttle {
@@ -644,17 +722,28 @@ async fn dial(host: &str, port: u16, shared: &Shared) -> Result<TcpStream, Optio
 }
 
 /// Reads the client's first bytes onto `head` (none: it has finished). A server that speaks before is heard, and `heard` told.
-async fn first_bytes(io: &mut (impl AsyncRead + AsyncWrite + Unpin), head: &mut Vec<u8>, upstream: &mut (impl AsyncRead + Unpin), mut heard: impl FnMut()) -> std::io::Result<()> {
-    let mut buf = [0; 8 * 1024];
+/// With a `meter` the server's bytes go through it, and `true` says that the cut has come, by its bytes or at `until`.
+async fn first_bytes(io: &mut (impl AsyncRead + AsyncWrite + Unpin), head: &mut Vec<u8>, upstream: &mut (impl AsyncRead + Unpin), mut heard: impl FnMut(), mut meter: Option<(&mut crate::unread::Meter, Option<tokio::time::Instant>)>) -> std::io::Result<bool> {
+    let mut buf = [0; 4096];
     let mut open = true;
+    let until = meter.as_ref().and_then(|(_, until)| *until);
     loop {
         tokio::select! {
-            n = io.read_buf(head) => return n.map(drop),
+            () = tokio::time::sleep_until(until.unwrap_or_else(tokio::time::Instant::now)), if until.is_some() => return Ok(true),
+            n = io.read_buf(head) => return n.map(|_| false),
             n = upstream.read(&mut buf), if open => {
                 let n = n?;
                 heard();
                 open = n > 0;
-                if open { io.write_all(&buf[..n]).await? } else { io.shutdown().await? }
+                match &mut meter {
+                    Some((meter, _)) if open => {
+                        if meter.pass(&buf[..n], io).await? {
+                            return Ok(true);
+                        }
+                    }
+                    _ if open => io.write_all(&buf[..n]).await?,
+                    _ => io.shutdown().await?,
+                }
             }
         }
     }

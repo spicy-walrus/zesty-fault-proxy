@@ -1,7 +1,8 @@
 //! The rule engine for one session: which rule (if any) handles a request, limits, sequences, the write block,
 //! and expectations. No I/O: the proxy asks, the engine answers.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Unread, WriteAllowance, climbs, host_matches,
+    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Unread, WriteAllowance, climbs, host_matches, too_wide,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -207,6 +208,42 @@ impl Window {
     }
 }
 
+/// How many faults for connections and lookups are armed in this process, in every session. None: nothing of them is looked at,
+/// no lock taken and no file read for them.
+static WIRES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn any_wires() -> bool {
+    WIRES.load(Ordering::SeqCst) > 0
+}
+
+/// One of `WIRES`, for as long as it lives.
+#[derive(Debug)]
+struct Counted;
+
+impl Counted {
+    fn new() -> Self {
+        WIRES.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Clone for Counted {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        WIRES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A phone asks for a name's addresses of each kind within this, and again within it if it hears nothing: all one lookup.
+const ONE_LOOKUP: Duration = Duration::from_secs(3);
+/// So many names are remembered for that. A stranger's words, so bounded.
+const MOST_LOOKUPS: usize = 1024;
+
 /// A fault for unread connections, as armed.
 #[derive(Debug, Clone)]
 struct Wire {
@@ -220,6 +257,7 @@ struct Wire {
     hits: u64,
     by: Option<String>,
     agent: bool,
+    _counted: Counted,
 }
 
 impl Wire {
@@ -605,6 +643,8 @@ pub struct Engine {
     rules: Vec<Armed>,
     plan: Option<Plan>,
     wires: Vec<Wire>,
+    /// The lookups of the last moments: when, what they met, and the faults as they stood then.
+    lookups: HashMap<String, (Instant, Option<u64>, u64)>,
     targets: Vec<String>,
     allow_writes: Vec<(WriteAllowance, PathPattern)>,
     /// Each expectation with its count, kept as requests are decided (never recounted from the history, which
@@ -800,6 +840,7 @@ impl Engine {
             rules: Vec::new(),
             plan: None,
             wires: Vec::new(),
+            lookups: HashMap::new(),
             targets: doc.targets.clone(),
             allow_writes: Vec::new(),
             expectations: Vec::new(),
@@ -951,9 +992,14 @@ impl Engine {
 
     fn arm_wire(&mut self, unread: Unread, dns: Option<Dns>, window: Option<Window>) -> String {
         let id = unread.id.clone().unwrap_or_else(|| (1..).map(|n| format!("u{n}")).find(|id| !self.wires.iter().any(|w| &w.id == id) && !self.rules.iter().any(|r| &r.id == id)).unwrap_or_default());
-        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, window, matches: 0, hits: 0, by: None, agent: false });
+        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, window, matches: 0, hits: 0, by: None, agent: false, _counted: Counted::new() });
         self.list_changed();
         id
+    }
+
+    /// Whether it has any fault for connections or lookups.
+    pub fn has_wires(&self) -> bool {
+        !self.wires.is_empty()
     }
 
     /// Whether `id` is a fault for unread connections.
@@ -964,8 +1010,8 @@ impl Engine {
     /// What an unread connection to `names` (the best first) on `port`, begun at `now`, meets: the first fault that is for one
     /// of them. It counts the connection, and starts the phases' clock if a fault of a phase names its host.
     /// `agents_may_break`: a person lets agents break connections. Without that an agent's `throttle` or `cut` passes a connection by.
-    pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant, agents_may_break: bool) -> Option<Held> {
-        let i = self.meets(names, Some(port), now, agents_may_break)?;
+    pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<Held> {
+        let i = self.meets(names, Some(port), now, &agents_may_break)?;
         let w = &self.wires[i];
         let mut fault = w.unread.clone();
         self.broke += u64::from(fault.breaks());
@@ -977,15 +1023,28 @@ impl Engine {
         Some(Held { id: w.id.clone(), arm: w.arm, fault })
     }
 
-    /// What a lookup of `name`, asked at `now`, meets. `agents_may_break`: without it an agent's fault for `*` passes it by.
-    pub fn decide_dns(&mut self, name: &str, now: Instant, agents_may_break: bool) -> Option<(String, Dns)> {
-        let i = self.meets(&[name], None, now, agents_may_break)?;
-        let w = &self.wires[i];
-        w.dns.clone().map(|dns| (w.id.clone(), dns))
+    /// What a lookup of `name`, asked at `now`, meets. The questions of one lookup, of every kind, meet the same and count once;
+    /// `true` with the first. `agents_may_break`: without it an agent's fault for too wide a name passes it by.
+    pub fn decide_dns(&mut self, name: &str, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<(String, Dns, bool)> {
+        let faults = self.targets_rev;
+        let found = |wires: &[Wire], arm: u64, first: bool| wires.iter().find(|w| w.arm == arm).and_then(|w| w.dns.clone().map(|dns| (w.id.clone(), dns, first)));
+        if let Some(&(at, arm, of)) = self.lookups.get(name)
+            && of == faults
+            && now.saturating_duration_since(at) < ONE_LOOKUP
+            && arm.is_none_or(|arm| self.still_holds(arm, now))
+        {
+            return found(&self.wires, arm?, false);
+        }
+        let met = self.meets(&[name], None, now, &agents_may_break).map(|i| self.wires[i].arm);
+        if self.lookups.len() >= MOST_LOOKUPS {
+            self.lookups.clear();
+        }
+        self.lookups.insert(name.to_string(), (now, met, faults));
+        found(&self.wires, met?, true)
     }
 
     /// The first fault that takes a connection to `names` on `port`, or without a port a lookup of them. It counts it.
-    fn meets(&mut self, names: &[&str], port: Option<u16>, now: Instant, agents_may_break: bool) -> Option<usize> {
+    fn meets(&mut self, names: &[&str], port: Option<u16>, now: Instant, agents_may_break: &dyn Fn() -> bool) -> Option<usize> {
         if self.before_reset(now) {
             return None;
         }
@@ -1004,7 +1063,7 @@ impl Engine {
         }
         for i in 0..self.wires.len() {
             let w = &self.wires[i];
-            if !meant(w) || w.agent && (w.unread.breaks() || w.unread.host == "*") && !agents_may_break {
+            if !meant(w) || w.agent && (w.unread.breaks() || too_wide(&w.unread.host)) && !agents_may_break() {
                 continue;
             }
             let probability = w.unread.limits.probability;
@@ -1969,9 +2028,11 @@ impl Engine {
 
     /// What a verdict says nothing of, though the app may have written something: a check for no payment passes all the same.
     pub fn unchecked(&self) -> Option<String> {
+        // Said here too for a client that knows nothing of them, and would say that nothing is armed.
+        let armed = (!self.wires.is_empty()).then(|| format!("{} fault{} on connections or lookups that zesty can't read {} armed (`rules armed` of this version lists them), and no expectation checks what they do.", self.wires.len(), if self.wires.len() == 1 { "" } else { "s" }, if self.wires.len() == 1 { "is" } else { "are" }));
         let talked = (self.talked > 0).then(|| format!("The app sent messages over {} allowed WebSocket{}, and no expectation checks those.", self.talked, if self.talked == 1 { "" } else { "s" }));
         let broke = (self.broke > 0).then(|| format!("This run slowed or cut {} connection{} that zesty can't read: whether a write was on its way, or went twice, it can't say.", self.broke, if self.broke == 1 { "" } else { "s" }));
-        talked.into_iter().chain(broke).reduce(|a, b| format!("{a} {b}"))
+        talked.into_iter().chain(broke).chain(armed).reduce(|a, b| format!("{a} {b}"))
     }
 
     /// How many recorded requests match `m` now.
@@ -1989,6 +2050,7 @@ impl Engine {
         self.came = [0; 2];
         self.talked = 0;
         self.broke = 0;
+        self.lookups.clear();
         self.rng = SplitMix64(self.seed);
         self.seen.clear();
         self.openings.clear();

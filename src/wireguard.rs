@@ -652,49 +652,74 @@ fn resolver() -> Option<SocketAddr> {
     zesty_windows::dns_server().ok().flatten().map(|ip| SocketAddr::new(ip.into(), 53))
 }
 
-/// What a fault does to this question. None: none does. Some(None): no answer at all. Some(Some): this one in place of the truth.
-/// A `delay_ms` waits here, and then there is none.
-async fn dns_fault(query: &[u8], shared: &Shared, client: &Client) -> Option<Option<Vec<u8>>> {
-    let (name, fault) = shared.decide_dns(client, query)?;
-    let answered = match fault.answer {
-        Some(Answered::NoSuchHost) => 3,
-        Some(Answered::Refused) => 5,
-        Some(Answered::ServerFailed) => 2,
-        Some(Answered::None) => return Some(None),
-        None => {
-            // As many as connections are held: one more gets its answer without the wait.
-            if let Some(_place) = shared.hold_place() {
-                tokio::time::sleep(Duration::from_millis(fault.delay_ms.unwrap_or(0))).await;
-            } else {
-                crate::log::err(format!("too many are held at once: a lookup of {} isn't delayed", crate::log::tame(&name)));
-            }
-            return None;
-        }
-    };
-    Some(dns_says(query, answered))
+/// What a fault does to a lookup.
+enum Lookup {
+    /// Nothing: the truth.
+    Pass,
+    /// This in place of the truth. None: nothing at all.
+    Say(Option<Vec<u8>>),
+    /// The truth, this much later. The place is held for the wait.
+    Late(Duration, crate::unread::Place),
 }
 
-async fn dns(mut udp: impl AsyncRead + AsyncWrite + Unpin, resolver: impl Fn() -> Option<SocketAddr>, shared: Arc<Shared>, client: Client) {
+fn dns_fault(query: &[u8], shared: &Shared, client: &Client) -> Lookup {
+    let Some((name, fault)) = shared.decide_dns(client, query) else { return Lookup::Pass };
+    Lookup::Say(match fault.answer {
+        Some(Answered::NoSuchHost) => dns_says(query, 3),
+        Some(Answered::Refused) => dns_says(query, 5),
+        Some(Answered::ServerFailed) => dns_says(query, 2),
+        Some(Answered::None) => None,
+        None => {
+            return match shared.hold_place(client) {
+                Ok(place) => Lookup::Late(Duration::from_millis(fault.delay_ms.unwrap_or(0)), place),
+                Err(why) => {
+                    crate::log::err(format!("a lookup of {} isn't delayed, as {why}", crate::log::tame(&name)));
+                    Lookup::Pass
+                }
+            };
+        }
+    })
+}
+
+/// The true answer to a phone's question, as it is given to it.
+async fn truth(query: &[u8], resolver: Option<SocketAddr>, shared: &Shared) -> Option<Vec<u8>> {
+    match dns_own_answer(query) {
+        None => ask(query, resolver?).await.map(|a| shared.names.answer(query, a)),
+        own => own,
+    }
+}
+
+async fn dns(udp: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, resolver: impl Fn() -> Option<SocketAddr>, shared: Arc<Shared>, client: Client) {
+    let (mut from, to) = tokio::io::split(udp);
+    let to = Arc::new(tokio::sync::Mutex::new(to));
+    // Late answers wait beside the others: one slow name keeps no other waiting. Dropped with the phone.
+    let mut late = tokio::task::JoinSet::new();
     let mut buf = vec![0u8; 4096];
-    while let Ok(Ok(n)) = timeout(Duration::from_secs(10), udp.read(&mut buf)).await {
+    while let Ok(Ok(n)) = timeout(Duration::from_secs(10), from.read(&mut buf)).await {
         if n == 0 {
             break;
         }
         let query = &buf[..n];
-        let answer = match dns_fault(query, &shared, &client).await {
-            Some(faulted) => faulted,
-            None => match dns_own_answer(query) {
-                None => match resolver() {
-                    Some(at) => ask(query, at).await.map(|a| shared.names.answer(query, a)),
-                    None => None,
-                },
-                own => own,
-            },
+        let answer = match dns_fault(query, &shared, &client) {
+            Lookup::Say(answer) => answer,
+            Lookup::Pass => truth(query, resolver(), &shared).await,
+            Lookup::Late(wait, place) => {
+                let (query, at, shared, to) = (query.to_vec(), resolver(), shared.clone(), to.clone());
+                late.spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    drop(place);
+                    if let Some(a) = truth(&query, at, &shared).await.and_then(|a| fits(&query, a)) {
+                        let _ = to.lock().await.write_all(&a).await;
+                    }
+                });
+                continue;
+            }
         };
         if let Some(a) = answer.and_then(|a| fits(query, a)) {
-            let _ = udp.write_all(&a).await;
+            let _ = to.lock().await.write_all(&a).await;
         }
     }
+    while late.join_next().await.is_some() {}
 }
 
 async fn ask(query: &[u8], resolver: SocketAddr) -> Option<Vec<u8>> {
@@ -713,7 +738,7 @@ fn fits(query: &[u8], answer: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 /// DNS over TCP, for the long answers: every message has its length in front.
-async fn dns_tcp(mut phone: impl AsyncRead + AsyncWrite + Unpin, resolver: SocketAddr, shared: Arc<Shared>, client: Client) -> std::io::Result<()> {
+async fn dns_tcp(phone: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, resolver: SocketAddr, shared: Arc<Shared>, client: Client) -> std::io::Result<()> {
     async fn message(io: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Vec<u8>> {
         timeout(Duration::from_secs(10), async {
             let mut m = vec![0; usize::from(io.read_u16().await?)];
@@ -722,27 +747,49 @@ async fn dns_tcp(mut phone: impl AsyncRead + AsyncWrite + Unpin, resolver: Socke
         })
         .await?
     }
-    let framed = |m: &[u8]| [&(m.len() as u16).to_be_bytes()[..], m].concat();
-    let mut upstream = None;
-    loop {
-        let query = message(&mut phone).await?;
-        let faulted = dns_fault(&query, &shared, &client).await;
-        if matches!(faulted, Some(None)) {
-            continue; // nothing comes back
-        }
-        let answer = match faulted.flatten().or_else(|| dns_own_answer(&query)) {
-            Some(own) => own,
-            None => {
-                let resolver = match &mut upstream {
-                    Some(r) => r,
-                    none => none.insert(timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(resolver)).await??),
-                };
-                resolver.write_all(&framed(&query)).await?;
-                shared.names.answer(&query, message(resolver).await?)
-            }
-        };
-        phone.write_all(&framed(&answer)).await?;
+    fn framed(m: &[u8]) -> Vec<u8> {
+        [&(m.len() as u16).to_be_bytes()[..], m].concat()
     }
+    let (mut from, to) = tokio::io::split(phone);
+    let to = Arc::new(tokio::sync::Mutex::new(to));
+    let mut late = tokio::task::JoinSet::new();
+    let mut upstream = None;
+    let ended = loop {
+        let query = match message(&mut from).await {
+            Ok(query) => query,
+            Err(e) => break e,
+        };
+        let answer = match dns_fault(&query, &shared, &client) {
+            Lookup::Say(Some(said)) => said,
+            Lookup::Say(None) => continue, // nothing comes back
+            Lookup::Late(wait, place) => {
+                let (shared, to) = (shared.clone(), to.clone());
+                late.spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    drop(place);
+                    // Over a datagram of its own: the shared connection to the resolver answers in turn.
+                    if let Some(a) = truth(&query, Some(resolver), &shared).await {
+                        let _ = to.lock().await.write_all(&framed(&a)).await;
+                    }
+                });
+                continue;
+            }
+            Lookup::Pass => match dns_own_answer(&query) {
+                Some(own) => own,
+                None => {
+                    let resolver = match &mut upstream {
+                        Some(r) => r,
+                        none => none.insert(timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(resolver)).await??),
+                    };
+                    resolver.write_all(&framed(&query)).await?;
+                    shared.names.answer(&query, message(resolver).await?)
+                }
+            },
+        };
+        to.lock().await.write_all(&framed(&answer)).await?;
+    };
+    while late.join_next().await.is_some() {}
+    Err(ended)
 }
 
 async fn tcp_stream(mut phone: ipstack::IpStackTcpStream, line: Arc<Line>, open: Arc<Open>, shared: Arc<Shared>, client: Client) -> Result<()> {

@@ -4,7 +4,9 @@
 //! The one thing that must never happen: bytes go on after the app left, or after the fault that held them was undone. A write
 //! would then reach the server twice, once late.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -13,6 +15,8 @@ use tokio::time::Instant;
 
 /// So many connections are held at once, in all of the daemon. One more is closed, which sends nothing on either.
 pub const MOST_HELD: usize = 256;
+/// And so many of one session's, so that one app that keeps trying leaves the others theirs.
+pub const MOST_EACH: usize = 64;
 /// The longest that a `hang` holds one, as for a request that hangs.
 pub const LONGEST: Duration = Duration::from_secs(600);
 /// A held app's hello is a few hundred bytes. One that sends more is closed rather than remembered.
@@ -20,19 +24,38 @@ const MOST_KEPT: usize = 64 * 1024;
 /// How often a held connection is asked about its fault.
 const LOOK: Duration = Duration::from_millis(100);
 
-/// A place among the held ones, given back when dropped.
-pub struct Place<'a>(&'a AtomicUsize);
+/// How many each session holds.
+#[derive(Default)]
+pub struct Places(Mutex<HashMap<u64, usize>>);
 
-impl<'a> Place<'a> {
-    /// None: too many are held.
-    pub fn take(held: &'a AtomicUsize) -> Option<Self> {
-        held.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MOST_HELD).then_some(n + 1)).ok().map(|_| Self(held))
+/// A place among the held ones, given back when dropped.
+pub struct Place(Arc<Places>, u64);
+
+impl Places {
+    /// A place for one of `session`'s. Err: why there is none.
+    pub fn take(self: &Arc<Self>, session: u64) -> Result<Place, &'static str> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.values().sum::<usize>() >= MOST_HELD {
+            return Err("256 are held at once in all");
+        }
+        let its = held.entry(session).or_default();
+        if *its >= MOST_EACH {
+            return Err("this session holds 64 at once already");
+        }
+        *its += 1;
+        Ok(Place(self.clone(), session))
     }
 }
 
-impl Drop for Place<'_> {
+impl Drop for Place {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut held = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(its) = held.get_mut(&self.1) {
+            *its -= 1;
+            if *its == 0 {
+                held.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -67,90 +90,97 @@ pub fn there<S: AsyncRead + Unpin>(io: &mut S, head: &mut Vec<u8>) -> bool {
     }
 }
 
-/// How a connection that has gone on is broken.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Shape {
-    /// Bytes a second, each way.
-    pub up: Option<u64>,
-    pub down: Option<u64>,
-    pub cut_after: Option<Duration>,
-    /// The connection breaks at the first byte of the server's beyond these.
-    pub cut_beyond: Option<u64>,
-}
-
-/// What went on, each way, and whether the cut ended it.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Carried {
-    pub up: u64,
-    pub down: u64,
-    pub cut: bool,
-}
-
 /// A piece of at most this is read and passed on at a time, so that a rate is felt.
 const PIECE: usize = 4096;
 
-async fn one_way(mut first: &[u8], from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), rate: Option<u64>, most: Option<u64>, passed: &mut u64) -> std::io::Result<bool> {
+/// What one direction of a slowed or cut connection has passed, and what is left of it.
+pub struct Meter {
+    /// Bytes a second.
+    rate: Option<u64>,
+    /// The connection breaks at the first byte beyond these.
+    most: Option<u64>,
+    /// When what has gone on so far is through, at that rate.
+    due: Instant,
+    /// Shared, so that it can still be read when the connection is dropped half way.
+    passed: Arc<AtomicU64>,
+}
+
+impl Meter {
+    pub fn new(rate: Option<u64>, most: Option<u64>) -> Self {
+        Self { rate, most, due: Instant::now(), passed: Arc::default() }
+    }
+
+    pub fn passed(&self) -> Arc<AtomicU64> {
+        self.passed.clone()
+    }
+
+    /// Passes `bytes` on. True: the cut is here, and not all of them went.
+    pub async fn pass(&mut self, bytes: &[u8], to: &mut (impl AsyncWrite + Unpin)) -> std::io::Result<bool> {
+        let left = self.most.map(|most| most.saturating_sub(self.passed.load(Ordering::SeqCst)));
+        let room = left.map_or(bytes.len(), |left| usize::try_from(left).unwrap_or(usize::MAX).min(bytes.len()));
+        if let Some(rate) = self.rate {
+            // From now, if nothing is still owed: a rest earns no burst.
+            self.due = self.due.max(Instant::now()) + Duration::from_micros((room as u64).saturating_mul(1_000_000) / rate.max(1));
+            tokio::time::sleep_until(self.due).await;
+        }
+        to.write_all(&bytes[..room]).await?;
+        self.passed.fetch_add(room as u64, Ordering::SeqCst);
+        Ok(room < bytes.len())
+    }
+}
+
+async fn one_way(first: &[u8], from: &mut (impl AsyncRead + Unpin), to: &mut (impl AsyncWrite + Unpin), meter: &mut Meter) -> std::io::Result<bool> {
+    // What was kept while it was held goes first, at the same rate as all that follows.
+    for piece in first.chunks(PIECE) {
+        if meter.pass(piece, to).await? {
+            return Ok(true);
+        }
+    }
     let mut piece = [0; PIECE];
-    let started = Instant::now();
-    let mut paced = 0u64;
     loop {
-        // What was kept while it was held goes first, at the same rate as all that follows.
-        let n = if first.is_empty() { from.read(&mut piece).await? } else { first.read(&mut piece).await? };
+        let n = from.read(&mut piece).await?;
         if n == 0 {
             to.shutdown().await?;
             return Ok(false);
         }
-        let room = most.map_or(n, |most| usize::try_from(most.saturating_sub(*passed)).unwrap_or(usize::MAX).min(n));
-        if let Some(rate) = rate {
-            paced += room as u64;
-            tokio::time::sleep_until(started + Duration::from_micros(paced.saturating_mul(1_000_000) / rate.max(1))).await;
-        }
-        to.write_all(&piece[..room]).await?;
-        *passed += room as u64;
-        if room < n {
+        if meter.pass(&piece[..n], to).await? {
             return Ok(true);
         }
     }
 }
 
-/// Carries a connection both ways as `shape` says, until either side ends it or it is cut. `first`: what the app sent that has
-/// not gone on yet.
-pub async fn carry(app: &mut (impl AsyncRead + AsyncWrite + Unpin), server: &mut (impl AsyncRead + AsyncWrite + Unpin), shape: Shape, first: &[u8]) -> Carried {
+/// Carries a connection both ways, each by its meter, until either side ends it, it is cut, or `until`. True: it was cut.
+/// `first`: what the app sent that has not gone on yet.
+pub async fn carry(app: &mut (impl AsyncRead + AsyncWrite + Unpin), server: &mut (impl AsyncRead + AsyncWrite + Unpin), up: &mut Meter, down: &mut Meter, until: Option<Instant>, first: &[u8]) -> bool {
     let (mut from_app, mut to_app) = tokio::io::split(app);
     let (mut from_server, mut to_server) = tokio::io::split(server);
-    let mut carried = Carried::default();
-    let (mut up, mut down) = (0, 0);
-    let cut = {
-        let upward = one_way(first, &mut from_app, &mut to_server, shape.up, None, &mut up);
-        let downward = one_way(&[], &mut from_server, &mut to_app, shape.down, shape.cut_beyond, &mut down);
-        let due = async {
-            match shape.cut_after {
-                Some(after) => tokio::time::sleep(after).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::pin!(upward, downward, due);
-        let (mut up_over, mut down_over) = (false, false);
-        loop {
-            tokio::select! {
-                () = &mut due => break true,
-                done = &mut downward, if !down_over => match done {
-                    Ok(true) => break true,
-                    Ok(false) => down_over = true,
-                    Err(_) => break false,
-                },
-                done = &mut upward, if !up_over => match done {
-                    Ok(_) => up_over = true,
-                    Err(_) => break false,
-                },
-            }
-            if up_over && down_over {
-                break false;
-            }
+    let upward = one_way(first, &mut from_app, &mut to_server, up);
+    let downward = one_way(&[], &mut from_server, &mut to_app, down);
+    let due = async {
+        match until {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
         }
     };
-    (carried.up, carried.down, carried.cut) = (up, down, cut);
-    carried
+    tokio::pin!(upward, downward, due);
+    let (mut up_over, mut down_over) = (false, false);
+    loop {
+        tokio::select! {
+            () = &mut due => return true,
+            done = &mut downward, if !down_over => match done {
+                Ok(true) => return true,
+                Ok(false) => down_over = true,
+                Err(_) => return false,
+            },
+            done = &mut upward, if !up_over => match done {
+                Ok(_) => up_over = true,
+                Err(_) => return false,
+            },
+        }
+        if up_over && down_over {
+            return false;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -158,11 +188,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn so_many_are_held_and_no_more() {
-        let held = AtomicUsize::new(0);
-        let places: Vec<_> = std::iter::from_fn(|| Place::take(&held)).take(MOST_HELD + 1).collect();
-        assert_eq!(places.len(), MOST_HELD);
-        drop(places);
-        assert!(Place::take(&held).is_some() && held.load(Ordering::SeqCst) == 0);
+    fn a_session_holds_its_share_and_all_together_no_more_than_so_many() {
+        let places: Arc<Places> = Arc::default();
+        let mine: Vec<_> = std::iter::from_fn(|| places.take(1).ok()).take(MOST_EACH + 1).collect();
+        assert_eq!(mine.len(), MOST_EACH);
+        assert!(places.take(1).is_err_and(|why| why.contains("this session")) && places.take(2).is_ok(), "another has its own");
+        let all: Vec<_> = (2..=10).flat_map(|s| std::iter::from_fn(|| places.take(s).ok()).take(MOST_EACH).collect::<Vec<_>>()).collect();
+        assert_eq!(mine.len() + all.len(), MOST_HELD);
+        assert!(places.take(11).is_err_and(|why| why.contains("in all")));
+        drop((mine, all));
+        assert!(places.0.lock().expect("nobody panicked").is_empty());
     }
 }

@@ -1924,7 +1924,7 @@ fn a_phases_expectation_counts_what_began_in_it_and_fails_if_the_phase_never_beg
 const UNREAD: &str = "version: 1\ntargets: [api.example.com]\nunread:\n  - { id: pay, host: pay.test, refuse: true, limits: { times: 1 } }\n  - { id: stats, host: \"*.stats.test\", port: 443, hang: true }\n  - { id: all, host: \"*\", delay_ms: 5 }\n";
 
 fn met(e: &mut Engine, names: &[&str], port: u16, at: Instant) -> Option<String> {
-    e.decide_unread(names, port, at, false).map(|h| h.id)
+    e.decide_unread(names, port, at, || false).map(|h| h.id)
 }
 
 #[test]
@@ -1947,7 +1947,7 @@ fn a_fault_of_a_phase_holds_while_the_phase_is_on_and_a_connection_it_names_star
     assert!(!e.phases(now).unwrap().started, "nothing names that host");
     assert_eq!(met(&mut e, &["pay.test"], 443, now), None, "the first phase has no fault");
     assert!(e.phases(now).unwrap().started);
-    let down = e.decide_unread(&["pay.test"], 443, now + Duration::from_secs(12), false).expect("down");
+    let down = e.decide_unread(&["pay.test"], 443, now + Duration::from_secs(12), || false).expect("down");
     assert!(e.still_holds(down.arm, now + Duration::from_secs(19)) && !e.still_holds(down.arm, now + Duration::from_secs(21)));
     assert_eq!(met(&mut e, &["pay.test"], 443, now + Duration::from_secs(21)), None);
 }
@@ -1964,10 +1964,10 @@ fn a_host_that_is_read_takes_no_unread_fault() {
 fn an_agents_cut_or_throttle_passes_a_connection_by_without_a_persons_leave() {
     let (mut e, now) = engine("version: 1\nunread:\n  - { id: c, host: a.test, cut: { after_ms: 5 } }\n  - { id: t, host: a.test, throttle: { latency_ms: { min: 10, max: 20 } } }\n  - { id: r, host: a.test, refuse: true }\n");
     e.armed_by(&["c".into(), "t".into(), "r".into()], 0, None, true);
-    assert_eq!(e.decide_unread(&["a.test"], 443, now, false).unwrap().id, "r");
-    assert_eq!(e.decide_unread(&["a.test"], 443, now, true).unwrap().id, "c");
+    assert_eq!(e.decide_unread(&["a.test"], 443, now, || false).unwrap().id, "r");
+    assert_eq!(e.decide_unread(&["a.test"], 443, now, || true).unwrap().id, "c");
     assert!(e.disarm("c"));
-    let slowed = e.decide_unread(&["a.test"], 443, now, true).unwrap();
+    let slowed = e.decide_unread(&["a.test"], 443, now, || true).unwrap();
     assert!(matches!(slowed.fault.throttle.map(|t| t.latency_ms), Some(rules::Latency::Fixed(10..=20))), "drawn");
     assert!(e.unread()[0].says.contains("may be sent again") && e.unread_warnings()[0].contains("twice"));
 }
@@ -1985,20 +1985,35 @@ fn a_cut_without_a_place_to_cut_is_refused() {
 #[test]
 fn a_fault_for_lookups_takes_no_connection_and_the_other_way_round() {
     let (mut e, now) = engine("version: 1\nunread: [{ id: conn, host: pay.test, refuse: true }]\ndns: [{ id: look, name: pay.test, answer: refused, limits: { times: 2 } }, { id: any, name: \"*\", answer: none }]\n");
-    let asked = |e: &mut Engine, name: &str, may| e.decide_dns(name, now, may).map(|(id, _)| id);
-    assert_eq!(e.decide_unread(&["pay.test"], 443, now, false).unwrap().id, "conn");
-    assert_eq!((asked(&mut e, "pay.test", false), asked(&mut e, "pay.test", false)), (Some("look".into()), Some("look".into())));
-    assert_eq!(asked(&mut e, "pay.test", false), Some("any".into()), "used up");
+    let asked = |e: &mut Engine, name: &str, may| e.decide_dns(name, now, || may).map(|(id, ..)| id);
+    assert_eq!(e.decide_unread(&["pay.test"], 443, now, || false).unwrap().id, "conn");
+    let later = |e: &mut Engine, secs| e.decide_dns("pay.test", now + Duration::from_secs(secs), || false).map(|(id, ..)| id);
+    assert_eq!((asked(&mut e, "pay.test", false), later(&mut e, 10)), (Some("look".into()), Some("look".into())));
+    assert_eq!(later(&mut e, 20), Some("any".into()), "used up");
     e.armed_by(&["any".into()], 0, None, true);
-    assert_eq!((asked(&mut e, "x.test", false), asked(&mut e, "x.test", true)), (None, Some("any".into())));
+    assert_eq!((asked(&mut e, "x.test", false), asked(&mut e, "y.test", true)), (None, Some("any".into())));
     assert!(!e.is_target("pay.test") && e.unread().iter().filter(|u| u.dns.is_some()).count() == 2);
 }
 
 #[test]
 fn a_lookup_starts_the_clock_of_a_phase_that_has_a_fault_for_its_name() {
     let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: down, for_ms: 10000, dns: [{ name: pay.test, answer: no-such-host }] }\n");
-    assert!(e.decide_dns("other.test", now, false).is_none() && !e.phases(now).unwrap().started);
-    assert!(e.decide_dns("pay.test", now, false).is_some() && e.phases(now).unwrap().started);
-    assert!(e.decide_dns("pay.test", now + Duration::from_secs(11), false).is_none());
+    assert!(e.decide_dns("other.test", now, || false).is_none() && !e.phases(now).unwrap().started);
+    assert!(e.decide_dns("pay.test", now, || false).is_some() && e.phases(now).unwrap().started);
+    assert!(e.decide_dns("pay.test", now + Duration::from_secs(11), || false).is_none());
     assert!(e.unread_warnings()[0].contains("proxy setting"), "{:?}", e.unread_warnings());
+}
+
+#[test]
+fn the_questions_of_one_lookup_meet_the_same_fault_and_count_once() {
+    let (mut e, now) = engine("version: 1\ndns: [{ id: once, name: api.test, answer: no-such-host, limits: { times: 1 } }]\n");
+    let asked = |e: &mut Engine, ms: u64| e.decide_dns("api.test", now + Duration::from_millis(ms), || false).map(|(id, _, first)| (id, first));
+    // A, AAAA, HTTPS, and one asked again.
+    assert_eq!((asked(&mut e, 0), asked(&mut e, 5), asked(&mut e, 900)), (Some(("once".into(), true)), Some(("once".into(), false)), Some(("once".into(), false))));
+    assert_eq!(asked(&mut e, 4000), None, "the next lookup: used up");
+    assert_eq!(e.unread()[0].hits, 1);
+    // A fault that is undone holds for none of them.
+    let (mut e, now) = engine("version: 1\ndns: [{ id: gone, name: api.test, answer: refused }]\n");
+    assert!(e.decide_dns("api.test", now, || false).is_some());
+    assert!(e.disarm("gone") && e.decide_dns("api.test", now, || false).is_none());
 }

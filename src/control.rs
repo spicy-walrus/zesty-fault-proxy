@@ -590,7 +590,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 ca_sha256: fingerprint(shared.ca.cert_der()),
                 sessions,
                 orphaned_flows,
-                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases"]
+                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases", "unread", "dns"]
                     .into_iter().filter(|f| !(cfg!(windows) && *f == "saved_runs_v1")).map(String::from).collect(), // clients go by it before they ask for one
                 agents_allow_writes: May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false),
                 agents_read_answers: May::ReadAnswers.is_on(&shared.config.config_dir).unwrap_or(false),
@@ -744,7 +744,8 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 warnings = s.engine.rule_warnings(&armed);
                 warnings.extend(s.engine.phase_warnings());
                 warnings.extend(s.engine.unread_warnings());
-                s.engine.armed_by(&armed.iter().filter_map(|r| r.id.clone()).collect::<Vec<_>>(), usize::MAX, by.as_deref(), agent);
+                let ids: Vec<String> = armed.iter().filter_map(|r| r.id.clone()).chain(s.engine.unread().into_iter().map(|u| u.id)).collect();
+                s.engine.armed_by(&ids, usize::MAX, by.as_deref(), agent);
                 s.engine.phases_armed_by(agent);
                 s.engine.recording = recording;
                 capture_turn = (req.capture_bodies == Some(true)).then(|| s.capture_on(agent));
@@ -1674,9 +1675,9 @@ fn may_move_phases(shared: &Shared, engine: &crate::engine::Engine) -> bool {
 /// Why an agent may not arm `doc`'s faults for unread connections: breaking one can make an app send a write twice, as a bad line
 /// can, and `*` meets every host that the device talks to. Both are for a person to allow.
 fn agent_may_not_break(shared: &Shared, doc: &rules::Document) -> Option<&'static str> {
-    let dangerous = doc.all_unread().any(|u| u.breaks() || u.host == "*") || doc.all_dns().any(|d| d.name == "*");
+    let dangerous = doc.all_unread().any(|u| u.breaks() || rules::too_wide(&u.host)) || doc.all_dns().any(|d| rules::too_wide(&d.name));
     (dangerous && !May::SlowPhones.is_on(&shared.config.config_dir).unwrap_or(false)).then_some(
-        "nothing was armed: a throttle or a cut of a connection that isn't read, and `*`, can make an app send a write twice. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms on named hosts",
+        "nothing was armed: a throttle or a cut of a connection that isn't read can make an app send a write twice, and `*` or a wildcard over one ending (*.com, *.co.nz) takes in nearly everything. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms and name the hosts, such as *.shop.example",
     )
 }
 

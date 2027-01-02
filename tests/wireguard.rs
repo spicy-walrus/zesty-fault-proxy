@@ -1212,3 +1212,15 @@ async fn a_phones_lookup_gets_the_answer_that_a_fault_names_and_no_other_name_do
     assert_eq!(looked_up(&mut phone, "silent.test").await, None);
     std::fs::remove_dir_all(&t.dir).ok();
 }
+
+#[tokio::test]
+async fn a_late_lookup_keeps_no_other_waiting() {
+    let t = tunnelled("late", "version: 1\ndns:\n  - { name: slow.test, delay_ms: 2000 }\n  - { name: no.test, answer: refused }\n").await;
+    let mut phone = Phone::new(&t.me, t.public, t.server).await;
+    let began = Instant::now();
+    phone.send(&udp_packet(phone.address, SERVER_IP, 53, &dns_query("slow.test"))).await;
+    // The same socket, right behind it.
+    assert_eq!(looked_up(&mut phone, "no.test").await, Some(5));
+    assert!(began.elapsed() < Duration::from_millis(1500), "{:?}", began.elapsed());
+    std::fs::remove_dir_all(&t.dir).ok();
+}
