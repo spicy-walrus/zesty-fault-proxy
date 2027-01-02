@@ -1223,15 +1223,17 @@ fn removing_a_phone_names_the_session_that_stays_for_the_next_one_of_that_name()
         assert!(!rm("other").contains("stays"));
         assert!(!String::from_utf8_lossy(&run(&["wg", "peer", "rm", "pixel"]).stdout).contains("stays"), "nothing was removed");
     });
-    // Without a daemon it is removed all the same.
-    assert!(run(&home, &["wg", "peer", "add", "pixel", "--endpoint", "192.0.2.1"]).status.success());
-    let out = run(&home, &["wg", "peer", "rm", "pixel"]);
+    // Without a daemon it is removed all the same. With a control address of its own, where nothing can be listening: at the usual
+    // one this machine may have a daemon, which is none of this test's.
+    let alone = |args: &[&str]| std::process::Command::new(env!("CARGO_BIN_EXE_zesty-fault-proxy")).args(args).env("FAULT_PROXY_HOME", &home).env("FAULT_PROXY_CONTROL", "127.0.0.1:9").output().expect("run zesty-fault-proxy");
+    assert!(alone(&["wg", "peer", "add", "pixel", "--endpoint", "192.0.2.1"]).status.success());
+    let out = alone(&["wg", "peer", "rm", "pixel"]);
     assert!(out.status.success() && out.stderr.is_empty() && String::from_utf8_lossy(&out.stdout).starts_with("removed"), "{}", String::from_utf8_lossy(&out.stderr));
     // A secret that is there and can't be read: a daemon may run.
-    assert!(run(&home, &["wg", "peer", "add", "pixel", "--endpoint", "192.0.2.1"]).status.success());
+    assert!(alone(&["wg", "peer", "add", "pixel", "--endpoint", "192.0.2.1"]).status.success());
     let _ = std::fs::remove_file(home.join("control-secret"));
     std::fs::create_dir(home.join("control-secret")).expect("dir");
-    let out = run(&home, &["wg", "peer", "rm", "pixel"]);
+    let out = alone(&["wg", "peer", "rm", "pixel"]);
     assert!(!out.status.success() && stderr(&out).contains("a new phone called pixel would get, isn't known"), "{out:?}");
     assert!(!stderr(&out).contains("has it been started"), "it can't be read, which says nothing of a start: {out:?}");
 }
