@@ -174,6 +174,9 @@ const ROWS: &[Row] = &[
     row("ca show"),
     row("agents allow-writes"),
     row("agents slow-phones"),
+    row("ports allow db.example.test:5432"),
+    row("ports allowed"),
+    row("ports forbid db.example.test:5432"),
     row("ca export {dir}/ca.der"),
     Row { says: "Stopped", rests: &[("/v1/health", "/version"), ("/v1/health", "/started_by"), ("/v1/health", "/pid"), ("/v1/sessions", "/sessions"), ("/v1/sessions", "/sessions[]"), ("/v1/sessions", "/sessions/0/name"), ("/v1/sessions", "/sessions/0/armed")], ..row("stop") },
 ];

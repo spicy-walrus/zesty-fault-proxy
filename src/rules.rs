@@ -35,8 +35,117 @@ pub struct Document {
     /// Faults for the names that phones on WireGuard look up (docs/spec/01-rules.md).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns: Vec<Dns>,
+    /// Local ports that forward to a server of yours (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<Port>,
+    /// Faults for the connections of those ports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcp: Vec<Tcp>,
     #[serde(default)]
     pub expect: Vec<Expectation>,
+}
+
+/// A local port that forwards to a server.
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Port {
+    pub name: String,
+    /// A port of this computer only, or an address and port. 0 takes any free one.
+    pub listen: Listen,
+    /// `HOST:PORT` of the server.
+    pub upstream: String,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Listen {
+    Port(u16),
+    At(String),
+}
+
+/// A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `latency_ms`, `throttle`, `cut`. It
+/// takes connections that are open too, unless it says `only: new`.
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tcp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The port's name.
+    pub port: String,
+    /// Closed: a new one before anything goes on, an open one at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse: Option<bool>,
+    /// Nothing goes on, either way. With `idle_ms`: from the first word after so long a silence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang: Option<Hang>,
+    /// A new connection is made this long after it came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    /// Everything that the server sends arrives this much later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
+    /// Broken off. It can make an app send a write again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<TcpCut>,
+    /// `new`: connections that are open are left alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Only {
+    New,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Hang {
+    Now(bool),
+    Idle(Idle),
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Idle {
+    pub idle_ms: u64,
+}
+
+/// Where a `cut` breaks a port's connection: whichever comes first. Bytes and time count from when it took the connection.
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TcpCut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u64>,
+    /// Bytes from the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_bytes: Option<u64>,
+    /// Quiet for this long, either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
+}
+
+impl Tcp {
+    /// What it does to a connection as it comes, in the shape that the faults for unread connections have. None: it only does
+    /// something to one that has gone on.
+    pub fn at_the_start(&self) -> Option<Unread> {
+        let Self { id, port: on, refuse, hang, delay_ms, throttle, cut, limits, .. } = self.clone();
+        let hang = matches!(hang, Some(Hang::Now(true))).then_some(true);
+        let cut = cut.filter(|c| c.after_ms.is_some() || c.after_bytes.is_some()).map(|c| Cut { after_ms: c.after_ms, after_bytes: c.after_bytes });
+        let any = refuse.is_some() || hang.is_some() || delay_ms.is_some() || throttle.is_some() || cut.is_some();
+        any.then_some(Unread { id, host: on, port: None, refuse, hang, delay_ms, throttle, cut, limits })
+    }
+
+    /// Whether it can break something that is under way, where a write may be.
+    pub fn breaks(&self) -> bool {
+        let reaches_open = self.only.is_none() && (self.refuse.is_some() || self.hang.is_some());
+        // A hang after silence breaks a connection later, also a new one, where a write may be.
+        reaches_open || matches!(self.hang, Some(Hang::Idle(_))) || self.latency_ms.is_some() || self.throttle.is_some() || self.cut.is_some()
+    }
 }
 
 /// What a lookup is answered in place of the truth.
@@ -134,6 +243,8 @@ pub struct Phase {
     pub unread: Vec<Unread>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns: Vec<Dns>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcp: Vec<Tcp>,
     /// Counts the requests that began in this phase. Never reached, it fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expectation>,
@@ -179,6 +290,11 @@ impl Document {
     /// Every fault for unread connections it names, those of its phases first.
     pub fn all_unread(&self) -> impl Iterator<Item = &Unread> {
         self.phases.iter().flat_map(|p| &p.unread).chain(&self.unread)
+    }
+
+    /// Every fault for ports it names, those of its phases first.
+    pub fn all_tcp(&self) -> impl Iterator<Item = &Tcp> {
+        self.phases.iter().flat_map(|p| &p.tcp).chain(&self.tcp)
     }
 
     /// Every fault for lookups it names, those of its phases first.
@@ -676,6 +792,33 @@ pub fn validate(doc: &Document) -> Vec<String> {
             out.push(format!("{at}: id {id} is used twice in this document"));
         }
     }
+    let places = doc.tcp.iter().enumerate().map(|(i, t)| (format!("tcp[{i}]"), t));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.tcp.iter().enumerate().map(move |(i, t)| (format!("phases[{p}].tcp[{i}]"), t)));
+    for (at, tcp) in places.chain(phased) {
+        out.extend(check_tcp(tcp, &at));
+        // A file that declares ports names its own; one that is armed into a session is checked there.
+        if !doc.ports.is_empty() && !doc.ports.iter().any(|p| p.name == tcp.port) {
+            out.push(format!("{at}: port: {} is no port of this file", crate::log::tame(&tcp.port)));
+        }
+        if let Some(id) = &tcp.id
+            && (!valid_id(id) || !ids.insert(id))
+        {
+            out.push(format!("{at}: id {id:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit, each once"));
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for (i, port) in doc.ports.iter().enumerate() {
+        if !valid_id(&port.name) || !names.insert(&port.name) {
+            out.push(format!("ports[{i}]: name: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit, each once"));
+        }
+        if crate::ports::listen_addr(&port.listen).is_none() {
+            out.push(format!("ports[{i}]: listen is a port, or an address and a port"));
+        }
+        // Not echoed: whoever pastes a database's address often pastes its password with it.
+        if crate::ports::upstream_parts(&port.upstream).is_none() {
+            out.push(format!("ports[{i}]: upstream is HOST:PORT, without a scheme, a user or a password"));
+        }
+    }
     for (i, a) in doc.allow_writes.iter().enumerate() {
         let host = a.host.as_deref().and_then(host_problem).map(|p| format!("allow_writes[{i}].host: {p}"));
         let rest = [method_problem(&a.method), PathPattern::parse(&a.path).err()].into_iter().flatten().map(|p| format!("allow_writes[{i}]: {p}"));
@@ -703,6 +846,43 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
             out.push(format!("{at}: {} is a target, so its connections are read: take it out of targets or out of unread", u.host));
         }
     }
+    out.extend(check_fault(u, at, "unread"));
+    out
+}
+
+fn check_tcp(t: &Tcp, at: &str) -> Vec<String> {
+    let faults = [t.refuse.is_some(), t.hang.is_some(), t.delay_ms.is_some(), t.latency_ms.is_some(), t.throttle.is_some(), t.cut.is_some()].iter().filter(|x| **x).count();
+    if faults != 1 {
+        return vec![format!("{at}: one of refuse, hang, delay_ms, latency_ms, throttle, cut, and just one")];
+    }
+    let idle = match (t.hang, &t.cut) {
+        (Some(Hang::Idle(i)), _) => Some(i.idle_ms),
+        (_, Some(c)) => c.idle_ms,
+        _ => None,
+    };
+    let mut out = Vec::new();
+    if idle.is_some_and(|ms| !(1..=MAX_CUT_MS).contains(&ms)) {
+        out.push(format!("{at}: idle_ms is 1 to {MAX_CUT_MS} (an hour)"));
+    }
+    if t.latency_ms.is_some_and(|ms| !(1..=MAX_WAIT_MS).contains(&ms)) {
+        out.push(format!("{at}: latency_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
+    }
+    if t.hang == Some(Hang::Now(false)) {
+        out.push(format!("{at}: refuse and hang are true, or left out"));
+    }
+    if t.cut.as_ref().is_some_and(|c| c.after_ms.is_none() && c.after_bytes.is_none() && c.idle_ms.is_none()) {
+        out.push(format!("{at}: cut needs after_ms, after_bytes or idle_ms"));
+    }
+    // The rest as for any connection's fault; one that only reaches open connections is checked here, as a plain one.
+    let mut plain = t.at_the_start().unwrap_or_else(|| Unread { refuse: Some(true), limits: t.limits.clone(), ..Default::default() });
+    plain.id = t.id.clone();
+    out.extend(check_fault(&plain, at, "tcp"));
+    out
+}
+
+/// What is wrong with what a connection's fault does.
+fn check_fault(u: &Unread, at: &str, list: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let faults = [u.refuse.is_some(), u.hang.is_some(), u.delay_ms.is_some(), u.throttle.is_some(), u.cut.is_some()].iter().filter(|x| **x).count();
     if faults != 1 {
         out.push(format!("{at}: one of refuse, hang, delay_ms, throttle, cut, and just one"));
@@ -735,7 +915,7 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
         out.push(format!("{at}: delay_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
     }
     if u.limits.window_ms.is_some() {
-        out.push(format!("{at}: limits.window_ms is not for unread: a phase's for_ms says how long a fault holds"));
+        out.push(format!("{at}: limits.window_ms is not for {list}: a phase's for_ms says how long a fault holds"));
     }
     if u.limits.times == Some(0) {
         out.push(format!("{at}: limits.times must be at least 1"));

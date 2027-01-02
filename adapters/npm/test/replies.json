@@ -1952,6 +1952,13 @@
       "client": {
         "$ref": "#/$defs/ClientMatch"
       },
+      "ports": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Forward"
+        },
+        "description": "Its ports that forward to a server. Each holds nothing back."
+      },
       "started_ms": {
         "type": "integer",
         "format": "uint64",
@@ -2061,6 +2068,27 @@
           }
         },
         "description": "Which clients a session claims. Empty: only reachable by name (the header) or as `default`."
+      },
+      "Forward": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "listen": {
+            "type": "string",
+            "description": "The address it listens on, with the port that it got."
+          },
+          "upstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "listen",
+          "upstream"
+        ],
+        "description": "A port that is open, and where it leads."
       },
       "RuleStatus": {
         "type": "object",
@@ -2310,6 +2338,17 @@
               }
             ],
             "description": "For lookups of a name, in place of `fault`."
+          },
+          "tcp": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Tcp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a declared port, in place of `fault`."
           },
           "matches": {
             "type": "integer",
@@ -2598,6 +2637,157 @@
           }
         ],
         "description": "What a lookup is answered in place of the truth."
+      },
+      "Tcp": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "port": {
+            "type": "string",
+            "description": "The port's name."
+          },
+          "refuse": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Closed: a new one before anything goes on, an open one at once."
+          },
+          "hang": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Hang"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Nothing goes on, either way. With `idle_ms`: from the first word after so long a silence."
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "A new connection is made this long after it came."
+          },
+          "latency_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Everything that the server sends arrives this much later."
+          },
+          "throttle": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Throttle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cut": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TcpCut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Broken off. It can make an app send a write again."
+          },
+          "only": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Only"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`new`: connections that are open are left alone."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "port",
+          "limits"
+        ],
+        "description": "A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `latency_ms`, `throttle`, `cut`. It\ntakes connections that are open too, unless it says `only: new`."
+      },
+      "Hang": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "$ref": "#/$defs/Idle"
+          }
+        ]
+      },
+      "Idle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "idle_ms": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "idle_ms"
+        ]
+      },
+      "TcpCut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "after_bytes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Bytes from the server."
+          },
+          "idle_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Quiet for this long, either way."
+          }
+        },
+        "description": "Where a `cut` breaks a port's connection: whichever comes first. Bytes and time count from when it took the connection."
+      },
+      "Only": {
+        "type": "string",
+        "enum": [
+          "new"
+        ]
       }
     }
   },
@@ -3355,6 +3545,17 @@
             ],
             "description": "For lookups of a name, in place of `fault`."
           },
+          "tcp": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Tcp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a declared port, in place of `fault`."
+          },
           "matches": {
             "type": "integer",
             "format": "uint64",
@@ -3547,6 +3748,157 @@
           }
         ],
         "description": "What a lookup is answered in place of the truth."
+      },
+      "Tcp": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "port": {
+            "type": "string",
+            "description": "The port's name."
+          },
+          "refuse": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Closed: a new one before anything goes on, an open one at once."
+          },
+          "hang": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Hang"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Nothing goes on, either way. With `idle_ms`: from the first word after so long a silence."
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "A new connection is made this long after it came."
+          },
+          "latency_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Everything that the server sends arrives this much later."
+          },
+          "throttle": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Throttle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cut": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TcpCut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Broken off. It can make an app send a write again."
+          },
+          "only": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Only"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`new`: connections that are open are left alone."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "port",
+          "limits"
+        ],
+        "description": "A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `latency_ms`, `throttle`, `cut`. It\ntakes connections that are open too, unless it says `only: new`."
+      },
+      "Hang": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "$ref": "#/$defs/Idle"
+          }
+        ]
+      },
+      "Idle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "idle_ms": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "idle_ms"
+        ]
+      },
+      "TcpCut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "after_bytes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Bytes from the server."
+          },
+          "idle_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Quiet for this long, either way."
+          }
+        },
+        "description": "Where a `cut` breaks a port's connection: whichever comes first. Bytes and time count from when it took the connection."
+      },
+      "Only": {
+        "type": "string",
+        "enum": [
+          "new"
+        ]
       }
     }
   },
@@ -4249,6 +4601,13 @@
         "minimum": 0,
         "maximum": 65535
       },
+      "ports": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/Forward"
+        },
+        "description": "The ports its document declares, each open now."
+      },
       "run_id": {
         "type": [
           "string"
@@ -4276,7 +4635,30 @@
       "port"
     ],
     "title": "SessionCreated",
-    "$schema": "https://json-schema.org/draft/2020-12/schema"
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+      "Forward": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "listen": {
+            "type": "string",
+            "description": "The address it listens on, with the port that it got."
+          },
+          "upstream": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "listen",
+          "upstream"
+        ],
+        "description": "A port that is open, and where it leads."
+      }
+    }
   },
   "SessionEnded": {
     "type": "object",
@@ -4641,6 +5023,17 @@
             ],
             "description": "For lookups of a name, in place of `fault`."
           },
+          "tcp": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Tcp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a declared port, in place of `fault`."
+          },
           "matches": {
             "type": "integer",
             "format": "uint64",
@@ -4928,6 +5321,157 @@
           }
         ],
         "description": "What a lookup is answered in place of the truth."
+      },
+      "Tcp": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": [
+              "string"
+            ]
+          },
+          "port": {
+            "type": "string",
+            "description": "The port's name."
+          },
+          "refuse": {
+            "type": [
+              "boolean"
+            ],
+            "description": "Closed: a new one before anything goes on, an open one at once."
+          },
+          "hang": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Hang"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Nothing goes on, either way. With `idle_ms`: from the first word after so long a silence."
+          },
+          "delay_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "A new connection is made this long after it came."
+          },
+          "latency_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Everything that the server sends arrives this much later."
+          },
+          "throttle": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Throttle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cut": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TcpCut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Broken off. It can make an app send a write again."
+          },
+          "only": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Only"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`new`: connections that are open are left alone."
+          },
+          "limits": {
+            "$ref": "#/$defs/Limits",
+            "default": {
+              "after": 0
+            }
+          }
+        },
+        "required": [
+          "port",
+          "limits"
+        ],
+        "description": "A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `latency_ms`, `throttle`, `cut`. It\ntakes connections that are open too, unless it says `only: new`."
+      },
+      "Hang": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "$ref": "#/$defs/Idle"
+          }
+        ]
+      },
+      "Idle": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "idle_ms": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "idle_ms"
+        ]
+      },
+      "TcpCut": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "after_bytes": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Bytes from the server."
+          },
+          "idle_ms": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Quiet for this long, either way."
+          }
+        },
+        "description": "Where a `cut` breaks a port's connection: whichever comes first. Bytes and time count from when it took the connection."
+      },
+      "Only": {
+        "type": "string",
+        "enum": [
+          "new"
+        ]
       },
       "RunReceipt": {
         "type": "object",

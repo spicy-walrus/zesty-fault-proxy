@@ -1,0 +1,13 @@
+# A Postgres of your own, through port 5433: point your app at localhost:5433.
+# It is slow for 20 seconds, gone for 10, then well. `zesty-fault-proxy run database-faults.yaml` runs it once.
+version: 1
+ports:
+  - { name: db, listen: 5433, upstream: 127.0.0.1:5432 }
+phases:
+  - name: slow
+    for_ms: 20000
+    tcp: [{ port: db, latency_ms: 800 }]
+  - name: restarting
+    for_ms: 10000
+    tcp: [{ port: db, refuse: true }]
+  - { name: well, for_ms: 10000 }

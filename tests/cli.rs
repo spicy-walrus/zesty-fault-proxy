@@ -1470,3 +1470,31 @@ fn faults_for_unread_hosts_and_lookups_from_the_rules_file_say_that_it_armed_the
         assert_eq!(by, ["rules file", "rules file"], "{armed}");
     });
 }
+
+#[test]
+fn a_daemon_opens_the_ports_of_its_rules_file_and_the_ports_command_allows_and_takes_back() {
+    use std::io::Read as _;
+    let home = tempfile::tempdir().expect("home");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let upstream = server.local_addr().expect("address").port();
+    let free = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        if let Ok((mut sock, _)) = server.accept() {
+            let _ = sock.write_all(b"hello");
+        }
+    });
+    let rules = home.path().join("r.yaml");
+    std::fs::write(&rules, format!("version: 1\nports: [{{ name: pg, listen: {free}, upstream: 127.0.0.1:{upstream} }}]\n")).expect("write");
+    with_daemon(home.path(), &["--rules", rules.to_str().expect("utf-8")], |run| {
+        let mut said = [0; 5];
+        std::net::TcpStream::connect(("127.0.0.1", free)).expect("the port is open").read_exact(&mut said).expect("through");
+        assert_eq!(&said, b"hello");
+        assert!(run(&["ports", "allow", "db.internal:5432"]).status.success());
+        assert!(run(&["ports", "allow", "--listen", "0.0.0.0:5433", "db.internal:5432"]).status.success());
+        assert!(!run(&["ports", "allow", "postgres://u:pw@db/x"]).status.success(), "not an address");
+        assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "upstream db.internal:5432\nlisten 0.0.0.0:5433 -> db.internal:5432\n");
+        assert!(run(&["ports", "forbid", "db.internal:5432"]).status.success());
+        assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "listen 0.0.0.0:5433 -> db.internal:5432\n");
+    });
+}

@@ -135,6 +135,9 @@ pub struct SessionCreated {
     /// This very session, for `DELETE ...?instance=`: one of the same name made later has another.
     instance: String,
     port: Option<u16>,
+    /// The ports its document declares, each open now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<crate::ports::Forward>,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<String>,
     /// With `capture_bodies`: to give back when the answers aren't wanted any more, as turning it on gives.
@@ -202,6 +205,9 @@ pub struct SessionsReply {
 pub struct SessionReply {
     name: String,
     client: crate::sessions::ClientMatch,
+    /// Its ports that forward to a server. Each holds nothing back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<crate::ports::Forward>,
     /// When the session started, in milliseconds since the Unix epoch. A flow's or mark's `at_ms` counts from here.
     started_ms: u64,
     /// The hosts it reads, as its document names them. Without any, a host counts while a rule that names it is armed.
@@ -367,7 +373,8 @@ pub struct Problem {
 /// RFC 9457 problem details.
 /// What a verdict on this session says nothing of.
 fn unchecked(s: &Session) -> Option<String> {
-    s.engine.unchecked().into_iter().chain(s.flows.bad_line()).reduce(|a, b| format!("{a} {b}"))
+    let forwards = (!s.forwards.is_empty()).then(|| "A port of this session forwards to a server and holds nothing back: what the app wrote there went through, and no expectation checks it.".to_string());
+    s.engine.unchecked().into_iter().chain(s.flows.bad_line()).chain(forwards).reduce(|a, b| format!("{a} {b}"))
 }
 
 fn problem(status: StatusCode, detail: impl Into<String>) -> Response {
@@ -590,7 +597,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 ca_sha256: fingerprint(shared.ca.cert_der()),
                 sessions,
                 orphaned_flows,
-                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases", "unread", "dns"]
+                features: ["har_share", "flow_stream", "saved_runs_v1", "devices", "change_answer", "fail", "show", "disarm_if_safe", "targets_change", "websockets", "network", "agents_own", "phases", "unread", "dns", "ports"]
                     .into_iter().filter(|f| !(cfg!(windows) && *f == "saved_runs_v1")).map(String::from).collect(), // clients go by it before they ask for one
                 agents_allow_writes: May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false),
                 agents_read_answers: May::ReadAnswers.is_on(&shared.config.config_dir).unwrap_or(false),
@@ -729,6 +736,11 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 None => None,
             };
             let port = client.port;
+            let bound = match crate::ports::bind(&shared.config.config_dir, &doc.ports).await {
+                Ok(bound) => bound,
+                Err(why) => return problem(StatusCode::CONFLICT, why),
+            };
+            let mut ports = Vec::new();
             let mut g = sessions!();
             if let Err(e) = g.create(&req.name, client, &doc, req.seed, now) {
                 return problem(StatusCode::CONFLICT, e);
@@ -754,12 +766,15 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                     s.ttl = (ttl > 0).then(|| Duration::from_secs(ttl));
                 }
                 s.no_cache = req.no_cache == Some(true);
+                let its = s.instance;
+                s.forwards = bound.into_iter().map(|b| b.serve(shared.clone(), its)).collect();
+                ports = s.forwards.iter().map(|(f, _)| f.clone()).collect();
                 if let Some(l) = listener {
                     s.listener = Some(tokio::spawn(crate::proxy::serve(l, shared.clone())).abort_handle());
                 }
             }
             warnings.extend(req.document.as_deref().map(crate::yaml::warnings).unwrap_or_default());
-            reply(StatusCode::CREATED, json!(SessionCreated { name: req.name, instance, port, run_id, capture_turn, warnings }))
+            reply(StatusCode::CREATED, json!(SessionCreated { name: req.name, instance, port, ports, run_id, capture_turn, warnings }))
         }
         (&Method::DELETE, ["v1", "sessions", name]) => {
             let (ended, note) = {
@@ -817,6 +832,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             reply(StatusCode::OK, json!(SessionReply {
                 name: s.name.clone(),
                 client: s.client.clone(),
+                ports: s.forwards.iter().map(|(f, _)| f.clone()).collect(),
                 started_ms: s.flows.started_unix_ms(),
                 targets: s.engine.targets().to_vec(),
                 targets_rev: s.engine.targets_rev,
@@ -1016,6 +1032,9 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             Ok(mut doc) => {
                 let mut g = sessions!();
                 let s = session!(g, name);
+                if !doc.ports.is_empty() {
+                    return problem(StatusCode::CONFLICT, "nothing was armed: ports are declared when a session is made (session new --rules, or serve --rules)");
+                }
                 if agent && let Some(no) = agent_may_not_break(shared, &doc) {
                     return problem(StatusCode::CONFLICT, no);
                 }
@@ -1675,9 +1694,9 @@ fn may_move_phases(shared: &Shared, engine: &crate::engine::Engine) -> bool {
 /// Why an agent may not arm `doc`'s faults for unread connections: breaking one can make an app send a write twice, as a bad line
 /// can, and `*` meets every host that the device talks to. Both are for a person to allow.
 fn agent_may_not_break(shared: &Shared, doc: &rules::Document) -> Option<&'static str> {
-    let dangerous = doc.all_unread().any(|u| u.breaks() || rules::too_wide(&u.host)) || doc.all_dns().any(|d| rules::too_wide(&d.name));
+    let dangerous = doc.all_tcp().any(rules::Tcp::breaks) || doc.all_unread().any(|u| u.breaks() || rules::too_wide(&u.host)) || doc.all_dns().any(|d| rules::too_wide(&d.name));
     (dangerous && !May::SlowPhones.is_on(&shared.config.config_dir).unwrap_or(false)).then_some(
-        "nothing was armed: a throttle or a cut of a connection that isn't read can make an app send a write twice, and `*` or a wildcard over one ending (*.com, *.co.nz) takes in nearly everything. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms and name the hosts, such as *.shop.example",
+        "nothing was armed: a throttle or a cut of a connection that isn't read can make an app send a write twice, and `*` or a wildcard over one ending (*.com, *.co.nz) takes in nearly everything. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms and name the hosts, such as *.shop.example. On a port, whatever reaches open connections counts too: delay_ms, or refuse or hang with only: new, need no leave",
     )
 }
 

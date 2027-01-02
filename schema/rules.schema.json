@@ -59,6 +59,16 @@
       "type": "array",
       "items": { "$ref": "#/$defs/dns" }
     },
+    "ports": {
+      "description": "Local ports that forward to a server of yours: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/port" }
+    },
+    "tcp": {
+      "description": "Faults for the connections of those ports: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/tcp" }
+    },
     "start_on": {
       "$ref": "#/$defs/match"
     },
@@ -70,6 +80,47 @@
     }
   },
   "$defs": {
+    "port": {
+      "type": "object",
+      "required": ["name", "listen", "upstream"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "listen": { "anyOf": [{ "type": "integer", "minimum": 0, "maximum": 65535 }, { "type": "string", "pattern": "^(\\[[0-9A-Fa-f:.]+\\]|[0-9.]+):[0-9]{1,5}$" }] },
+        "upstream": { "type": "string", "pattern": "^(\\[[0-9A-Fa-f:.]+\\]|[^:/@\\s]+):[0-9]{1,5}$" }
+      }
+    },
+    "tcp": {
+      "type": "object",
+      "required": ["port"],
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["refuse"] }, { "required": ["hang"] }, { "required": ["delay_ms"] }, { "required": ["latency_ms"] }, { "required": ["throttle"] }, { "required": ["cut"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "port": { "type": "string" },
+        "refuse": { "const": true },
+        "hang": { "anyOf": [{ "const": true }, { "type": "object", "required": ["idle_ms"], "additionalProperties": false, "properties": { "idle_ms": { "type": "integer", "minimum": 1, "maximum": 3600000 } } }] },
+        "delay_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
+        "latency_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
+        "throttle": { "$ref": "#/$defs/throttle" },
+        "cut": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [{ "required": ["after_ms"] }, { "required": ["after_bytes"] }, { "required": ["idle_ms"] }],
+          "properties": { "after_ms": { "type": "integer", "minimum": 0, "maximum": 3600000 }, "after_bytes": { "type": "integer", "minimum": 0 }, "idle_ms": { "type": "integer", "minimum": 1, "maximum": 3600000 } }
+        },
+        "only": { "const": "new" },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "times": { "type": "integer", "minimum": 1 },
+            "after": { "type": "integer", "minimum": 0 },
+            "probability": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
     "unread": {
       "type": "object",
       "required": ["host"],
@@ -131,6 +182,7 @@
         "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
         "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
         "dns": { "type": "array", "items": { "$ref": "#/$defs/dns" } },
+        "tcp": { "type": "array", "items": { "$ref": "#/$defs/tcp" } },
         "expect": { "type": "array", "items": { "$ref": "#/$defs/expectation" } }
       }
     },
