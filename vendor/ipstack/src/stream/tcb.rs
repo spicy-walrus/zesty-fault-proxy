@@ -595,7 +595,7 @@ impl Tcb {
             .inflight_packets
             .values()
             .take_while(|p| p.seq < ack)
-            .any(|p| p.retransmit_count > 0);
+            .any(InflightPacket::was_resent);
         // An ACK for a resent segment that comes sooner than any round trip answers its first copy: what is in flight was only
         // late, and is arriving. Resending more would bring duplicate ACKs, which ask for more again. The first ACK after a
         // timer is measured, not judged: a peer that was slow to wake up may be quicker now than ever before.
@@ -603,7 +603,7 @@ impl Tcb {
             if !resent && packet.seq + packet.payload.len() as u32 <= ack {
                 sample = Some(packet.sent_at.elapsed());
             }
-            if packet.retransmit_count == 0 {
+            if !packet.was_resent() {
                 self.min_rtt = Some(self.min_rtt.map_or(packet.sent_at.elapsed(), |m| m.min(packet.sent_at.elapsed())));
             } else if self.recovery.is_some_and(|r| r.after_timer) {
                 self.min_rtt = Some(
@@ -630,14 +630,14 @@ impl Tcb {
                 inflight_packet.seq = ack;
                 self.inflight_packets.insert(ack, inflight_packet);
             } else {
-                measured |= inflight_packet.retransmit_count == 0;
+                measured |= !inflight_packet.was_resent();
             }
         }
         self.inflight_packets.retain(|_, p| {
             if ack < p.seq + p.payload.len() as u32 {
                 return true; // keep the packet in the inflight_packets
             }
-            measured |= p.retransmit_count == 0;
+            measured |= !p.was_resent();
             false // remove this packet
         });
         if let Some(r) = sample {
@@ -714,7 +714,7 @@ impl Tcb {
         for packet in self.inflight_packets.values_mut() {
             if packet.sacked {
                 after -= 1;
-            } else if after >= enough && (packet.retransmit_count == 0 || packet.send_time.elapsed() > round_trip) {
+            } else if after >= enough && (!packet.was_resent() || packet.send_time.elapsed() > round_trip) {
                 packet.count_resend();
                 packet.send_time = tokio::time::Instant::now();
                 lost.push(packet.clone());
@@ -979,7 +979,7 @@ impl Tcb {
             packet.probed_zero_window = true;
         }
         packet.send_time = tokio::time::Instant::now(); // restart the timer, per RFC 6298 §5.6
-        if packet.retransmit_count == 1 {
+        if packet.retransmit_count == 1 && !packet.early {
             packet.sent_at = packet.send_time;
         }
         let packet = packet.clone();
@@ -1140,6 +1140,9 @@ pub struct InflightPacket {
     sent_at: tokio::time::Instant,
     /// The peer has it, though something before it is missing.
     sacked: bool,
+    /// Sent again before any timer: by duplicates, by what the peer said it has, or as a probe.
+    early: bool,
+    /// How often the timer has sent it again; at `max_retransmit_count` the connection is closed.
     pub retransmit_count: usize,
     unanswered_probes: usize,
     window_opened: bool,
@@ -1154,17 +1157,25 @@ impl InflightPacket {
             send_time: tokio::time::Instant::now(),
             sent_at: tokio::time::Instant::now(),
             sacked: false,
+            early: false,
             retransmit_count: 0,
             unanswered_probes: 0,
             window_opened: false,
             probed_zero_window: false,
         }
     }
+    /// Whether it has gone more than once: its answer then says nothing of the round trip (Karn).
+    fn was_resent(&self) -> bool {
+        self.early || self.retransmit_count > 0
+    }
+
+    /// It is sent again without a timer. That doesn't count towards closing the connection: on a crowded line there are many of
+    /// these for a segment that arrives in the end.
     fn count_resend(&mut self) {
-        if self.retransmit_count == 0 {
+        if !self.was_resent() {
             self.sent_at = tokio::time::Instant::now();
         }
-        self.retransmit_count += 1;
+        self.early = true;
     }
     pub(crate) fn contains_seq_num(&self, seq: SeqNum) -> bool {
         self.seq <= seq && seq < self.seq + self.payload.len() as u32
@@ -1480,6 +1491,18 @@ mod tests {
         assert_eq!(tcb.current_rto, MIN_RTO + Duration::from_millis(40), "no backing off");
         tokio::time::advance(Duration::from_millis(100)).await;
         assert!(tcb.collect_timed_out_inflight_packet().0.is_none(), "one probe for each silence");
+    }
+
+    /// Early resends, however many, leave the connection all its timer expiries.
+    #[tokio::test(start_paused = true)]
+    async fn test_early_resends_do_not_count_towards_closing() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        tcb.add_inflight_packet(vec![1; 500]).unwrap();
+        let head = *tcb.inflight_packets.first_key_value().unwrap().0;
+        (0..3 * MAX_RETRANSMIT_COUNT).for_each(|_| assert!(tcb.start_fast_retransmit(head).is_some()));
+        tokio::time::advance(MAX_RTO).await;
+        assert!(!tcb.collect_timed_out_inflight_packet().1, "not closed at its first expiry");
     }
 
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.

@@ -5088,6 +5088,34 @@ mod tests {
         const MSS: usize = 1400;
         const GIVE_UP: Duration = Duration::from_secs(600);
 
+        /// What the line and the connection are like, beside the loss. One test runs on one thread.
+        #[derive(Clone, Copy)]
+        struct Net {
+            /// How much may be on its way to the phone.
+            window: u32,
+            /// Each packet takes up to this more or less than the delay, and may overtake another.
+            jitter: Duration,
+            /// With jitter: a late packet holds back the ones behind it, as a queue does.
+            in_order: bool,
+            /// How long the line takes over each packet, and how many may wait for it; more are lost.
+            width: Duration,
+            queue: usize,
+        }
+
+        const NET: Net = Net {
+            window: 32 * 1024,
+            jitter: Duration::ZERO,
+            in_order: false,
+            width: WIDTH,
+            queue: usize::MAX,
+        };
+
+        thread_local! {
+            static NOW: std::cell::Cell<Net> = const { std::cell::Cell::new(NET) };
+            /// Bytes sent that had been sent before.
+            static AGAIN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
         /// Lost: `permille` in a thousand packets, by a generator that the seed fixes.
         struct Dice(u64, u64);
 
@@ -5108,9 +5136,24 @@ mod tests {
                 if dice.lost() {
                     return;
                 }
-                let at = Instant::now() + DELAY;
-                let at = self.0.back().map_or(at, |last| at.max(last.0 + WIDTH));
-                self.0.push_back((at, what));
+                let net = NOW.get();
+                let mut at = Instant::now() + DELAY;
+                if net.jitter.is_zero() {
+                    at = self.0.back().map_or(at, |last| at.max(last.0 + net.width));
+                    // The queue is full: what waits is more than it holds.
+                    if net.queue != usize::MAX && at.saturating_duration_since(Instant::now() + DELAY) > net.width * net.queue as u32 {
+                        return;
+                    }
+                } else {
+                    dice.lost();
+                    let spread = net.jitter.as_micros() as u64 * 2;
+                    at = at - net.jitter + Duration::from_micros((dice.0 >> 17) % spread);
+                    if net.in_order {
+                        at = self.0.back().map_or(at, |last| at.max(last.0 + net.width));
+                    }
+                }
+                let place = self.0.partition_point(|x| x.0 <= at);
+                self.0.insert(place, (at, what));
             }
             fn due(&self) -> Option<Instant> {
                 self.0.front().map(|x| x.0)
@@ -5123,7 +5166,7 @@ mod tests {
         /// A connection to the stack, handshake done: the stream, what the stack writes, its first byte's number and its window scale.
         async fn open() -> (IpStackTcpStream, PacketReceiver, u32, u8, bool) {
             let config = TcpConfig {
-                max_unacked_bytes: 32 * 1024,
+                max_unacked_bytes: NOW.get().window,
                 ..TcpConfig::default()
             };
             let mut syn = TcpHeader::new(12345, 80, 1000, u16::MAX);
@@ -5208,7 +5251,7 @@ mod tests {
             });
             let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
             let (mut data, mut acks) = (Way::<(usize, usize)>(VecDeque::new()), Way::<NetworkPacket>(VecDeque::new()));
-            let (mut have, mut ahead) = (0usize, BTreeMap::new());
+            let (mut have, mut ahead, mut sent) = (0usize, BTreeMap::new(), 0usize);
             let start = Instant::now();
             while have < total {
                 if start.elapsed() > GIVE_UP {
@@ -5226,6 +5269,7 @@ mod tests {
                         let packet = packet?;
                         let length = packet.payload.as_ref().map_or(0, |p| p.len());
                         if length > 0 {
+                            sent += length;
                             data.put((tcp_header_of(&packet).sequence_number.wrapping_sub(first) as usize, length), &mut dice);
                         }
                     }
@@ -5245,7 +5289,13 @@ mod tests {
                 }
             }
             writer.abort();
+            AGAIN.set(AGAIN.get() + sent.saturating_sub(total));
             Some(start.elapsed())
+        }
+
+        fn put_segment(data: &mut Way<usize>, at: usize, dice: &mut Dice, sent: &mut usize) {
+            *sent += MSS;
+            data.put(at, dice);
         }
 
         async fn up(total: usize, permille: u64, seed: u64) -> Option<Duration> {
@@ -5280,6 +5330,7 @@ mod tests {
             };
             // What the stack says it has beyond a gap, by segment, and when a hole was last sent again.
             let (mut has, mut again) = (std::collections::BTreeSet::new(), BTreeMap::new());
+            let mut sent = 0;
             let start = Instant::now();
             while una < total {
                 if start.elapsed() > GIVE_UP {
@@ -5292,7 +5343,7 @@ mod tests {
                     && (nxt - una + MSS.min(total - nxt)).saturating_sub(has.range(una..nxt).count() * MSS) <= cwnd
                 {
                     if !has.contains(&nxt) {
-                        data.put(nxt, &mut dice);
+                        put_segment(&mut data, nxt, &mut dice, &mut sent);
                     }
                     nxt += MSS.min(total - nxt);
                     timer.get_or_insert(Instant::now() + rto);
@@ -5338,7 +5389,7 @@ mod tests {
                                             (cwnd, recover) = (ssthresh, Some(nxt));
                                         }
                                         again.insert(at, Instant::now());
-                                        data.put(at, &mut dice);
+                                        put_segment(&mut data, at, &mut dice, &mut sent);
                                     }
                                 }
                             }
@@ -5352,7 +5403,7 @@ mod tests {
                                     // Another was lost in the same flight: send it at once (NewReno).
                                     Some(end) if acked < end => {
                                         if has.is_empty() {
-                                            data.put(una, &mut dice);
+                                            put_segment(&mut data, una, &mut dice, &mut sent);
                                         }
                                     }
                                     Some(_) => (recover, cwnd) = (None, ssthresh),
@@ -5370,7 +5421,7 @@ mod tests {
                                         ssthresh = ((nxt - una) / 2).max(2 * MSS);
                                         cwnd = ssthresh + 3 * MSS;
                                         recover = Some(nxt);
-                                        data.put(una, &mut dice);
+                                        put_segment(&mut data, una, &mut dice, &mut sent);
                                     } else if recover.is_some() {
                                         cwnd += MSS;
                                     }
@@ -5389,6 +5440,7 @@ mod tests {
             }
             // All acknowledged: the application has it all, or soon does.
             let (got, _stream) = tokio::time::timeout(Duration::from_secs(5), reader).await.ok()?.ok()?;
+            AGAIN.set(AGAIN.get() + sent.saturating_sub(total));
             (got == total).then(|| start.elapsed())
         }
 
@@ -5406,6 +5458,168 @@ mod tests {
                     String::new()
                 }
             )
+        }
+
+        /// `n` downloads of `total` at once over one line: how long until the last has all.
+        async fn together(n: usize, total: usize, permille: u64, seed: u64) -> Option<Duration> {
+            let (to_one, mut from_all) = tokio::sync::mpsc::unbounded_channel::<(usize, NetworkPacket)>();
+            let (mut firsts, mut stacks, mut tasks, mut selective) = (Vec::new(), Vec::new(), Vec::new(), false);
+            for i in 0..n {
+                let (mut stream, mut up_rx, first, _, s) = open().await;
+                selective = s;
+                firsts.push(first);
+                stacks.push(stream.stream_sender());
+                let to_one = to_one.clone();
+                tasks.push(tokio::spawn(async move {
+                    while let Some(packet) = up_rx.recv().await {
+                        let _ = to_one.send((i, packet));
+                    }
+                }));
+                tasks.push(tokio::spawn(async move {
+                    let mut left = total;
+                    while left > 0 {
+                        let piece = left.min(4096);
+                        if stream.write_all(&vec![7; piece]).await.is_err() {
+                            break;
+                        }
+                        left -= piece;
+                    }
+                    std::future::pending::<()>().await;
+                }));
+            }
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
+            let (mut data, mut acks) = (
+                Way::<(usize, usize, usize)>(VecDeque::new()),
+                Way::<(usize, NetworkPacket)>(VecDeque::new()),
+            );
+            let mut have = vec![(0usize, BTreeMap::new()); n];
+            let start = Instant::now();
+            while have.iter().any(|h| h.0 < total) {
+                if start.elapsed() > GIVE_UP {
+                    break;
+                }
+                let next = [data.due(), acks.due()]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + DELAY);
+                tokio::select! {
+                    biased;
+                    packet = from_all.recv() => {
+                        let (i, packet) = packet?;
+                        let length = packet.payload.as_ref().map_or(0, |p| p.len());
+                        if length > 0 {
+                            data.put((i, tcp_header_of(&packet).sequence_number.wrapping_sub(firsts[i]) as usize, length), &mut dice);
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        if let Some((i, said)) = acks.take() {
+                            stacks[i].send(said).ok()?;
+                        } else if let Some((i, at, length)) = data.take() {
+                            let (got, ahead) = &mut have[i];
+                            ahead.insert(at, length);
+                            while let Some((&at, &length)) = ahead.first_key_value() && at <= *got {
+                                *got = (*got).max(at + length);
+                                ahead.pop_first();
+                            }
+                            acks.put((i, answer(firsts[i], *got, ahead, at, selective)), &mut dice);
+                        }
+                    }
+                }
+            }
+            tasks.iter().for_each(|t| t.abort());
+            have.iter().all(|h| h.0 >= total).then(|| start.elapsed())
+        }
+
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn windows_and_jitter() {
+            let narrow = Net {
+                width: Duration::from_micros(560),
+                queue: 50,
+                ..NET
+            };
+            for window in [32, 128] {
+                let net = Net {
+                    window: window * 1024,
+                    ..NET
+                };
+                println!("== {window} KB on its way");
+                for permille in [0, 10, 30, 50, 100] {
+                    NOW.set(net);
+                    let mut runs = Vec::new();
+                    for seed in 1..=11 {
+                        runs.push(down(2_000_000, permille, seed).await);
+                    }
+                    println!("{}", row(&format!("{} % down 2 MB", permille / 10), runs));
+                }
+                for queue in [50, 200] {
+                    for n in [1, 6, 30] {
+                        NOW.set(Net {
+                            window: window * 1024,
+                            queue,
+                            ..narrow
+                        });
+                        AGAIN.set(0);
+                        let took = together(n, 2_000_000, 0, 1).await;
+                        println!(
+                            "20 Mbit/s, queue {queue:<3} {n:>2} x 2 MB   {}",
+                            took.map_or("never".into(), |d| format!("{:.1} s", d.as_secs_f64()))
+                        );
+                    }
+                }
+                for (jitter, in_order) in [(10, true), (10, false)] {
+                    NOW.set(Net {
+                        jitter: Duration::from_millis(jitter),
+                        in_order,
+                        ..net
+                    });
+                    println!("-- jitter {jitter} ms, {}", if in_order { "in order" } else { "overtaking" });
+                    for (name, total, up_too) in [("2 MB", 2_000_000, true), ("5 KB", 5_000, false)] {
+                        let (mut downs, mut ups) = (Vec::new(), Vec::new());
+                        AGAIN.set(0);
+                        for seed in 1..=11 {
+                            downs.push(down(total, 0, seed).await);
+                        }
+                        let again_down = AGAIN.replace(0) / 11;
+                        println!(
+                            "{}  sent again {again_down} bytes a run",
+                            row(&format!("jitter {jitter} down {name}"), downs)
+                        );
+                        if up_too {
+                            for seed in 1..=11 {
+                                ups.push(up(1_000_000, 0, seed).await);
+                            }
+                            let again_up = AGAIN.replace(0) / 11;
+                            println!(
+                                "{}  phone sent again {again_up} bytes a run",
+                                row(&format!("jitter {jitter} up 1 MB"), ups)
+                            );
+                        }
+                    }
+                }
+            }
+            NOW.set(NET);
+        }
+
+        /// Thirty downloads through one narrow queue: the case where a sender that resends too eagerly chokes the line.
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn thirty_on_a_narrow_line() {
+            for (window, queue) in [(32, 50), (32, 200)] {
+                NOW.set(Net {
+                    window: window * 1024,
+                    width: Duration::from_micros(560),
+                    queue,
+                    ..NET
+                });
+                let took = together(30, 2_000_000, 0, 1).await;
+                println!(
+                    "THIRTY {window} KB queue {queue}: {}",
+                    took.map_or("never".into(), |d| format!("{:.1} s", d.as_secs_f64()))
+                );
+            }
+            NOW.set(NET);
         }
 
         #[tokio::test(start_paused = true)]
