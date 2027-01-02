@@ -686,7 +686,7 @@ fn show_peer(dir: &std::path::Path, peer: &fault_proxy::wireguard::PeerFile, end
     fault_proxy::private::write(&file, &config)?;
     println!("{qr}
 Peer {} ({}): scan in the WireGuard app, or import {}
-The QR code and file hold this phone's private key; don't share them.", peer.name, peer.address, file.display());
+The QR code and file hold this phone's private keys; don't share them.", peer.name, peer.address, file.display());
     Ok(())
 }
 
@@ -1275,7 +1275,8 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 PeerAction::List => {
                     for p in wireguard::list_peers(&dir)? {
-                        println!("{:<20} {}", p.name, p.address);
+                        let lacks = if p.preshared_key.is_some() { String::new() } else { format!("  no preshared key: {}", fault_proxy::devices::anew(&p.name)) };
+                        println!("{:<20} {}{lacks}", p.name, p.address);
                     }
                 }
                 PeerAction::Rm { name } if wireguard::remove_peer(&dir, &name)? => {

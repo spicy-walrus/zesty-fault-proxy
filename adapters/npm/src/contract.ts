@@ -1263,6 +1263,10 @@ export interface Device {
    */
   old_address?: OldAddress | null;
   /**
+   * This WireGuard phone was added by a version that gave no preshared key, and goes on without one. How to give it one.
+   */
+  no_preshared_key?: string;
+  /**
    * This phone's line is bad on purpose, or ending. Absent: it isn't, or the daemon is older and doesn't say.
    */
   network?: NetworkReply | null;

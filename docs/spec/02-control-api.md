@@ -65,6 +65,7 @@ here is a way in, not a piece of hardware.
 | `decrypted` | The newest request read inside TLS, `{host, ms_ago}`: the app that sent it accepted the certificate |
 | `handshake_failed` | The newest TLS connection that ended before the client sent anything in it, during the handshake or right after, `{host, ms_ago, alert?}`. The `alert` is what the app answered. `UnknownCA`, `BadCertificate`, `CertificateUnknown`, `CertificateExpired`, `CertificateRevoked`, `UnsupportedCertificate` and `AccessDenied` mean it refused the certificate: it doesn't trust the CA, or pins its own. Any other alert means something else went wrong. Without one the reason is unknown: some apps refuse that way, often those that pin their own certificate, and an app that cancels a request, soon closes a connection it didn't use, or offers no TLS version or cipher the daemon has looks the same. A connection kept open unused for 5 seconds that ends without an alert is no failure, and isn't here. So an end without an alert never takes the place of an alert for the same host, and `doctor` doesn't warn about it when the newest request read was for the same host: an app that pins its certificate, beside one that works with that host, gets no warning |
 | `old_address` | A phone over WireGuard that has not connected since the daemon started, and whose settings as saved here lead to an address this machine doesn't have: `{was, now}`, the saved `Endpoint` and what to put there. The phone's own may have been changed since |
+| `no_preshared_key` | A phone over WireGuard that was added by a version that gave no [preshared key](#a-phones-preshared-key): how to give it one. Absent: it has one. The key itself is never in a reply |
 | `network` | This phone's line is [bad on purpose](#a-bad-line) now, `{line, left_secs?, by?}` as `/v1/sessions/{id}/network` has it. Absent: it isn't, or the daemon is older |
 
 For an attached device and the Simulator, only connections opened after it was attached count, however recently an older one was used.
@@ -73,6 +74,10 @@ Nothing here says "this device trusts the CA": on Android each app decides that.
 newest 256 ways in and forgotten when the daemon stops. With more than 256 in use at once, a device that is connected can show nothing until it
 opens a new connection. A field with nothing to show is absent. A journal or peer file that can't be
 read is a 500 with the reason, never an empty list. The list holds serials, names and addresses; flows, HAR files, saved runs and the daemon's log don't.
+
+### A phone's preshared key
+
+Each phone added gets a second secret of its own, in its QR code and `.conf` file (`PresharedKey`, which the WireGuard apps read). WireGuard mixes it into its exchange, so a recording of the tunnel stays shut even if X25519 is broken one day, as long as the key has not leaked: whoever saw the code or the file has it. It is not a post-quantum key exchange, it does nothing for what zesty sends on to your servers, and a phone added before has none until it is added anew.
 
 ## Showing something in zesty Studio
 

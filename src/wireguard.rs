@@ -132,6 +132,9 @@ pub struct PeerFile {
     pub address: Ipv4Addr,
     pub private_key: String,
     pub public_key: String,
+    /// A second secret of this phone's and ours, mixed into the exchange. None: added by a version that gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preshared_key: Option<String>,
 }
 
 fn wg_dir(config: &Path) -> PathBuf {
@@ -197,6 +200,7 @@ pub fn add_peer(config: &Path, name: &str) -> Result<PeerFile> {
         address: Ipv4Addr::new(10, 66, 0, host),
         private_key: b64(key.to_bytes().as_ref()),
         public_key: b64(PublicKey::from(&key).as_bytes()),
+        preshared_key: Some(b64(&crate::private::random::<32>()?)),
     };
     crate::private::write(&wg_dir(config).join("last-address"), &host.to_string())?;
     // Whole at once: a running daemon reads it.
@@ -225,11 +229,12 @@ pub fn remove_peer(config: &Path, name: &str) -> Result<bool> {
 /// tunnel too, where it is dropped: outside it, a target could be reached unseen.
 pub fn client_config(peer: &PeerFile, server_public: &PublicKey, endpoint: SocketAddr) -> String {
     format!(
-        "[Interface]\nPrivateKey = {}\nAddress = {}/32, fd10:6600::{}/128\nDNS = {SERVER_IP}\n\n[Peer]\nPublicKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {endpoint}\nPersistentKeepalive = 25\n",
+        "[Interface]\nPrivateKey = {}\nAddress = {}/32, fd10:6600::{}/128\nDNS = {SERVER_IP}\n\n[Peer]\nPublicKey = {}\n{}AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = {endpoint}\nPersistentKeepalive = 25\n",
         peer.private_key,
         peer.address,
         peer.address.octets()[3],
         b64(server_public.as_bytes()),
+        peer.preshared_key.as_ref().map(|k| format!("PresharedKey = {k}\n")).unwrap_or_default(),
     )
 }
 
@@ -245,6 +250,7 @@ struct PeerState {
     name: String,
     address: Ipv4Addr,
     public: PublicKey,
+    preshared_key: Option<String>,
     tunn: Mutex<Tunn>,
     endpoint: Mutex<Option<SocketAddr>>,
     /// The last handshake. Kept here because the tunnel forgets it once the session has expired.
@@ -257,7 +263,7 @@ struct PeerState {
 
 impl PeerState {
     fn is(&self, file: &PeerFile) -> bool {
-        self.name == file.name && self.address == file.address && b64(self.public.as_bytes()) == file.public_key
+        self.name == file.name && self.address == file.address && b64(self.public.as_bytes()) == file.public_key && self.preshared_key == file.preshared_key
     }
 }
 
@@ -294,11 +300,12 @@ impl WgCore {
             if peers.iter().any(|p| p.is(f)) {
                 continue;
             }
-            match unb64_key(&f.public_key) {
-                Ok(key) => {
+            // A preshared key that can't be read is no reason to serve the phone without one.
+            match unb64_key(&f.public_key).and_then(|public| Ok((public, f.preshared_key.as_deref().map(unb64_key).transpose()?))) {
+                Ok((key, preshared)) => {
                     let (public, index) = (PublicKey::from(key), self.last_index.fetch_add(1, Ordering::Relaxed) + 1);
-                    let tunn = Mutex::new(Tunn::new(self.secret.clone(), public, None, None, index, None));
-                    peers.push(PeerState { index, name: f.name.clone(), address: f.address, public, tunn, endpoint: Mutex::default(), handshake: Mutex::default(), since: Instant::now(), line: Arc::default(), here: watch::Sender::default() });
+                    let tunn = Mutex::new(Tunn::new(self.secret.clone(), public, preshared, None, index, None));
+                    peers.push(PeerState { index, name: f.name.clone(), address: f.address, public, preshared_key: f.preshared_key.clone(), tunn, endpoint: Mutex::default(), handshake: Mutex::default(), since: Instant::now(), line: Arc::default(), here: watch::Sender::default() });
                     changed = true;
                 }
                 Err(e) => trouble = Err(e),

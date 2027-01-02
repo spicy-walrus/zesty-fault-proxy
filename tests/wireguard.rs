@@ -27,6 +27,11 @@ fn secret_of(peer: &PeerFile) -> StaticSecret {
     StaticSecret::from(bytes)
 }
 
+fn psk_of(peer: &PeerFile) -> Option<[u8; 32]> {
+    use base64::Engine as _;
+    peer.preshared_key.as_ref().map(|k| base64::engine::general_purpose::STANDARD.decode(k).unwrap().try_into().unwrap())
+}
+
 fn udp_packet(src: Ipv4Addr, dst: Ipv4Addr, dst_port: u16, payload: &[u8]) -> Vec<u8> {
     let total = 20 + 8 + payload.len();
     let mut p = vec![0x45, 0, (total >> 8) as u8, total as u8, 0, 0, 0, 0, 64, 17, 0, 0];
@@ -87,7 +92,7 @@ struct Phone {
 
 impl Phone {
     async fn new(me: &PeerFile, server_public: PublicKey, server: SocketAddr) -> Self {
-        Self { address: me.address, sock: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(), tunnel: Tunn::new(secret_of(me), server_public, None, None, 7, None), server }
+        Self { address: me.address, sock: tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(), tunnel: Tunn::new(secret_of(me), server_public, psk_of(me), None, 7, None), server }
     }
 
     async fn send(&mut self, packet: &[u8]) {
@@ -120,7 +125,7 @@ impl Phone {
 
 /// Handshake a client with the core (all in memory). Returns the client's tunnel.
 fn connect(core: &WgCore, me: &PeerFile, server_public: PublicKey, from: SocketAddr, first: &[u8]) -> (Tunn, Vec<Vec<u8>>) {
-    let mut client = Tunn::new(secret_of(me), server_public, None, None, 99, None);
+    let mut client = Tunn::new(secret_of(me), server_public, psk_of(me), None, 99, None);
     let mut buf = vec![0u8; 65_535];
     let mut to_core: Vec<Vec<u8>> = match client.encapsulate(first, &mut buf) {
         TunnResult::WriteToNetwork(p) => vec![p.to_vec()],
@@ -565,7 +570,7 @@ async fn phones_that_are_gone_hold_up_no_other() {
     // Each says hello and is gone before it can be answered: nothing else runs meanwhile.
     for me in &peers[..40] {
         let mut buf = vec![0u8; 2048];
-        let TunnResult::WriteToNetwork(hello) = Tunn::new(secret_of(me), public, None, None, 7, None).encapsulate(&[], &mut buf) else { panic!("a hello") };
+        let TunnResult::WriteToNetwork(hello) = Tunn::new(secret_of(me), public, psk_of(me), None, 7, None).encapsulate(&[], &mut buf) else { panic!("a hello") };
         std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(hello, server).unwrap();
     }
     let began = Instant::now();
@@ -1222,5 +1227,69 @@ async fn a_late_lookup_keeps_no_other_waiting() {
     // The same socket, right behind it.
     assert_eq!(looked_up(&mut phone, "no.test").await, Some(5));
     assert!(began.elapsed() < Duration::from_millis(1500), "{:?}", began.elapsed());
+    std::fs::remove_dir_all(&t.dir).ok();
+}
+
+#[test]
+fn each_phone_gets_a_preshared_key_and_only_that_one_opens_its_tunnel() {
+    let dir = temp_config("psk");
+    let public = PublicKey::from(&wireguard::server_secret(&dir).unwrap());
+    let me = wireguard::add_peer(&dir, "phone").unwrap();
+    let other = wireguard::add_peer(&dir, "other").unwrap();
+    let key = me.preshared_key.clone().expect("a new phone has one");
+    assert!(psk_of(&me).is_some() && me.preshared_key != other.preshared_key && key != me.private_key);
+    // As wg-quick writes it, which both phone apps read: in the peer's part.
+    let config = wireguard::client_config(&me, &public, "192.0.2.1:51820".parse().unwrap());
+    assert!(config.split_once("[Peer]\n").unwrap().1.contains(&format!("\nPresharedKey = {key}\n")), "{config}");
+
+    let from = |port: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let packet = |p: &PeerFile| udp_packet(p.address, SERVER_IP, 53, &dns_query("a.test"));
+    let core = WgCore::new(wireguard::server_secret(&dir).unwrap(), &wireguard::list_peers(&dir).unwrap()).unwrap();
+    assert_eq!(connect(&core, &me, public, from(1), &packet(&me)).1.len(), 1, "the right one");
+    for wrong in [PeerFile { preshared_key: other.preshared_key.clone(), ..me.clone() }, PeerFile { preshared_key: None, ..me.clone() }] {
+        let core = WgCore::new(wireguard::server_secret(&dir).unwrap(), std::slice::from_ref(&me)).unwrap();
+        assert_eq!(connect(&core, &wrong, public, from(2), &packet(&me)).1.len(), 0);
+        assert!(core.handshake(&me).unwrap().1.is_none(), "and it isn't taken for connected");
+    }
+
+    // A phone from before, whose file has none, goes on without one.
+    let file = dir.join("wireguard/peers/other.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept.as_object_mut().unwrap().shift_remove("preshared_key");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let old = wireguard::list_peers(&dir).unwrap().into_iter().find(|p| p.name == "other").unwrap();
+    assert_eq!(old.preshared_key, None);
+    assert!(!wireguard::client_config(&old, &public, "192.0.2.1:51820".parse().unwrap()).contains("PresharedKey"));
+    assert!(core.set_peers(&wireguard::list_peers(&dir).unwrap()).unwrap(), "another file, another tunnel");
+    assert_eq!(connect(&core, &old, public, from(3), &packet(&old)).1.len(), 1);
+
+    // Removed and added: a new key, and the old settings open nothing.
+    assert!(wireguard::remove_peer(&dir, "phone").unwrap());
+    let anew = wireguard::add_peer(&dir, "phone").unwrap();
+    assert!(anew.preshared_key.is_some() && anew.preshared_key != me.preshared_key);
+    core.set_peers(&wireguard::list_peers(&dir).unwrap()).unwrap();
+    assert_eq!(connect(&core, &me, public, from(4), &packet(&me)).1.len(), 0);
+    assert_eq!(connect(&core, &anew, public, from(5), &packet(&anew)).1.len(), 1);
+
+    // One that can't be read is never served as if it had none.
+    let broken = PeerFile { preshared_key: Some("?".into()), ..anew.clone() };
+    let core = WgCore::new(wireguard::server_secret(&dir).unwrap(), &[]).unwrap();
+    assert!(core.set_peers(std::slice::from_ref(&broken)).is_err() && core.handshake(&broken).is_none());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn devices_says_which_phone_has_no_preshared_key_and_never_says_one() {
+    let t = tunnelled("psk-devices", "version: 1\n").await;
+    let new = wireguard::add_peer(&t.dir, "new").unwrap();
+    let file = t.dir.join("wireguard/peers/phone.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept.as_object_mut().unwrap().shift_remove("preshared_key");
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let said = t.client.ok("GET", "/v1/devices", None).await.unwrap();
+    let of = |id: &str| said["devices"].as_array().unwrap().iter().find(|d| d["id"] == id).unwrap().clone();
+    assert!(of("wireguard:phone")["no_preshared_key"].as_str().unwrap().contains("wg peer rm phone"), "{said}");
+    assert!(of("wireguard:new").get("no_preshared_key").is_none(), "{said}");
+    assert!(!said.to_string().contains(new.preshared_key.as_deref().unwrap()), "{said}");
     std::fs::remove_dir_all(&t.dir).ok();
 }
