@@ -84,6 +84,8 @@ pub(crate) struct Tcb {
     recovery: Option<Recovery>,
     /// Both sides said on their SYN that the peer may acknowledge stretches beyond a gap (RFC 2018).
     selective: bool,
+    /// Where the newest segment beyond a gap began: its stretch is told first (RFC 2018 §4).
+    newest_beyond: Option<SeqNum>,
     /// The shortest round trip seen, from the SYN|ACK and segments sent once.
     min_rtt: Option<Duration>,
     time_wait_deadline: Option<tokio::time::Instant>,
@@ -162,6 +164,7 @@ impl Tcb {
             persist_probe: None,
             recovery: None,
             selective: false,
+            newest_beyond: None,
             min_rtt: None,
             time_wait_deadline: None,
             unordered_packets: BTreeMap::new(),
@@ -234,6 +237,9 @@ impl Tcb {
 
     /// Buffers an incoming segment and returns whether its end sequence number fit within the receive window.
     pub(super) fn add_unordered_packet(&mut self, mut seq: SeqNum, mut buf: Vec<u8>) -> bool {
+        if seq > self.ack {
+            self.newest_beyond = Some(seq);
+        }
         if seq < self.ack {
             // A retransmission re-segmented across the ack: keep the bytes past it.
             let received = self.ack.distance(seq) as usize;
@@ -656,6 +662,26 @@ impl Tcb {
     #[cfg(test)]
     pub(crate) fn forget_round_trip(&mut self) {
         (self.rtt, self.current_rto) = (None, self.rto);
+    }
+
+    /// Up to three stretches that are here beyond a gap, for a peer that takes them: the newest's first.
+    pub(crate) fn stretches_beyond(&self) -> Vec<(u32, u32)> {
+        if !self.selective {
+            return Vec::new();
+        }
+        let mut stretches: Vec<(SeqNum, SeqNum)> = Vec::new();
+        for (&seq, buf) in &self.unordered_packets {
+            let end = seq + buf.len() as u32;
+            match stretches.last_mut() {
+                Some(last) if seq <= last.1 => last.1 = if end > last.1 { end } else { last.1 },
+                _ if seq > self.ack => stretches.push((seq, end)),
+                _ => {}
+            }
+        }
+        if let Some(newest) = self.newest_beyond {
+            stretches.sort_by_key(|&(from, to)| !(from <= newest && newest < to));
+        }
+        stretches.into_iter().take(3).map(|(from, to)| (from.0, to.0)).collect()
     }
 
     pub(crate) fn set_selective(&mut self) {
@@ -1379,6 +1405,23 @@ mod tests {
         tokio::time::advance(Duration::from_secs(2)).await;
         assert_eq!(resent(&mut tcb), [at(0), at(2)]);
         assert!(!tcb.is_duplicate_ack_threshold_reached());
+    }
+
+    /// What is here beyond a gap is told, the newest stretch first, and to nobody who didn't say it can take it.
+    #[test]
+    fn test_stretches_beyond_a_gap_are_told_newest_first() {
+        let mut tcb = window_tcb(u16::MAX, None, 10_000);
+        let from = tcb.get_ack();
+        let add = |tcb: &mut Tcb, at: u32| assert!(tcb.add_unordered_packet(from + at, vec![1; 100]));
+        for at in [300, 400, 100] {
+            add(&mut tcb, at);
+        }
+        assert!(tcb.stretches_beyond().is_empty());
+        tcb.set_selective();
+        let at = |a: u32, b: u32| ((from + a).0, (from + b).0);
+        assert_eq!(tcb.stretches_beyond(), [at(100, 200), at(300, 500)]);
+        add(&mut tcb, 500);
+        assert_eq!(tcb.stretches_beyond(), [at(300, 600), at(100, 200)]);
     }
 
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.

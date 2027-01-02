@@ -1470,6 +1470,16 @@ pub(crate) fn write_packet_to_device(
     if flags.contains(TcpFlags::SYN) && tcb.is_selective() {
         tcp_options.push(TcpOptionElement::SelectiveAcknowledgementPermitted);
     }
+    // On a bare ACK, what is here beyond a gap: the peer then sends the holes and nothing else.
+    if payload.is_none() && flags == TcpFlags::ACK {
+        let mut blocks = tcb.stretches_beyond().into_iter();
+        if let Some(first) = blocks.next() {
+            tcp_options.push(TcpOptionElement::SelectiveAcknowledgement(
+                first,
+                [blocks.next(), blocks.next(), None],
+            ));
+        }
+    }
     let calc = |ip_header_len: usize, tcp_header_len: usize| tcb.calculate_payload_max_len(ip_header_len, tcp_header_len);
     let packet = create_raw_packet(
         src,
@@ -5277,7 +5287,10 @@ mod tests {
                     return None;
                 }
                 // Send what the windows allow.
-                while nxt < total && nxt - una + MSS.min(total - nxt) <= cwnd.min(window.max(MSS)) {
+                while nxt < total
+                    && nxt - una + MSS.min(total - nxt) <= window.max(MSS)
+                    && (nxt - una + MSS.min(total - nxt)).saturating_sub(has.range(una..nxt).count() * MSS) <= cwnd
+                {
                     if !has.contains(&nxt) {
                         data.put(nxt, &mut dice);
                     }
