@@ -8285,3 +8285,122 @@ async fn next_ends_a_phase_and_a_wait_names_one_and_an_agent_moves_only_an_agent
     let moved = h.control.ok("POST", "/v1/sessions/lane/phase/next?agent=1", None).await.unwrap();
     assert_eq!(moved["phases"]["phase"], "only", "its own, whose clock it starts: {moved}");
 }
+
+/// A server that nobody reads: it counts who connects and what arrives, and says `ok`.
+async fn counting() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (connections, bytes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (c, b) = (connections.clone(), bytes.clone());
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            c.fetch_add(1, Ordering::SeqCst);
+            let b = b.clone();
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = sock.read(&mut buf).await {
+                    b.fetch_add(n, Ordering::SeqCst);
+                    let _ = sock.write_all(b"ok").await;
+                }
+            });
+        }
+    });
+    (port, connections, bytes)
+}
+
+/// A CONNECT to `to`, then `send`: what the proxy answered it, and the tunnel.
+async fn tunnel(h: &Harness, to: &str, send: &[u8]) -> (String, tokio::net::TcpStream) {
+    let mut sock = tokio::net::TcpStream::connect(h.proxy).await.unwrap();
+    sock.write_all(format!("CONNECT {to} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+    let mut answer = vec![0; 512];
+    let n = sock.read(&mut answer).await.unwrap();
+    sock.write_all(send).await.unwrap();
+    (String::from_utf8_lossy(&answer[..n]).into_owned(), sock)
+}
+
+/// What the tunnel says next: None while it says nothing and stays open.
+async fn next(sock: &mut tokio::net::TcpStream, wait: u64) -> Option<String> {
+    let mut buf = [0; 64];
+    tokio::time::timeout(Duration::from_millis(wait), sock.read(&mut buf)).await.ok().map(|n| String::from_utf8_lossy(&buf[..n.unwrap_or(0)]).into_owned())
+}
+
+async fn unread_outcomes(h: &Harness) -> Vec<String> {
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+    flows["flows"].as_array().unwrap().iter().rev().filter(|f| f["unread"] == true).map(|f| f["outcome"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn an_unread_connection_that_is_refused_or_hung_never_reaches_its_server_not_even_after_the_fault_is_undone() {
+    let (port, connections, bytes) = counting().await;
+    let h = harness("version: 1\nunread:\n  - { id: no, host: localhost, port: 1, refuse: true }\n", true).await;
+    let (answer, _sock) = tunnel(&h, "localhost:1", b"").await;
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    h.control.ok("DELETE", "/v1/sessions/default/rules/no", None).await.unwrap();
+    let doc = format!("version: 1\nunread:\n  - {{ id: held, host: localhost, port: {port}, hang: true }}\n");
+    h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&doc)).await.unwrap();
+    let (answer, mut sock) = tunnel(&h, &format!("localhost:{port}"), b"POST /pay").await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(next(&mut sock, 500).await, None, "held");
+    let undone = h.control.ok("DELETE", "/v1/sessions/default/rules/held", None).await.unwrap();
+    assert!(undone.get("note").is_none(), "nothing is passed on by undoing it: {undone}");
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "closed");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (0, 0));
+    assert_eq!(unread_outcomes(&h).await, ["failed:refuse", "failed:hang"]);
+}
+
+#[tokio::test]
+async fn a_delayed_connection_goes_on_only_if_the_app_and_the_fault_are_still_there() {
+    let (port, connections, bytes) = counting().await;
+    let h = harness(&format!("version: 1\nunread:\n  - {{ id: late, host: localhost, port: {port}, delay_ms: 600 }}\n"), true).await;
+    let to = format!("localhost:{port}");
+    // The app leaves while it is held, with its bytes already here.
+    let (_, sock) = tunnel(&h, &to, b"POST /pay").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(sock);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (0, 0), "nothing arrives late");
+    // One that sends more than a held connection keeps is closed, and none of it goes on.
+    let (_, mut sock) = tunnel(&h, &to, &vec![b'x'; 100_000]).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(next(&mut sock, 100).await.is_some_and(|said| said.is_empty()), "closed");
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (0, 0), "nothing of it");
+    // One that stays gets there, late, with all it sent.
+    let began = Instant::now();
+    let (_, mut sock) = tunnel(&h, &to, b"POST /pay").await;
+    assert_eq!(next(&mut sock, 3000).await.as_deref(), Some("ok"));
+    assert!(began.elapsed() >= Duration::from_millis(600) && bytes.load(Ordering::SeqCst) == 9);
+    // Undone while it is held: closed, and nothing arrives.
+    let (_, mut sock) = tunnel(&h, &to, b"POST /pay").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.control.ok("DELETE", "/v1/sessions/default/rules/late", None).await.unwrap();
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "closed");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (1, 9));
+    let outcomes = unread_outcomes(&h).await;
+    assert!(outcomes.len() == 4 && outcomes[0] == "abandoned" && outcomes[1] == "abandoned" && outcomes[2].starts_with("tunnelled") && outcomes[3] == "abandoned", "{outcomes:?}");
+}
+
+#[tokio::test]
+async fn by_an_address_the_name_in_the_hello_counts_and_nothing_of_it_goes_on() {
+    let (port, connections, _) = counting().await;
+    let h = harness("version: 1\nunread: [{ host: pay.test, refuse: true }]\n", true).await;
+    let (answer, mut sock) = tunnel(&h, &format!("127.0.0.1:{port}"), &hello("pay.test")).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "closed");
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+    let (_, mut sock) = tunnel(&h, &format!("127.0.0.1:{port}"), &hello("other.test")).await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"), "another name goes through");
+}
+
+/// A TLS ClientHello that names `host`, as rustls writes it.
+fn hello(host: &str) -> Vec<u8> {
+    let roots = tokio_rustls::rustls::RootCertStore::empty();
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider())).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+    let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_string()).unwrap();
+    let mut client = tokio_rustls::rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+    let mut out = Vec::new();
+    client.write_tls(&mut out).unwrap();
+    out
+}

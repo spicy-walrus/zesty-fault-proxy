@@ -40,6 +40,9 @@ pub struct Flow {
     /// The phase of the session's rules that it began in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
+    /// A fault met this connection, which nobody reads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
     /// The server a rule sent this to instead of `host` (`forward.to`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
@@ -266,6 +269,8 @@ pub struct NewFlow {
     pub phone: bool,
     pub reason: Option<String>,
     pub to_allow: Option<String>,
+    /// A fault met this connection, which nobody reads.
+    pub unread: bool,
 }
 
 /// The daemon's time origin for marks: set when the first flow log is made (before any flow can be recorded), so
@@ -384,6 +389,7 @@ impl FlowLog {
             outcome: f.outcome,
             rule: f.rule,
             phase: None,
+            unread: f.unread,
             to: f.to,
             reason: f.reason,
             reached: f.reached,
@@ -1206,7 +1212,7 @@ mod tests {
             path: Some("/v1/bills/42".into()),
             status: Some(503),
             outcome: "served".into(),
-            rule: Some("bills-down".into()), phase: None,
+            rule: Some("bills-down".into()), phase: None, unread: false,
             to: None,
             reached: None,
             duration_ms: 1,

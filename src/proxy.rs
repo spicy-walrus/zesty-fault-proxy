@@ -118,6 +118,8 @@ pub struct Shared {
     upstream: Mutex<Option<Upstream>>,
     /// How many requests of an address are still sending their body, and whether the log has said that they were too many.
     uploads: Mutex<std::collections::HashMap<IpAddr, (usize, bool)>>,
+    /// Unread connections that a fault holds now.
+    held: std::sync::atomic::AtomicUsize,
     /// Told whenever a session may have a new target, for the tunnels that are open (`until_targeted`).
     retargeted: tokio::sync::watch::Sender<()>,
     /// The iOS Simulator's route.
@@ -139,7 +141,7 @@ impl Shared {
     }
 
     pub fn new(sessions: Sessions, ca: Arc<Ca>, config: ProxyConfig, scope: WeakScope) -> Self {
-        Self { sessions: Mutex::new(sessions), ca, config, scope, open: Arc::default(), upstream: Mutex::default(), uploads: Mutex::default(), retargeted: Default::default(), simulator: Default::default(), devices: Default::default(), show: Default::default(), names: Default::default(), lines: Default::default() }
+        Self { sessions: Mutex::new(sessions), ca, config, scope, open: Arc::default(), held: Default::default(), upstream: Mutex::default(), uploads: Mutex::default(), retargeted: Default::default(), simulator: Default::default(), devices: Default::default(), show: Default::default(), names: Default::default(), lines: Default::default() }
     }
 
     /// Record a flow in the session instance it arrived under (None if that instance has gone).
@@ -175,6 +177,17 @@ impl Shared {
         self.open.clone()
     }
 
+    /// What the faults for unread connections do with one to `names` of this session, and counts it.
+    fn decide_unread(&self, session: u64, names: &[&str], port: u16, started: Instant) -> Option<crate::engine::Held> {
+        let mut sessions = self.sessions.lock().ok()?;
+        sessions.by_instance_mut(session)?.engine.decide_unread(names, port, started)
+    }
+
+    /// Whether that fault still holds.
+    fn still_holds(&self, session: u64, arm: u64) -> bool {
+        self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| s.engine.still_holds(arm, Instant::now())))
+    }
+
     /// Proxy connections open now, in any session or one that has ended.
     pub fn open_connections(&self) -> usize {
         Arc::strong_count(&self.open) - 1
@@ -187,6 +200,11 @@ impl Shared {
 
     /// Decrypt this host? Yes if any session targets it. After a crash that broke the sessions nobody can say any more what
     /// may pass unread: then every host is one, and its requests are refused.
+    /// Whether this session has a fault for unread connections.
+    fn has_unread(&self, session: u64) -> bool {
+        self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| !s.engine.unread().is_empty()))
+    }
+
     pub fn any_targets(&self, host: &str) -> bool {
         self.sessions.lock().map_or(true, |s| s.any_targets(host))
     }
@@ -264,8 +282,21 @@ async fn handle_connection(mut sock: TcpStream, client: Client, shared: Arc<Shar
         return Ok(());
     };
     let leftover = head[used..].to_vec();
+    // A refusal is said in the answer to CONNECT where the name is in it. By an address alone, the hello may still say one.
+    let mut met = None;
+    if host.parse::<IpAddr>().is_err() && !shared.any_targets(&host) {
+        let session = shared.pick(&client, None);
+        met = Some(shared.decide_unread(session, &[&host], port, started));
+        if let Some(Some(held)) = &met
+            && held.fault.refuse.is_some()
+        {
+            shared.record(session, unread_flow(&host, port, "failed:refuse", &held.id), started);
+            sock.write_all(b"HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n").await?;
+            return Ok(());
+        }
+    }
     sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
-    Tunnel { host, connect: None, plain: false, port, started }.route(sock, leftover, None, shared, client, visit).await
+    Tunnel { host, connect: None, plain: false, port, started, met }.route(sock, leftover, None, shared, client, visit).await
 }
 
 /// Addresses a tunnel may reach: public unicast only (no loopback, private, link-local, CGNAT or multicast).
@@ -313,6 +344,8 @@ pub(crate) struct Tunnel {
     pub plain: bool,
     pub port: u16,
     pub started: Instant,
+    /// What the faults for unread connections already said of it. None: not asked yet.
+    pub met: Option<Option<crate::engine::Held>>,
 }
 
 impl Tunnel {
@@ -346,6 +379,7 @@ impl Tunnel {
         if dst.is_none() && tls(&head) {
             head = crate::sniff::read_head(&mut io, head).await?;
         }
+        let mut asked = self.met.take();
         let target = loop {
             if dst.is_some() {
                 self = self.named_by(&head);
@@ -399,6 +433,29 @@ impl Tunnel {
                     if let Some(host) = watch.as_mut().and_then(|w| w.find(&head, |h| shared.any_targets(h))) {
                         named = Some(host);
                         return Ok(());
+                    }
+                    if dialled.is_none() {
+                        // The name it goes by: the one it was sent to, else the one its hello says.
+                        let hello = if dst.is_some() { crate::sniff::tls_sni(&head) } else { self.connect.clone() };
+                        let by_address = to.parse::<IpAddr>().is_ok();
+                        if asked.is_none() && by_address && head.is_empty() && shared.has_unread(session)
+                            && let Ok(read) = tokio::time::timeout(shared.config.head_wait, crate::sniff::read_head(&mut io, Vec::new())).await
+                        {
+                            head = read?;
+                            spoke = true;
+                            return Ok(());
+                        }
+                        let names: Vec<&str> = hello.as_deref().filter(|_| by_address).into_iter().chain([to.as_str()]).collect();
+                        let met = asked.take().unwrap_or_else(|| shared.decide_unread(session, &names, self.port, started));
+                        if let Some(held) = met {
+                            let Some(row) = meet(&mut io, &mut head, &shared, session, &held, unread_flow(&self.host, self.port, "", &held.id), started).await else {
+                                return Ok(());
+                            };
+                            visit.unread();
+                            relayed.get_or_insert(row);
+                        }
+                        // Nothing more is asked of it, whatever comes round again.
+                        asked = Some(None);
                     }
                     let mut upstream = match dialled.take() {
                         Some(upstream) => upstream,
@@ -476,6 +533,37 @@ impl Tunnel {
         }
         Ok(())
     }
+}
+
+/// The row of an unread connection that a fault met.
+fn unread_flow(host: &str, port: u16, outcome: &str, rule: &str) -> NewFlow {
+    NewFlow { host: host.into(), port: (port != 443).then_some(port), outcome: outcome.into(), rule: Some(rule.into()), unread: true, ..Default::default() }
+}
+
+/// Does to an unread connection what comes before it is passed on. None: it is over, and nothing of it went on. Else the
+/// id of its row.
+async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Shared, session: u64, held: &crate::engine::Held, flow: NewFlow, started: Instant) -> Option<Option<u64>> {
+    let fault = &held.fault;
+    let record = |outcome: &str, reason: Option<&str>| shared.record(session, NewFlow { outcome: outcome.into(), reason: reason.map(Into::into), ..flow.clone() }, started);
+    if fault.refuse.is_some() {
+        record("failed:refuse", None);
+        return None;
+    }
+    let Some(_place) = crate::unread::Place::take(&shared.held) else {
+        record("failed:refuse", Some("too many connections are held at once, so this one is closed"));
+        return None;
+    };
+    let still = || shared.still_holds(session, held.arm);
+    if let Some(ms) = fault.delay_ms {
+        if crate::unread::hold(io, head, Duration::from_millis(ms), still).await {
+            return Some(record("tunnelled", None));
+        }
+        record("abandoned", Some("the app left, or the fault was undone, while it was held: nothing of it went on"));
+    } else {
+        record("failed:hang", None);
+        crate::unread::hold(io, head, crate::unread::LONGEST, still).await;
+    }
+    None
 }
 
 /// A connection to `host`, resolved once. Only a checked address is dialled. An error is why it was refused, or None: nobody answered there.
@@ -943,6 +1031,7 @@ async fn handle(req: Request, host: String, port: u16, at: Option<String>, share
     };
     let real = Destination { https: true, host: host.clone(), port }.to_string();
     let flow = |status: Option<u16>, outcome: &str, rule: Option<&str>| NewFlow {
+        unread: false,
         arm,
         host: host.clone(),
         port: (port != 443).then_some(port),

@@ -982,7 +982,8 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             if agent && engine.arm_of(id).is_some_and(|a| arm.is_none_or(|n| n == a)) && let Some((false, by)) = engine.whose(id) {
                 return problem(StatusCode::CONFLICT, not_an_agents(&format!("rule {id}"), by, &format!("--session {name} disarm {id}"), engine.if_undone()));
             }
-            let note = engine.if_undone();
+            // Undoing a fault for unread connections passes nothing on: what it held is closed.
+            let note = engine.if_undone().filter(|_| !engine.is_unread(id));
             // Looked at and removed under one lock: two that each saw the other's rule can't both undo theirs.
             if query_param(&query, "if_safe").is_some() && engine.arm_of(id).is_some_and(|a| arm.is_none_or(|n| n == a)) && let Some(why) = note {
                 return problem(StatusCode::CONFLICT, why);

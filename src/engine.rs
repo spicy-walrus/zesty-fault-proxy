@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, Between, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, WriteAllowance, climbs, host_matches,
+    Action, Between, BodyCheck, Count, Destination, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Unread, WriteAllowance, climbs, host_matches,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -205,6 +205,56 @@ impl Window {
             Some((from, _)) => (at < from && self.place > 0).then_some(Skip::NotNow),
         }
     }
+}
+
+/// A fault for unread connections, as armed.
+#[derive(Debug, Clone)]
+struct Wire {
+    id: String,
+    arm: u64,
+    unread: Unread,
+    window: Option<Window>,
+    matches: u64,
+    hits: u64,
+    by: Option<String>,
+    agent: bool,
+}
+
+impl Wire {
+    fn skip(&self, now: Instant) -> Option<Skip> {
+        let l = &self.unread.limits;
+        if let Some(skip) = self.window.as_ref().and_then(|w| w.at(now)) {
+            Some(skip)
+        } else if l.times.is_some_and(|t| self.hits >= t) {
+            Some(Skip::UsedUp)
+        } else {
+            (self.matches < l.after).then_some(Skip::After)
+        }
+    }
+}
+
+/// What to do with an unread connection.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub id: String,
+    pub arm: u64,
+    pub fault: Unread,
+}
+
+/// A fault for unread connections and where it stands.
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
+pub struct UnreadStatus {
+    pub id: String,
+    pub arm: u64,
+    pub fault: Unread,
+    pub matches: u64,
+    pub hits: u64,
+    /// What it does to the next connection, and that zesty can't see what it breaks.
+    pub says: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
 }
 
 /// The phases of a session: at most one such plan.
@@ -547,6 +597,7 @@ pub struct Engine {
     pub(crate) recording: Option<crate::runs::Recording>,
     rules: Vec<Armed>,
     plan: Option<Plan>,
+    wires: Vec<Wire>,
     targets: Vec<String>,
     allow_writes: Vec<(WriteAllowance, PathPattern)>,
     /// Each expectation with its count, kept as requests are decided (never recounted from the history, which
@@ -739,6 +790,7 @@ impl Engine {
             recording: None,
             rules: Vec::new(),
             plan: None,
+            wires: Vec::new(),
             targets: doc.targets.clone(),
             allow_writes: Vec::new(),
             expectations: Vec::new(),
@@ -830,9 +882,20 @@ impl Engine {
 
     /// Arm a document's phases, rules and expectations, all or nothing. Its phases' rules go before its own. A session takes
     /// one set of phases. Returns the rule ids.
-    pub fn arm_document(&mut self, doc: Document, now: Instant) -> Result<Vec<String>, String> {
+    pub fn arm_document(&mut self, mut doc: Document, now: Instant) -> Result<Vec<String>, String> {
+        let unread = std::mem::take(&mut doc.unread);
+        let taken = doc.all_rules().filter_map(|r| r.id.clone()).collect::<Vec<_>>();
+        for u in unread.iter().chain(doc.phases.iter().flat_map(|p| &p.unread)) {
+            if let Some(id) = &u.id
+                && (self.rules.iter().any(|r| &r.id == id) || self.wires.iter().any(|w| &w.id == id) || taken.contains(id))
+            {
+                return Err(format!("a rule with id {id} is already armed: disarm it first, or choose another id"));
+            }
+        }
         if doc.phases.is_empty() {
-            return self.arm_all(doc.rules, doc.expect, now);
+            let mut ids = self.arm_all(doc.rules, doc.expect, now)?;
+            ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None)));
+            return Ok(ids);
         }
         if self.plan.is_some() {
             return Err("this session has phases already, and takes one set: disarm all its rules first, or make another session".into());
@@ -840,6 +903,7 @@ impl Engine {
         let plan = Plan::new(&doc.phases, doc.start_on.as_ref())?;
         let windows = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.rules.iter().map(move |_| Some(w.clone())));
         let windows: Vec<Option<Window>> = windows.collect();
+        let of_wires: Vec<(Unread, Window)> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.unread.iter().map(move |u| (u.clone(), w.clone()))).collect();
         let of_phases: Vec<Window> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.expect.iter().map(move |_| w.clone())).collect();
         let (mut rules, mut expect) = (Vec::new(), doc.expect);
         for phase in doc.phases {
@@ -856,9 +920,93 @@ impl Engine {
         for (armed, window) in self.rules[before..].iter_mut().zip(windows) {
             armed.window = window;
         }
+        let mut ids = ids;
+        ids.extend(of_wires.into_iter().map(|(u, w)| self.arm_wire(u, Some(w))));
+        ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None)));
         self.plan = Some(plan);
         self.list_changed();
         Ok(ids)
+    }
+
+    fn arm_wire(&mut self, unread: Unread, window: Option<Window>) -> String {
+        let id = unread.id.clone().unwrap_or_else(|| (1..).map(|n| format!("u{n}")).find(|id| !self.wires.iter().any(|w| &w.id == id) && !self.rules.iter().any(|r| &r.id == id)).unwrap_or_default());
+        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, window, matches: 0, hits: 0, by: None, agent: false });
+        self.list_changed();
+        id
+    }
+
+    /// Whether `id` is a fault for unread connections.
+    pub fn is_unread(&self, id: &str) -> bool {
+        self.wires.iter().any(|w| w.id == id)
+    }
+
+    /// What an unread connection to `names` (the best first) on `port`, begun at `now`, meets: the first fault that is for one
+    /// of them. It counts the connection, and starts the phases' clock if a fault of a phase names its host.
+    pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant) -> Option<Held> {
+        if self.before_reset(now) {
+            return None;
+        }
+        let meant = |u: &Unread| names.iter().any(|name| u.is_for(name, port));
+        if let Some(plan) = &mut self.plan
+            && run_of(&plan.clock).began.is_none()
+        {
+            let named = self.wires.iter().any(|w| w.window.is_some() && meant(&w.unread));
+            let starts = plan.start_on.as_ref().map_or(named, |(m, _)| {
+                let only_host = Match { host: m.host.clone(), ..Default::default() } == *m;
+                only_host && m.host.as_deref().is_some_and(|h| names.iter().any(|name| host_matches(h, name)))
+            });
+            if starts {
+                run_of(&plan.clock).began = Some(now);
+            }
+        }
+        for i in 0..self.wires.len() {
+            let w = &self.wires[i];
+            if !meant(&w.unread) {
+                continue;
+            }
+            let probability = w.unread.limits.probability;
+            match w.skip(now) {
+                Some(Skip::NotNow | Skip::Expired | Skip::UsedUp) => continue,
+                after => {
+                    self.wires[i].matches += 1;
+                    self.rules_rev = crate::flows::next_change();
+                    if after.is_some() {
+                        continue;
+                    }
+                }
+            }
+            if let Some(p) = probability
+                && self.rng.next_f64() >= p
+            {
+                continue;
+            }
+            let w = &mut self.wires[i];
+            w.hits += 1;
+            return Some(Held { id: w.id.clone(), arm: w.arm, fault: w.unread.clone() });
+        }
+        None
+    }
+
+    /// Whether the fault of arming `arm` still holds: not undone, and its phase not over.
+    pub fn still_holds(&self, arm: u64, now: Instant) -> bool {
+        self.wires.iter().any(|w| w.arm == arm && w.window.as_ref().is_none_or(|x| x.at(now).is_none()))
+    }
+
+    /// The faults for unread connections, in the order they are tried.
+    pub fn unread(&self) -> Vec<UnreadStatus> {
+        let status = |w: &Wire| {
+            let u = &w.unread;
+            let what = match (u.refuse, u.hang, u.delay_ms) {
+                (Some(_), ..) => "is closed before anything goes on".to_string(),
+                (_, Some(_), _) => "is held, and never connected".to_string(),
+                (.., Some(ms)) => format!("is connected {} s late", ms as f64 / 1000.0),
+                _ => String::new(),
+            };
+            let phase = w.window.as_ref().map_or(String::new(), |x| format!("In phase {}: ", x.name));
+            let says = format!("{phase}A new connection to {} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.", crate::log::tame(&u.host));
+            UnreadStatus { id: w.id.clone(), arm: w.arm, fault: u.clone(), matches: w.matches, hits: w.hits, says, by: w.by.clone(), agent: w.agent }
+        };
+        self.wires.iter().map(status).collect()
     }
 
     /// Where its phases stand at `now`, if it has any.
@@ -974,9 +1122,10 @@ impl Engine {
 
     pub fn disarm(&mut self, id: &str) -> bool {
         self.snapshot_rules(true, Some(id));
-        let before = self.rules.len();
+        let before = (self.rules.len(), self.wires.len());
         self.rules.retain(|r| r.id != id);
-        let gone = self.rules.len() != before;
+        self.wires.retain(|w| w.id != id);
+        let gone = (self.rules.len(), self.wires.len()) != before;
         if gone {
             self.list_changed();
         }
@@ -1014,13 +1163,13 @@ impl Engine {
 
     /// The arming token of armed rule `id`.
     pub fn arm_of(&self, id: &str) -> Option<u64> {
-        self.rules.iter().find(|r| r.id == id).map(|r| r.arm)
+        self.rules.iter().find(|r| r.id == id).map(|r| r.arm).or_else(|| self.wires.iter().find(|w| w.id == id).map(|w| w.arm))
     }
 
     /// For an `agent` only what agents armed.
     pub fn disarm_all(&mut self, agent: bool) {
         if agent {
-            let theirs: Vec<String> = self.rules.iter().filter(|r| r.agent).map(|r| r.id.clone()).collect();
+            let theirs: Vec<String> = self.rules.iter().filter(|r| r.agent).map(|r| r.id.clone()).chain(self.wires.iter().filter(|w| w.agent).map(|w| w.id.clone())).collect();
             if self.plan.as_ref().is_some_and(|p| p.agent) {
                 self.plan = None;
                 self.expectations.retain(|x| x.window.is_none() || !x.agent);
@@ -1028,10 +1177,11 @@ impl Engine {
             return theirs.iter().for_each(|id| { self.disarm(id); });
         }
         self.snapshot_rules(true, None);
-        if !self.rules.is_empty() || self.plan.is_some() {
+        if !self.rules.is_empty() || !self.wires.is_empty() || self.plan.is_some() {
             self.list_changed();
         }
         self.rules.clear();
+        self.wires.clear();
         self.plan = None;
         self.expectations.retain(|x| x.window.is_none());
     }
@@ -1136,6 +1286,9 @@ impl Engine {
         for r in self.rules.iter_mut().filter(|r| ids.contains(&r.id)) {
             (r.by, r.agent) = (by.map(str::to_string), agent);
         }
+        for w in self.wires.iter_mut().filter(|w| ids.contains(&w.id)) {
+            (w.by, w.agent) = (by.map(str::to_string), agent);
+        }
         self.expectations.iter_mut().rev().take(checks).for_each(|x| x.agent = agent);
     }
 
@@ -1148,7 +1301,7 @@ impl Engine {
 
     /// Whether an agent armed rule `id`, and who, as they say. None: there is none.
     pub fn whose(&self, id: &str) -> Option<(bool, Option<&str>)> {
-        self.rules.iter().find(|r| r.id == id).map(|r| (r.agent, r.by.as_deref()))
+        self.rules.iter().find(|r| r.id == id).map(|r| (r.agent, r.by.as_deref())).or_else(|| self.wires.iter().find(|w| w.id == id).map(|w| (w.agent, w.by.as_deref())))
     }
 
     /// The rules as armed, with where each stands.
@@ -1775,6 +1928,9 @@ impl Engine {
             r.hits = 0;
             r.waiting = 0;
             r.armed_at = now;
+        }
+        for w in &mut self.wires {
+            (w.matches, w.hits) = (0, 0);
         }
         for x in &mut self.expectations {
             x.count = 0;

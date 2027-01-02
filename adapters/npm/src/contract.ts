@@ -410,6 +410,10 @@ export interface Flow {
    */
   phase?: string;
   /**
+   * A fault met this connection, which nobody reads.
+   */
+  unread?: boolean;
+  /**
    * The server a rule sent this to instead of `host` (`forward.to`).
    */
   to?: string;

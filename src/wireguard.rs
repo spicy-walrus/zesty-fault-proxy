@@ -778,7 +778,7 @@ where
         };
         host = Some(known);
     }
-    let tunnel = Tunnel { host: host.clone().unwrap_or_else(|| dst.ip().to_string()), connect: host, plain: false, port, started };
+    let tunnel = Tunnel { host: host.clone().unwrap_or_else(|| dst.ip().to_string()), connect: host, plain: false, port, started, met: None };
     tunnel.route(phone, head, Some(dst), shared, client, visit).await
 }
 

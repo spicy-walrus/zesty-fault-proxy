@@ -300,3 +300,8 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 162. Where a session lets writes through, `lint` and arming name the phases that hold one back only for a while, and an agent arms or restarts phases only where a person lets agents let writes through.
 163. A flow, its HAR entry, the session, its summary and its end name the phase.
 164. A wait between two ends stays between them, and is the same again for the same seed, rule and count of its requests.
+
+## Hosts that aren't read
+
+167. An unread connection that is refused or hung never reaches its server, also after the fault is undone; one that is delayed goes on only if the app and the fault are still there.
+168. By an address, the name in the TLS hello says which fault it meets; a host that is read takes none.

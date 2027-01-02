@@ -99,6 +99,10 @@
             ],
             "description": "The phase of the session's rules that it began in."
           },
+          "unread": {
+            "type": "boolean",
+            "description": "A fault met this connection, which nobody reads."
+          },
           "to": {
             "type": [
               "string"
@@ -3340,6 +3344,10 @@
               "string"
             ],
             "description": "The phase of the session's rules that it began in."
+          },
+          "unread": {
+            "type": "boolean",
+            "description": "A fault met this connection, which nobody reads."
           },
           "to": {
             "type": [

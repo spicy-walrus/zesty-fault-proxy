@@ -251,6 +251,35 @@ phases:
   first request, says each phase, and ends the session after the last. Its exit code says whether the expectations held. Stopped with Ctrl+C, it leaves the session as it is.
 - An agent ends or restarts only phases that an agent armed. It arms, ends or restarts them in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
 
+## Hosts that aren't read
+
+A connection to a host that is no target goes on unread. `unread`, beside `rules`, makes a fault of it. zesty sees no request there: it can't see what it breaks.
+
+```yaml
+version: 1
+targets: [api.example.com]
+unread:
+  - { host: api.pay.example, refuse: true }        # the payment provider is down
+  - { host: "*.stats.example", hang: true }        # analytics hangs
+  - { host: cdn.example.net, delay_ms: 3000 }      # the CDN is slow to answer
+```
+
+| Fault | The app sees |
+|---|---|
+| `refuse: true` | Through a proxy setting a 502 to its `CONNECT`, where that names the host; else, and over WireGuard, its connection closes |
+| `hang: true` | No connection, until it gives up, at most 10 minutes. The server is never called |
+| `delay_ms` | A connection that begins that late |
+
+- **Only new connections meet them.** One that is open is left alone, so an app that holds one notices nothing until it opens another.
+- **Nothing goes on that was held,** not later either: when the app leaves, when the fault is undone or its phase ends, the connection is closed. That makes these three unable to send a write twice.
+  A held app that sends more than 64 KB is closed, and while 256 connections are held at once, one more is closed.
+- `host` is a name, `*.` and a name, an address, or `*` for every host that isn't read; `port` narrows it. The first that fits wins. A host in `targets` is refused here.
+  `limits` are `times`, `after` and `probability`, and count connections.
+- The name is the one the app asked for: the `CONNECT` line, or over WireGuard the name it looked up. Else the one in its TLS hello. With an encrypted hello (ECH) that one is a cover name.
+- **It protects nothing:** writes to these hosts go through, as they do without it.
+- `unread` also stands in a phase. A connection starts the phases' clock if a phase has a fault for its host, or `start_on` is a `host` alone that fits.
+- A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, or `abandoned` for one that was held and closed. `DELETE .../rules/{id}` undoes one.
+
 ## Expectations
 
 ```yaml

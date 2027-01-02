@@ -321,7 +321,7 @@ impl Sessions {
             Some(s) => {
                 s.used(started);
                 // A connection that nobody read is no request of a phase.
-                let phase = flow.method.as_ref().and_then(|_| s.engine.phase_at(started)).map(str::to_string);
+                let phase = (flow.method.is_some() || flow.unread).then(|| s.engine.phase_at(started)).flatten().map(str::to_string);
                 let id = s.flows.record(flow, started);
                 if let Some(phase) = phase {
                     s.flows.set_phase(id, phase);
