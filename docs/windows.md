@@ -7,7 +7,7 @@
 From 0.7.2 on, each release has a `…-x86_64-pc-windows-msvc.zip` among [its files](https://github.com/spicy-walrus/zesty-fault-proxy/releases). In PowerShell:
 
 ```powershell
-$v = "v0.7.2"
+$v = "v0.7.3"
 $n = "zesty-fault-proxy-$v-x86_64-pc-windows-msvc"
 $u = "https://github.com/spicy-walrus/zesty-fault-proxy/releases/download/$v/$n.zip"
 curl.exe -fsSLO $u -O "$u.sha256"
@@ -89,7 +89,7 @@ The Linux program also runs in WSL 2, on a PC with an Intel or AMD processor. cu
 It needs Ubuntu 24.04 or newer: `wsl --install -d Ubuntu-24.04` in PowerShell, if you have none; where WSL itself is missing, Windows wants an administrator for that. Then, in Ubuntu:
 
 ```sh
-v=v0.7.2; n=zesty-fault-proxy-$v-x86_64-unknown-linux-gnu
+v=v0.7.3; n=zesty-fault-proxy-$v-x86_64-unknown-linux-gnu
 u=https://github.com/spicy-walrus/zesty-fault-proxy/releases/download/$v/$n.tar.gz
 cd "$(mktemp -d)" && curl -fsSLO $u -O $u.sha256 && sha256sum -c $n.tar.gz.sha256 && tar -xzf $n.tar.gz
 sudo install $n/zesty-fault-proxy /usr/local/bin/
