@@ -8285,3 +8285,408 @@ async fn next_ends_a_phase_and_a_wait_names_one_and_an_agent_moves_only_an_agent
     let moved = h.control.ok("POST", "/v1/sessions/lane/phase/next?agent=1", None).await.unwrap();
     assert_eq!(moved["phases"]["phase"], "only", "its own, whose clock it starts: {moved}");
 }
+
+/// A server that nobody reads: it counts who connects and what arrives, and says `ok`.
+async fn counting() -> (u16, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (connections, bytes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (c, b) = (connections.clone(), bytes.clone());
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            c.fetch_add(1, Ordering::SeqCst);
+            let b = b.clone();
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                while let Ok(n @ 1..) = sock.read(&mut buf).await {
+                    b.fetch_add(n, Ordering::SeqCst);
+                    let _ = sock.write_all(b"ok").await;
+                }
+            });
+        }
+    });
+    (port, connections, bytes)
+}
+
+/// A CONNECT to `to`, then `send`: what the proxy answered it, and the tunnel.
+async fn tunnel(h: &Harness, to: &str, send: &[u8]) -> (String, tokio::net::TcpStream) {
+    let mut sock = tokio::net::TcpStream::connect(h.proxy).await.unwrap();
+    sock.write_all(format!("CONNECT {to} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+    let mut answer = vec![0; 512];
+    let n = sock.read(&mut answer).await.unwrap();
+    sock.write_all(send).await.unwrap();
+    (String::from_utf8_lossy(&answer[..n]).into_owned(), sock)
+}
+
+/// What the tunnel says next: None while it says nothing and stays open.
+async fn next(sock: &mut tokio::net::TcpStream, wait: u64) -> Option<String> {
+    let mut buf = [0; 64];
+    tokio::time::timeout(Duration::from_millis(wait), sock.read(&mut buf)).await.ok().map(|n| String::from_utf8_lossy(&buf[..n.unwrap_or(0)]).into_owned())
+}
+
+async fn unread_outcomes(h: &Harness) -> Vec<String> {
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+    flows["flows"].as_array().unwrap().iter().rev().filter(|f| f["unread"] == true).map(|f| f["outcome"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn an_unread_connection_that_is_refused_or_hung_never_reaches_its_server_not_even_after_the_fault_is_undone() {
+    let (port, connections, bytes) = counting().await;
+    let h = harness("version: 1\nunread:\n  - { id: no, host: localhost, port: 1, refuse: true }\n", true).await;
+    let (answer, _sock) = tunnel(&h, "localhost:1", b"").await;
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    h.control.ok("DELETE", "/v1/sessions/default/rules/no", None).await.unwrap();
+    let doc = format!("version: 1\nunread:\n  - {{ id: held, host: localhost, port: {port}, hang: true }}\n");
+    h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&doc)).await.unwrap();
+    let (answer, mut sock) = tunnel(&h, &format!("localhost:{port}"), b"POST /pay").await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(next(&mut sock, 500).await, None, "held");
+    let undone = h.control.ok("DELETE", "/v1/sessions/default/rules/held", None).await.unwrap();
+    assert!(undone.get("note").is_none(), "nothing is passed on by undoing it: {undone}");
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "closed");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (0, 0));
+    assert_eq!(unread_outcomes(&h).await, ["failed:refuse", "failed:hang"]);
+}
+
+#[tokio::test]
+async fn a_delayed_connection_goes_on_only_if_the_app_and_the_fault_are_still_there() {
+    let (port, connections, bytes) = counting().await;
+    let h = harness(&format!("version: 1\nunread:\n  - {{ id: late, host: localhost, port: {port}, delay_ms: 600 }}\n"), true).await;
+    let to = format!("localhost:{port}");
+    // The app leaves while it is held, with its bytes already here.
+    let (_, sock) = tunnel(&h, &to, b"POST /pay").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(sock);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (0, 0), "nothing arrives late");
+    // One that sends more than a held connection keeps is closed, and none of it goes on.
+    let (_, mut sock) = tunnel(&h, &to, &vec![b'x'; 100_000]).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(next(&mut sock, 100).await.is_some_and(|said| said.is_empty()), "closed");
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (0, 0), "nothing of it");
+    // One that stays gets there, late, with all it sent.
+    let began = Instant::now();
+    let (_, mut sock) = tunnel(&h, &to, b"POST /pay").await;
+    assert_eq!(next(&mut sock, 3000).await.as_deref(), Some("ok"));
+    assert!(began.elapsed() >= Duration::from_millis(600) && bytes.load(Ordering::SeqCst) == 9);
+    // Undone while it is held: closed, and nothing arrives.
+    let (_, mut sock) = tunnel(&h, &to, b"POST /pay").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.control.ok("DELETE", "/v1/sessions/default/rules/late", None).await.unwrap();
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "closed");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!((connections.load(Ordering::SeqCst), bytes.load(Ordering::SeqCst)), (1, 9));
+    let outcomes = unread_outcomes(&h).await;
+    assert!(outcomes.len() == 4 && outcomes[0] == "abandoned" && outcomes[1] == "abandoned" && outcomes[2].starts_with("tunnelled") && outcomes[3] == "abandoned", "{outcomes:?}");
+}
+
+#[tokio::test]
+async fn by_an_address_the_name_in_the_hello_counts_and_nothing_of_it_goes_on() {
+    let (port, connections, _) = counting().await;
+    let h = harness("version: 1\nunread: [{ host: pay.test, refuse: true }]\n", true).await;
+    let (answer, mut sock) = tunnel(&h, &format!("127.0.0.1:{port}"), &hello("pay.test")).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "closed");
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+    let (_, mut sock) = tunnel(&h, &format!("127.0.0.1:{port}"), &hello("other.test")).await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"), "another name goes through");
+}
+
+/// A TLS ClientHello that names `host`, as rustls writes it.
+fn hello(host: &str) -> Vec<u8> {
+    let roots = tokio_rustls::rustls::RootCertStore::empty();
+    let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider())).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+    let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.to_string()).unwrap();
+    let mut client = tokio_rustls::rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+    let mut out = Vec::new();
+    client.write_tls(&mut out).unwrap();
+    out
+}
+
+/// The trial that this half is guarded for, as it was first seen without zesty: the answer to a POST on a kept connection is lost, and
+/// curl sends it again by itself, as Chrome does. The server gets it twice and the app is told that it worked.
+#[tokio::test]
+async fn a_cut_of_an_unread_connection_makes_curl_send_a_post_twice_and_arming_it_says_so() {
+    const ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let paid = Arc::new(AtomicUsize::new(0));
+    let count = paid.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let count = count.clone();
+            tokio::spawn(async move {
+                // One answer for each whole request, however it arrives.
+                let (mut buf, mut seen) = ([0; 4096], Vec::new());
+                while let Ok(n @ 1..) = sock.read(&mut buf).await {
+                    seen.extend_from_slice(&buf[..n]);
+                    while let Some(head) = seen.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4) {
+                        let text = String::from_utf8_lossy(&seen[..head]).into_owned();
+                        let body: usize = text.lines().find_map(|l| l.strip_prefix("Content-Length: ")).map_or(0, |n| n.trim().parse().unwrap());
+                        if seen.len() < head + body {
+                            break;
+                        }
+                        seen.drain(..head + body);
+                        count.fetch_add(usize::from(text.starts_with("POST /two")), Ordering::SeqCst);
+                        let _ = sock.write_all(ANSWER.as_bytes()).await;
+                    }
+                }
+            });
+        }
+    });
+    let h = harness("version: 1\n", true).await;
+    let doc = format!("version: 1\nunread: [{{ id: cut, host: localhost, port: {port}, cut: {{ after_bytes: {} }} }}]\n", ANSWER.len());
+    let armed = h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&doc)).await.unwrap();
+    assert!(armed["warnings"].to_string().contains("reach the server twice"), "{armed}");
+    let (proxy, url) = (format!("http://{}", h.proxy), format!("http://localhost:{port}"));
+    let out = tokio::task::spawn_blocking(move || std::process::Command::new("curl").args(["-sS", "-m", "10", "--noproxy", "", "-p", "-x", &proxy, "-d", "x", &format!("{url}/one"), "-d", "x", &format!("{url}/two")]).output().unwrap()).await.unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout) == "okok", "the app is told that all is well: {out:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(paid.load(Ordering::SeqCst), 2, "the server got the second POST twice");
+    // What zesty can say of it: it broke one, and bytes had gone up on it.
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+    let cut: Vec<&serde_json::Value> = flows["flows"].as_array().unwrap().iter().filter(|f| f["outcome"] == "failed:cut").collect();
+    assert_eq!(cut.len(), 1, "{flows}");
+    assert!(cut[0]["passed"]["up_bytes"].as_u64().unwrap() > 0 && cut[0]["passed"]["down_bytes"] == ANSWER.len() as u64, "{flows}");
+}
+
+#[tokio::test]
+async fn an_unread_connection_is_slowed_and_cut_after_a_time() {
+    let (port, _, _) = counting().await;
+    let h = harness(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, throttle: {{ latency_ms: 300, up_kbps: 8 }} }}]\n"), true).await;
+    let to = format!("localhost:{port}");
+    let began = Instant::now();
+    let (_, mut sock) = tunnel(&h, &to, b"").await;
+    // 2000 bytes at 1000 a second, after the wait.
+    sock.write_all(&[b'x'; 2000]).await.unwrap();
+    assert_eq!(next(&mut sock, 8000).await.as_deref(), Some("ok"));
+    assert!(began.elapsed() >= Duration::from_millis(2000), "{:?}", began.elapsed());
+    h.control.ok("DELETE", "/v1/sessions/default/rules", None).await.unwrap();
+    h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, cut: {{ after_ms: 600 }} }}]\n"))).await.unwrap();
+    let (_, mut sock) = tunnel(&h, &to, b"hello").await;
+    let began = Instant::now();
+    assert_eq!(next(&mut sock, 3000).await.as_deref(), Some("ok"));
+    assert_eq!(next(&mut sock, 3000).await.as_deref(), Some(""), "cut");
+    assert!(began.elapsed() >= Duration::from_millis(400), "{:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn an_agent_breaks_no_unread_connection_unless_a_person_lets_it() {
+    let (port, _, _) = counting().await;
+    let h = harness("version: 1\n", true).await;
+    let settings = h.home.path().join("settings");
+    let cut = format!("version: 1\nunread: [{{ id: c, host: localhost, port: {port}, cut: {{ after_bytes: 0 }} }}]\n");
+    for doc in [cut.as_str(), "version: 1\nunread: [{ host: localhost, port: 1, throttle: { latency_ms: 5 } }]\n", "version: 1\nunread: [{ host: \"*\", refuse: true }]\n", "version: 1\ndns: [{ name: \"*\", answer: none }]\n"] {
+        let (status, no) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some(doc)).await.unwrap();
+        assert_eq!(status, 409, "{doc}: {no}");
+    }
+    // What passes nothing on is free.
+    let (status, ok) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some("version: 1\nunread: [{ id: r, host: localhost, port: 1, refuse: true }]\n")).await.unwrap();
+    assert_eq!(status, 201, "{ok}");
+    fault_proxy::agents::May::SlowPhones.set(&settings, true).unwrap();
+    let (status, ok) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some(&cut)).await.unwrap();
+    assert_eq!(status, 201, "{ok}");
+    let to = format!("localhost:{port}");
+    let (_, mut sock) = tunnel(&h, &to, b"hello").await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "cut");
+    // The leave is gone: what an agent armed breaks nothing any more.
+    fault_proxy::agents::May::SlowPhones.set(&settings, false).unwrap();
+    let (_, mut sock) = tunnel(&h, &to, b"hello").await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"));
+    assert_eq!(next(&mut sock, 300).await, None, "and stays open");
+}
+
+#[tokio::test]
+async fn what_is_armed_on_unread_connections_shows_wherever_rules_do_and_a_verdict_says_that_one_was_broken() {
+    let (port, _, _) = counting().await;
+    let h = harness("version: 1\n", true).await;
+    let doc = format!("version: 1\nunread: [{{ id: c, host: localhost, port: {port}, cut: {{ after_bytes: 0 }} }}]\nexpect: [{{ name: none, match: {{ path: /x }}, count: 0 }}]\n");
+    h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&doc)).await.unwrap();
+    assert!(!h.control.ok("POST", "/v1/sessions/default/verify", None).await.unwrap()["unchecked"].as_str().unwrap().contains("slowed or cut"));
+    let (_, mut sock) = tunnel(&h, &format!("localhost:{port}"), b"hello").await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "cut");
+    for path in ["/v1/sessions/default", "/v1/sessions/default/rules", "/v1/sessions/default/summary"] {
+        let told = h.control.ok("GET", path, None).await.unwrap();
+        assert!(told["unread"][0]["id"] == "c" && told["unread"][0]["says"].as_str().unwrap().contains("can't see what it breaks") && told["unread"][0]["hits"] == 1, "{path}: {told}");
+    }
+    let listed = h.control.ok("GET", "/v1/sessions", None).await.unwrap();
+    assert_eq!(listed["sessions"][0]["unread_faults"], 1, "{listed}");
+    let mut agent = Agent::new(&h).await;
+    for tool in ["rule_list", "status"] {
+        let told = agent.call(tool, serde_json::json!({})).await.unwrap().to_string();
+        assert!(told.contains("can't see what it breaks"), "{tool}: {told}");
+    }
+    let verdict = h.control.ok("POST", "/v1/sessions/default/verify", None).await.unwrap();
+    assert!(verdict["unchecked"].as_str().unwrap().contains("slowed or cut 1 connection that zesty can't read"), "{verdict}");
+    h.control.ok("POST", "/v1/sessions", Some(r#"{"name": "lane", "document": "version: 1\nunread: [{ host: a.test, refuse: true }]\n"}"#)).await.unwrap();
+    let ended = h.control.ok("DELETE", "/v1/sessions/lane", None).await.unwrap();
+    assert_eq!(ended["unread"][0]["fault"]["host"], "a.test", "{ended}");
+}
+
+// --- What the second reader of the unread faults found, and the table it asked for ---
+
+/// A server that speaks first: it greets with `greeting` bytes, then answers each read with `ok`.
+async fn greeting(greeting: usize) -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = connections.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                if sock.write_all(&vec![b'h'; greeting]).await.is_err() {
+                    return;
+                }
+                while let Ok(1..) = sock.read(&mut buf).await {
+                    let _ = sock.write_all(b"ok").await;
+                }
+            });
+        }
+    });
+    (port, connections)
+}
+
+/// All that comes until the tunnel closes or says nothing for `quiet` ms, and whether it closed.
+async fn all_of(sock: &mut tokio::net::TcpStream, quiet: u64) -> (usize, bool) {
+    let (mut got, mut buf) = (0, [0; 4096]);
+    loop {
+        match tokio::time::timeout(Duration::from_millis(quiet), sock.read(&mut buf)).await {
+            Err(_) => return (got, false),
+            Ok(Ok(0) | Err(_)) => return (got, true),
+            Ok(Ok(n)) => got += n,
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_fault_meets_who_speaks_first_who_is_silent_who_leaves_and_who_comes_back() {
+    // 8 kbit/s is 1000 bytes a second.
+    for (fault, name) in [("refuse: true", "refuse"), ("hang: true", "hang"), ("delay_ms: 400", "delay"), ("throttle: { up_kbps: 8, down_kbps: 8 }", "throttle"), ("cut: { after_bytes: 100 }", "cut by bytes"), ("cut: { after_ms: 700 }", "cut by time")] {
+        let (port, connections) = greeting(1000).await;
+        let h = harness(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, {fault} }}]\n"), true).await;
+        let to = format!("localhost:{port}");
+        // The client is silent: the server speaks first.
+        let began = Instant::now();
+        let (answer, mut sock) = tunnel(&h, &to, b"").await;
+        let (got, closed) = all_of(&mut sock, 1500).await;
+        let took = began.elapsed();
+        match name {
+            "refuse" => assert!(answer.starts_with("HTTP/1.1 502") && connections.load(Ordering::SeqCst) == 0, "{name}: {answer}"),
+            "hang" => assert!(got == 0 && !closed && connections.load(Ordering::SeqCst) == 0, "{name}: {got} {closed}"),
+            "delay" => assert!(got == 1000 && !closed && took >= Duration::from_millis(400), "{name}: {got} {took:?}"),
+            "throttle" => assert!(got == 1000 && took >= Duration::from_millis(900 + 1500), "{name}: a greeting is paced too: {got} {took:?}"),
+            "cut by bytes" => assert!(got == 100 && closed, "{name}: a greeting is cut too: {got} {closed}"),
+            _ => assert!(got == 1000 && closed && took < Duration::from_millis(1400), "{name}: {got} {closed} {took:?}"),
+        }
+        // Who leaves at once, having said something, reaches nothing later, where it was held.
+        let before = connections.load(Ordering::SeqCst);
+        let (_, sock) = tunnel(&h, &to, b"pay").await;
+        drop(sock);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        if ["refuse", "hang", "delay"].contains(&name) {
+            assert_eq!(connections.load(Ordering::SeqCst), before, "{name}: nothing of it went on");
+        }
+        // One that rests and then speaks meets the fault as one that speaks at once: a rest earns nothing.
+        if name == "throttle" {
+            let (_, mut sock) = tunnel(&h, &to, b"").await;
+            assert_eq!(all_of(&mut sock, 1500).await.0, 1000);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let began = Instant::now();
+            sock.write_all(&[b'x'; 2000]).await.unwrap();
+            // The server answers what it reads: once for the first few bytes, and again when the rest is through.
+            for _ in 0..2 {
+                assert_eq!(next(&mut sock, 8000).await.as_deref(), Some("ok"));
+            }
+            assert!(began.elapsed() >= Duration::from_millis(1800), "{name}: {:?}", began.elapsed());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_silent_connection_to_an_address_gets_the_server_that_speaks_first_and_ends_when_the_app_leaves() {
+    let (port, connections) = greeting(3).await;
+    // A fault for another host altogether: it must change nothing here.
+    let h = harness("version: 1\nunread: [{ host: other.test, refuse: true }]\n", true).await;
+    let (_, mut sock) = tunnel(&h, &format!("127.0.0.1:{port}"), b"").await;
+    assert_eq!(all_of(&mut sock, 3000).await, (3, false));
+    drop(sock);
+    let (_, sock) = tunnel(&h, &format!("127.0.0.1:{port}"), b"").await;
+    drop(sock);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!((h.shared.open_connections(), connections.load(Ordering::SeqCst) <= 2), (0, true), "neither goes round and round");
+}
+
+#[tokio::test]
+async fn faults_made_with_a_session_are_the_agents_and_wide_wildcards_need_a_persons_leave() {
+    let (port, _) = greeting(2).await;
+    let h = harness("version: 1\n", true).await;
+    let settings = h.home.path().join("settings");
+    fault_proxy::agents::May::SlowPhones.set(&settings, true).unwrap();
+    let made = |name: &str, unread: String| serde_json::json!({"name": name, "client": {"port": 0}, "document": format!("version: 1\n{unread}\n")}).to_string();
+    let (status, ok) = h.control.call("POST", "/v1/sessions?agent=1", Some(&made("mine", format!("unread: [{{ id: c, host: localhost, port: {port}, cut: {{ after_bytes: 0 }} }}]\ndns: [{{ id: d, name: a.test, answer: refused }}]")))).await.unwrap();
+    assert_eq!(status, 201, "{ok}");
+    let told = h.control.ok("GET", "/v1/sessions/mine", None).await.unwrap();
+    assert!(told["unread"].as_array().unwrap().iter().all(|u| u["agent"] == true), "{told}");
+    fault_proxy::agents::May::SlowPhones.set(&settings, false).unwrap();
+    for (n, unread) in ["unread: [{ host: \"*.com\", hang: true }]", "unread: [{ host: \"*.nz\", refuse: true }]", "unread: [{ host: \"*.co.nz\", refuse: true }]", "dns: [{ name: \"*.com.au\", answer: none }]", "dns: [{ name: \"*.test\", answer: none }]"].into_iter().enumerate() {
+        let (status, no) = h.control.call("POST", "/v1/sessions?agent=1", Some(&made(&format!("wide{n}"), unread.into()))).await.unwrap();
+        assert!(status == 409 && no["detail"].as_str().unwrap().contains("*.shop.example"), "{unread}: {status} {no}");
+    }
+    let (status, ok) = h.control.call("POST", "/v1/sessions?agent=1", Some(&made("named", "unread: [{ host: \"*.shop.test\", refuse: true }]\ndns: [{ name: \"*.shop.co.nz\", answer: none }]".into()))).await.unwrap();
+    assert_eq!(status, 201, "{ok}");
+}
+
+#[tokio::test]
+async fn a_cut_or_slowed_connection_that_ends_another_way_still_says_what_went_up() {
+    let (port, _) = greeting(2).await;
+    let h = harness(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, throttle: {{ up_kbps: 800 }} }}]\n"), true).await;
+    let (_, mut sock) = tunnel(&h, &format!("localhost:{port}"), b"").await;
+    assert_eq!(all_of(&mut sock, 500).await.0, 2);
+    sock.write_all(b"POST /pay").await.unwrap();
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"));
+    // The host becomes a target: the connection is closed under it.
+    h.control.ok("POST", "/v1/sessions/default/targets", Some(r#"{"host": "localhost"}"#)).await.unwrap();
+    assert!(all_of(&mut sock, 2000).await.1);
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+    let row = flows["flows"].as_array().unwrap().iter().find(|f| f["unread"] == true).unwrap().clone();
+    assert_eq!(row["passed"]["up_bytes"], 9, "{flows}");
+}
+
+#[tokio::test]
+async fn one_session_holds_its_share_and_the_next_one_is_told_why_it_was_closed() {
+    let (port, _) = greeting(2).await;
+    let h = harness(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, hang: true }}]\n"), true).await;
+    let mut held = Vec::new();
+    for _ in 0..fault_proxy::unread::MOST_EACH {
+        held.push(tunnel(&h, &format!("localhost:{port}"), b"").await.1);
+    }
+    let (_, mut one_more) = tunnel(&h, &format!("localhost:{port}"), b"").await;
+    assert_eq!(all_of(&mut one_more, 2000).await, (0, true));
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows?limit=1", None).await.unwrap();
+    assert!(flows["flows"][0]["reason"].as_str().unwrap().contains("this session holds 64"), "{flows}");
+}
+
+#[tokio::test]
+async fn a_client_that_knows_nothing_of_these_faults_still_hears_that_they_are_there() {
+    let h = harness("version: 1\nunread: [{ host: a.test, refuse: true }]\n", true).await;
+    let health = h.control.ok("GET", "/v1/health", None).await.unwrap();
+    assert!(["unread", "dns"].iter().all(|f| health["features"].as_array().unwrap().iter().any(|x| x == f)), "{health}");
+    let verdict = h.control.ok("POST", "/v1/sessions/default/verify", None).await.unwrap();
+    assert!(verdict["unchecked"].as_str().unwrap().contains("1 fault on connections or lookups that zesty can't read is armed"), "{verdict}");
+}
+
+#[tokio::test]
+async fn a_held_connection_whose_server_cant_be_reached_has_one_row_that_says_so() {
+    // A port that was just given back: nobody listens there.
+    let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let h = harness(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, delay_ms: 10 }}]\n"), true).await;
+    let (_, mut sock) = tunnel(&h, &format!("localhost:{port}"), b"x").await;
+    assert!(all_of(&mut sock, 3000).await.1);
+    assert_eq!(unread_outcomes(&h).await, ["upstream-error"]);
+}

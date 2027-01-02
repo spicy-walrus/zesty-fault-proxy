@@ -1302,8 +1302,16 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Rules { action: RulesAction::Armed { json } } => {
             let s = Client::from_env(&dir)?.ok("GET", &session, None).await?;
             let rules = client::list(&s, "rules", "which rules are armed")?;
+            // Left out without any.
+            let unread = match s.get("unread") {
+                Some(_) => client::list(&s, "unread", "which unread connections meet a fault")?.as_slice(),
+                None => &[],
+            };
             if json {
                 let mut all = json!({"rules": rules});
+                if !unread.is_empty() {
+                    all["unread"] = json!(unread);
+                }
                 if let Some(why) = s.get("if_all_undone") {
                     all["if_all_undone"] = why.clone();
                 }
@@ -1311,7 +1319,11 @@ async fn run(cli: Cli) -> Result<()> {
                 return Ok(());
             }
             rules.iter().for_each(|r| println!("{}", armed_line(r)));
-            if rules.is_empty() {
+            for u in unread {
+                let (says, id) = u["says"].as_str().zip(u["id"].as_str()).context("what a fault for unread connections does isn't known")?;
+                println!("{}  ({id})", fault_proxy::says::plain(says));
+            }
+            if rules.is_empty() && unread.is_empty() {
                 eprintln!("nothing is armed in session {}", cli.session);
             }
             Ok(())

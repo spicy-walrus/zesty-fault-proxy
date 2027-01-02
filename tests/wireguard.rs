@@ -1178,3 +1178,49 @@ async fn a_phone_asleep_is_closed_when_its_line_ends_and_its_row_says_why() {
     assert!(ended["passed"] == true && ended["unchecked"].as_str().unwrap().contains("0 of 0 requests met it"), "{ended}");
     std::fs::remove_dir_all(&t.dir).ok();
 }
+
+/// The code of the answer to a lookup of `name`, over the tunnel. None: none came.
+async fn looked_up(phone: &mut Phone, name: &str) -> Option<u8> {
+    phone.send(&udp_packet(phone.address, SERVER_IP, 53, &dns_query(name))).await;
+    phone.next(Duration::from_millis(1500)).await.map(|answer| answer[28 + 3] & 0x0f)
+}
+
+#[tokio::test]
+async fn a_phones_lookup_gets_the_answer_that_a_fault_names_and_no_other_name_does() {
+    let t = tunnelled("dns", "version: 1\ndns:\n  - { id: gone, name: gone.test, answer: no-such-host }\n  - { name: no.test, answer: refused }\n  - { name: broken.test, answer: server-failed }\n  - { name: silent.test, answer: none }\n  - { name: _dns.resolver.arpa, delay_ms: 700 }\n").await;
+    let mut phone = Phone::new(&t.me, t.public, t.server).await;
+    for (name, code) in [("gone.test", Some(3)), ("no.test", Some(5)), ("broken.test", Some(2)), ("silent.test", None)] {
+        assert_eq!(looked_up(&mut phone, name).await, code, "{name}");
+    }
+    // Late, and then the truth: here zesty's own.
+    let began = Instant::now();
+    assert_eq!(looked_up(&mut phone, "_dns.resolver.arpa").await, Some(3));
+    assert!(began.elapsed() >= Duration::from_millis(700), "{:?}", began.elapsed());
+    let flows = t.client.ok("GET", "/v1/sessions/mine/flows", None).await.unwrap();
+    let outcomes: Vec<&str> = flows["flows"].as_array().unwrap().iter().rev().map(|f| f["outcome"].as_str().unwrap()).collect();
+    assert_eq!(outcomes, ["dns:no-such-host", "dns:refused", "dns:server-failed", "dns:none", "dns:delayed"], "{flows}");
+    // Over TCP too, where long answers are asked for.
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut tcp = dial(Phone::new(&t.me, t.public, t.server).await, SocketAddr::from((SERVER_IP, 53))).await;
+    // A refusal, which the true resolver would not say of a made-up name.
+    let query = dns_query("no.test");
+    tcp.write_all(&[&(query.len() as u16).to_be_bytes()[..], &query].concat()).await.unwrap();
+    let mut answer = vec![0; usize::from(tcp.read_u16().await.unwrap())];
+    tcp.read_exact(&mut answer).await.unwrap();
+    assert_eq!(answer[3] & 0x0f, 5);
+    t.client.ok("DELETE", "/v1/sessions/mine/rules/gone", None).await.unwrap();
+    assert_eq!(looked_up(&mut phone, "silent.test").await, None);
+    std::fs::remove_dir_all(&t.dir).ok();
+}
+
+#[tokio::test]
+async fn a_late_lookup_keeps_no_other_waiting() {
+    let t = tunnelled("late", "version: 1\ndns:\n  - { name: slow.test, delay_ms: 2000 }\n  - { name: no.test, answer: refused }\n").await;
+    let mut phone = Phone::new(&t.me, t.public, t.server).await;
+    let began = Instant::now();
+    phone.send(&udp_packet(phone.address, SERVER_IP, 53, &dns_query("slow.test"))).await;
+    // The same socket, right behind it.
+    assert_eq!(looked_up(&mut phone, "no.test").await, Some(5));
+    assert!(began.elapsed() < Duration::from_millis(1500), "{:?}", began.elapsed());
+    std::fs::remove_dir_all(&t.dir).ok();
+}

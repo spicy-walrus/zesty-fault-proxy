@@ -289,6 +289,10 @@ export type WebSocketClosedBy = "app" | "server" | "rule" | "hand" | "block" | "
 export type BadLine = "slow" | "lift";
 export type Now = ("off" | "slow" | "lift") | "ending";
 /**
+ * What a lookup is answered in place of the truth.
+ */
+export type DnsAnswer = ("no-such-host" | "refused" | "server-failed") | "none";
+/**
  * One event of `flows/stream`: `event` is the SSE event name and `data` its JSON.
  */
 export type FlowEvent =
@@ -410,6 +414,14 @@ export interface Flow {
    */
   phase?: string;
   /**
+   * A fault met this connection, which nobody reads.
+   */
+  unread?: boolean;
+  /**
+   * For a connection that was slowed or cut: what went on, each way, once it is over. Bytes that went up may have been a write.
+   */
+  passed?: Passed | null;
+  /**
    * The server a rule sent this to instead of `host` (`forward.to`).
    */
   to?: string;
@@ -434,6 +446,10 @@ export interface Flow {
    * For a streamed body: the milliseconds spent sending it, after the headers (the rest of `duration_ms`).
    */
   receive_ms?: number;
+}
+export interface Passed {
+  up_bytes: number;
+  down_bytes: number;
 }
 /**
  * What is known of a WebSocket that is over.
@@ -589,6 +605,10 @@ export interface SessionInfo {
   phase?: string;
   phase_left_ms?: number;
   /**
+   * Faults for connections that nobody reads, which `rules` and `armed` don't count. Absent without any.
+   */
+  unread_faults?: number;
+  /**
    * The hosts it reads, `*.example.com` for all below one: its targets, or without any those that its rules name.
    */
   hosts: string[];
@@ -649,6 +669,7 @@ export interface SessionReply {
   capture_bodies: boolean;
   run_id?: string;
   phases?: Phases | null;
+  unread?: UnreadStatus[];
 }
 export interface RuleStatus {
   id: string;
@@ -741,8 +762,96 @@ export interface PhaseState {
    */
   requests: number;
 }
+/**
+ * A fault for unread connections and where it stands.
+ */
+export interface UnreadStatus {
+  id: string;
+  arm: number;
+  /**
+   * For connections: what is done to them.
+   */
+  fault?: Unread | null;
+  /**
+   * For lookups of a name, in place of `fault`.
+   */
+  dns?: Dns | null;
+  matches: number;
+  hits: number;
+  /**
+   * What it does to the next connection, and that zesty can't see what it breaks.
+   */
+  says: string;
+  by?: string;
+  agent?: boolean;
+}
+/**
+ * A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`.
+ */
+export interface Unread {
+  id?: string;
+  /**
+   * A name, `*.` and a name, an address, or `*` for every host that isn't read.
+   */
+  host: string;
+  port?: number;
+  /**
+   * Closed before anything goes on.
+   */
+  refuse?: boolean;
+  /**
+   * Held, never connected, until the app gives up.
+   */
+  hang?: boolean;
+  /**
+   * Connected this long after it came.
+   */
+  delay_ms?: number;
+  /**
+   * Slowed, as it says. It can make an app send a write again.
+   */
+  throttle?: Throttle | null;
+  /**
+   * Broken off. It can make an app send a write again.
+   */
+  cut?: Cut | null;
+  limits: Limits;
+}
+/**
+ * Where a `cut` breaks an unread connection: one or both, whichever comes first.
+ */
+export interface Cut {
+  /**
+   * This long after it was connected.
+   */
+  after_ms?: number;
+  /**
+   * At the first byte of the server's beyond this many.
+   */
+  after_bytes?: number;
+}
+/**
+ * A fault for the lookups of a name. One of `answer`, `delay_ms`.
+ */
+export interface Dns {
+  id?: string;
+  /**
+   * A name, `*.` and a name, or `*`.
+   */
+  name: string;
+  answer?: DnsAnswer | null;
+  /**
+   * The true answer, this much later.
+   */
+  delay_ms?: number;
+  limits: Limits;
+}
 export interface RulesReply {
   rules: ArmedRule[];
+  /**
+   * Faults for connections that nobody reads.
+   */
+  unread?: UnreadStatus[];
 }
 export interface ArmedRule {
   id: string;
@@ -947,6 +1056,7 @@ export interface SessionEnded {
   rules: RuleStatus[];
   expectations: ExpectationResult[];
   phases?: Phases | null;
+  unread?: UnreadStatus[];
   /**
    * What can reach the real API now: writes to hosts that nothing reads any more, and those that the app's next session lets through.
    */

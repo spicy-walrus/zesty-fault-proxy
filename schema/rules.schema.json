@@ -49,6 +49,16 @@
         "$ref": "#/$defs/phase"
       }
     },
+    "unread": {
+      "description": "Faults for connections that nobody reads: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/unread" }
+    },
+    "dns": {
+      "description": "Faults for the names that phones on WireGuard look up: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/dns" }
+    },
     "start_on": {
       "$ref": "#/$defs/match"
     },
@@ -60,6 +70,57 @@
     }
   },
   "$defs": {
+    "unread": {
+      "type": "object",
+      "required": ["host"],
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["refuse"] }, { "required": ["hang"] }, { "required": ["delay_ms"] }, { "required": ["throttle"] }, { "required": ["cut"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "host": { "anyOf": [{ "const": "*" }, { "$ref": "#/$defs/hostPattern" }] },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "refuse": { "const": true },
+        "hang": { "const": true },
+        "delay_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
+        "throttle": { "$ref": "#/$defs/throttle" },
+        "cut": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [{ "required": ["after_ms"] }, { "required": ["after_bytes"] }],
+          "properties": { "after_ms": { "type": "integer", "minimum": 0, "maximum": 3600000 }, "after_bytes": { "type": "integer", "minimum": 0 } }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "times": { "type": "integer", "minimum": 1 },
+            "after": { "type": "integer", "minimum": 0 },
+            "probability": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
+    "dns": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["answer"] }, { "required": ["delay_ms"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "name": { "anyOf": [{ "const": "*" }, { "$ref": "#/$defs/hostPattern" }] },
+        "answer": { "enum": ["no-such-host", "refused", "server-failed", "none"] },
+        "delay_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "times": { "type": "integer", "minimum": 1 },
+            "after": { "type": "integer", "minimum": 0 },
+            "probability": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        }
+      }
+    },
     "phase": {
       "type": "object",
       "required": ["name"],
@@ -68,6 +129,8 @@
         "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
         "for_ms": { "type": "integer", "minimum": 1, "maximum": 86400000 },
         "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+        "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
+        "dns": { "type": "array", "items": { "$ref": "#/$defs/dns" } },
         "expect": { "type": "array", "items": { "$ref": "#/$defs/expectation" } }
       }
     },

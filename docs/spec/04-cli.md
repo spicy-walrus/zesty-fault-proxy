@@ -24,6 +24,7 @@ One binary, `zesty-fault-proxy`. Every command that talks to a running daemon us
 | `zesty-fault-proxy wait --path P [--method M] [--count n] [--timeout-ms 30000]` | Until requests matching arrive (from the last arm or reset) |
 | `zesty-fault-proxy phase next` | Start the clock of the session's [phases](01-rules.md#phases), or end the one that is on. `flows` and `wait-flow` take `--phase` |
 | `zesty-fault-proxy run FILE [--port N] [--start-timeout 120]` | Run a file's [phases](01-rules.md#phases) once, in a session of its own (`--session`, else `run`), and end it. Exits 0 if all its expectations held, 1 if one failed or it has none, 2 for a file it can't run, 3 if no request came |
+| `zesty-fault-proxy rules armed` | The armed rules, and below them the [faults for unread connections](01-rules.md#hosts-that-arent-read) |
 | `zesty-fault-proxy reset` | Start a new run in the session: its [requests and counts](02-control-api.md#sessions) go, its rules stay, and one that was used up is armed again |
 | `zesty-fault-proxy mark` | A mark in the session's time, to take right before an action |
 | `zesty-fault-proxy wait-flow [--rule R] [--host H] [--status N] [--outcome O] [--path P] [--method M] [--since ID] [--after MARK] [--count n] [--timeout-ms 30000]` | Until flows with a final outcome match: the fault was served by that rule, the retry forwarded. `--after MARK`: only requests started after the mark (its number, or all that `mark` printed: `--after "$(zesty-fault-proxy mark)"`) |
