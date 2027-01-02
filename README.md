@@ -71,10 +71,12 @@ phases:
     rules:
       - match: { path: /** }
         respond: { status: 503 }
+    expect:
+      - { name: no retry storm, match: {}, count: { max: 10 } }
   - { name: recovered, for_ms: 30000 }
 ```
 
-Save it as `outage.yaml`. With `zesty-fault-proxy start` running, `zesty-fault-proxy run outage.yaml --port 8901` prints each phase as it begins and ends after the last; add an `expect` to a phase, and its exit code says whether it held.
+Save it as `outage.yaml`. With `zesty-fault-proxy start` running, `zesty-fault-proxy run outage.yaml --port 8901` prints each phase as it begins, ends after the last, and exits 0 if the app didn't hammer your API while it was down.
 Point your app at port 8901 as below. [All about phases](docs/spec/01-rules.md#phases)
 
 ## Send your program through it
