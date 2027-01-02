@@ -44,7 +44,8 @@ public static class Win {
 }
 '@
 
-$port = 9223
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
 $home_ = Join-Path ([IO.Path]::GetTempPath()) "zesty-studio-windows-$PID"
 $env:FAULT_PROXY_HOME = "$home_\zesty"; $env:FAULT_PROXY_CONTROL = '127.0.0.1:8991'; $env:FAULT_PROXY_BIN = $Zesty
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
