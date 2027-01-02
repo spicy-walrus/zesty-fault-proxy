@@ -58,6 +58,25 @@ The first request failed, the retry worked, and the write was blocked. Newest fi
 
 `zesty-fault-proxy session end demo`, then `zesty-fault-proxy stop`, cleans up.
 
+## Fail for 30 seconds, then recover
+
+One phase, counted from your app's first request. After it, everything goes to your API again:
+
+```yaml
+version: 1
+targets: [api.example.com]
+phases:
+  - name: down
+    for_ms: 30000
+    rules:
+      - match: { path: /** }
+        respond: { status: 503 }
+  - { name: recovered, for_ms: 30000 }
+```
+
+Save it as `outage.yaml`. With `zesty-fault-proxy start` running, `zesty-fault-proxy run outage.yaml --port 8901` prints each phase as it begins and ends after the last; add an `expect` to a phase, and its exit code says whether it held.
+Point your app at port 8901 as below. [All about phases](docs/spec/01-rules.md#phases)
+
 ## Send your program through it
 
 Put your API's host in `targets`. Then your program has to use the session's port and trust the certificate.
