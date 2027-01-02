@@ -298,7 +298,7 @@ mod tests {
         let cargo = program(&home.join(".cargo/bin"), "");
         // Nothing of this Mac's own may be in the way of the last ones.
         if !["/opt/homebrew/bin/zesty-fault-proxy", "/usr/local/bin/zesty-fault-proxy"].iter().any(|p| Path::new(p).exists()) {
-            assert_eq!(find(None, None, &home), Some(cargo));
+            assert_eq!(find(None, Some(OsString::new()), &home), Some(cargo));
             let local = program(&home.join(".local/bin"), "");
             assert_eq!(find(None, Some("/nowhere:bin".into()), &home), Some(local));
         }
@@ -321,10 +321,10 @@ mod tests {
             file
         };
         let cargo = exe(".cargo\\bin");
-        assert_eq!(find(None, None, &home), Some(cargo));
+        assert_eq!(find(None, Some(OsString::new()), &home), Some(cargo));
         // Where docs/windows.md has it put.
         let installed = exe("AppData\\Local\\Programs\\zesty-fault-proxy");
-        assert_eq!(find(None, None, &home), Some(installed));
+        assert_eq!(find(None, Some(OsString::new()), &home), Some(installed));
         let first = exe("first");
         assert_eq!(find(None, Some(home.join("first").into()), &home), Some(first.clone()));
         let gone = home.join("gone.exe");
