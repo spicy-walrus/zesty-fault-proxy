@@ -8404,3 +8404,97 @@ fn hello(host: &str) -> Vec<u8> {
     client.write_tls(&mut out).unwrap();
     out
 }
+
+/// The trial that this half is guarded for, as it was first seen without zesty: the answer to a POST on a kept connection is lost, and
+/// curl sends it again by itself, as Chrome does. The server gets it twice and the app is told that it worked.
+#[tokio::test]
+async fn a_cut_of_an_unread_connection_makes_curl_send_a_post_twice_and_arming_it_says_so() {
+    const ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let paid = Arc::new(AtomicUsize::new(0));
+    let count = paid.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let count = count.clone();
+            tokio::spawn(async move {
+                // One answer for each whole request, however it arrives.
+                let (mut buf, mut seen) = ([0; 4096], Vec::new());
+                while let Ok(n @ 1..) = sock.read(&mut buf).await {
+                    seen.extend_from_slice(&buf[..n]);
+                    while let Some(head) = seen.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4) {
+                        let text = String::from_utf8_lossy(&seen[..head]).into_owned();
+                        let body: usize = text.lines().find_map(|l| l.strip_prefix("Content-Length: ")).map_or(0, |n| n.trim().parse().unwrap());
+                        if seen.len() < head + body {
+                            break;
+                        }
+                        seen.drain(..head + body);
+                        count.fetch_add(usize::from(text.starts_with("POST /two")), Ordering::SeqCst);
+                        let _ = sock.write_all(ANSWER.as_bytes()).await;
+                    }
+                }
+            });
+        }
+    });
+    let h = harness("version: 1\n", true).await;
+    let doc = format!("version: 1\nunread: [{{ id: cut, host: localhost, port: {port}, cut: {{ after_bytes: {} }} }}]\n", ANSWER.len());
+    let armed = h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&doc)).await.unwrap();
+    assert!(armed["warnings"].to_string().contains("reach the server twice"), "{armed}");
+    let (proxy, url) = (format!("http://{}", h.proxy), format!("http://localhost:{port}"));
+    let out = tokio::task::spawn_blocking(move || std::process::Command::new("curl").args(["-sS", "-m", "10", "--noproxy", "", "-p", "-x", &proxy, "-d", "x", &format!("{url}/one"), "-d", "x", &format!("{url}/two")]).output().unwrap()).await.unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout) == "okok", "the app is told that all is well: {out:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(paid.load(Ordering::SeqCst), 2, "the server got the second POST twice");
+    // What zesty can say of it: it broke one, and bytes had gone up on it.
+    let flows = h.control.ok("GET", "/v1/sessions/default/flows", None).await.unwrap();
+    let cut: Vec<&serde_json::Value> = flows["flows"].as_array().unwrap().iter().filter(|f| f["outcome"] == "failed:cut").collect();
+    assert_eq!(cut.len(), 1, "{flows}");
+    assert!(cut[0]["passed"]["up_bytes"].as_u64().unwrap() > 0 && cut[0]["passed"]["down_bytes"] == ANSWER.len() as u64, "{flows}");
+}
+
+#[tokio::test]
+async fn an_unread_connection_is_slowed_and_cut_after_a_time() {
+    let (port, _, _) = counting().await;
+    let h = harness(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, throttle: {{ latency_ms: 300, up_kbps: 8 }} }}]\n"), true).await;
+    let to = format!("localhost:{port}");
+    let began = Instant::now();
+    let (_, mut sock) = tunnel(&h, &to, b"").await;
+    // 2000 bytes at 1000 a second, after the wait.
+    sock.write_all(&[b'x'; 2000]).await.unwrap();
+    assert_eq!(next(&mut sock, 8000).await.as_deref(), Some("ok"));
+    assert!(began.elapsed() >= Duration::from_millis(2000), "{:?}", began.elapsed());
+    h.control.ok("DELETE", "/v1/sessions/default/rules", None).await.unwrap();
+    h.control.ok("POST", "/v1/sessions/default/scenarios", Some(&format!("version: 1\nunread: [{{ host: localhost, port: {port}, cut: {{ after_ms: 600 }} }}]\n"))).await.unwrap();
+    let (_, mut sock) = tunnel(&h, &to, b"hello").await;
+    let began = Instant::now();
+    assert_eq!(next(&mut sock, 3000).await.as_deref(), Some("ok"));
+    assert_eq!(next(&mut sock, 3000).await.as_deref(), Some(""), "cut");
+    assert!(began.elapsed() >= Duration::from_millis(400), "{:?}", began.elapsed());
+}
+
+#[tokio::test]
+async fn an_agent_breaks_no_unread_connection_unless_a_person_lets_it() {
+    let (port, _, _) = counting().await;
+    let h = harness("version: 1\n", true).await;
+    let settings = h.home.path().join("settings");
+    let cut = format!("version: 1\nunread: [{{ id: c, host: localhost, port: {port}, cut: {{ after_bytes: 0 }} }}]\n");
+    for doc in [cut.as_str(), "version: 1\nunread: [{ host: localhost, port: 1, throttle: { latency_ms: 5 } }]\n", "version: 1\nunread: [{ host: \"*\", refuse: true }]\n"] {
+        let (status, no) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some(doc)).await.unwrap();
+        assert_eq!(status, 409, "{doc}: {no}");
+    }
+    // What passes nothing on is free.
+    let (status, ok) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some("version: 1\nunread: [{ id: r, host: localhost, port: 1, refuse: true }]\n")).await.unwrap();
+    assert_eq!(status, 201, "{ok}");
+    fault_proxy::agents::May::SlowPhones.set(&settings, true).unwrap();
+    let (status, ok) = h.control.call("POST", "/v1/sessions/default/scenarios?agent=1", Some(&cut)).await.unwrap();
+    assert_eq!(status, 201, "{ok}");
+    let to = format!("localhost:{port}");
+    let (_, mut sock) = tunnel(&h, &to, b"hello").await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some(""), "cut");
+    // The leave is gone: what an agent armed breaks nothing any more.
+    fault_proxy::agents::May::SlowPhones.set(&settings, false).unwrap();
+    let (_, mut sock) = tunnel(&h, &to, b"hello").await;
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"));
+    assert_eq!(next(&mut sock, 300).await, None, "and stays open");
+}

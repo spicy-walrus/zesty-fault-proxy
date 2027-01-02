@@ -688,6 +688,9 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             {
                 return problem(StatusCode::BAD_REQUEST, "label needs save_run and 1 to 80 characters on one line");
             }
+            if agent && let Some(no) = agent_may_not_break(shared, &doc) {
+                return problem(StatusCode::CONFLICT, no);
+            }
             if agent && !doc.phases.is_empty() && !doc.allow_writes.is_empty() && !May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false) {
                 return problem(StatusCode::CONFLICT, PHASES_LET_OUT);
             }
@@ -733,6 +736,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 let armed: Vec<Rule> = s.engine.armed_rules().into_iter().map(|(at, rule)| Rule { id: Some(at.id), ..rule }).collect();
                 warnings = s.engine.rule_warnings(&armed);
                 warnings.extend(s.engine.phase_warnings());
+                warnings.extend(s.engine.unread_warnings());
                 s.engine.armed_by(&armed.iter().filter_map(|r| r.id.clone()).collect::<Vec<_>>(), usize::MAX, by.as_deref(), agent);
                 s.engine.phases_armed_by(agent);
                 s.engine.recording = recording;
@@ -1002,6 +1006,9 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             Ok(mut doc) => {
                 let mut g = sessions!();
                 let s = session!(g, name);
+                if agent && let Some(no) = agent_may_not_break(shared, &doc) {
+                    return problem(StatusCode::CONFLICT, no);
+                }
                 // A phase that ends takes its rules back with nobody asking.
                 if agent && !doc.phases.is_empty() && s.engine.grants_writes() && !May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false) {
                     return problem(StatusCode::CONFLICT, PHASES_LET_OUT);
@@ -1018,6 +1025,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                             s.engine.phases_armed_by(agent);
                         }
                         warnings.extend(s.engine.phase_warnings());
+                        warnings.extend(s.engine.unread_warnings());
                         shared.retarget();
                         crate::capture::add_keys(&mut s.redact, redact);
                         let arms: Vec<Option<u64>> = ids.iter().map(|id| s.engine.arm_of(id)).collect();
@@ -1651,6 +1659,15 @@ fn for_agents(method: &Method, segments: &[&str]) -> bool {
 /// only where a person lets agents do that.
 fn may_move_phases(shared: &Shared, engine: &crate::engine::Engine) -> bool {
     engine.phases_are_agents().is_none_or(|theirs| theirs && (!engine.grants_writes() || May::AllowWrites.is_on(&shared.config.config_dir).unwrap_or(false)))
+}
+
+/// Why an agent may not arm `doc`'s faults for unread connections: breaking one can make an app send a write twice, as a bad line
+/// can, and `*` meets every host that the device talks to. Both are for a person to allow.
+fn agent_may_not_break(shared: &Shared, doc: &rules::Document) -> Option<&'static str> {
+    let dangerous = doc.all_unread().any(|u| u.breaks() || u.host == "*");
+    (dangerous && !May::SlowPhones.is_on(&shared.config.config_dir).unwrap_or(false)).then_some(
+        "nothing was armed: a throttle or a cut of a connection that isn't read, and `*`, can make an app send a write twice. Only a person allows agents that (zesty-fault-proxy agents slow-phones on): ask them, or use refuse, hang or delay_ms on named hosts",
+    )
 }
 
 const PHASES_LET_OUT: &str = "nothing was armed: a phase ends by itself, and in a session that lets writes through that can let a write reach the real API. Only a person allows agents that (zesty-fault-proxy agents allow-writes on): ask them, or leave phases out";

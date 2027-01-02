@@ -1924,7 +1924,7 @@ fn a_phases_expectation_counts_what_began_in_it_and_fails_if_the_phase_never_beg
 const UNREAD: &str = "version: 1\ntargets: [api.example.com]\nunread:\n  - { id: pay, host: pay.test, refuse: true, limits: { times: 1 } }\n  - { id: stats, host: \"*.stats.test\", port: 443, hang: true }\n  - { id: all, host: \"*\", delay_ms: 5 }\n";
 
 fn met(e: &mut Engine, names: &[&str], port: u16, at: Instant) -> Option<String> {
-    e.decide_unread(names, port, at).map(|h| h.id)
+    e.decide_unread(names, port, at, false).map(|h| h.id)
 }
 
 #[test]
@@ -1947,7 +1947,7 @@ fn a_fault_of_a_phase_holds_while_the_phase_is_on_and_a_connection_it_names_star
     assert!(!e.phases(now).unwrap().started, "nothing names that host");
     assert_eq!(met(&mut e, &["pay.test"], 443, now), None, "the first phase has no fault");
     assert!(e.phases(now).unwrap().started);
-    let down = e.decide_unread(&["pay.test"], 443, now + Duration::from_secs(12)).expect("down");
+    let down = e.decide_unread(&["pay.test"], 443, now + Duration::from_secs(12), false).expect("down");
     assert!(e.still_holds(down.arm, now + Duration::from_secs(19)) && !e.still_holds(down.arm, now + Duration::from_secs(21)));
     assert_eq!(met(&mut e, &["pay.test"], 443, now + Duration::from_secs(21)), None);
 }
@@ -1957,5 +1957,25 @@ fn a_host_that_is_read_takes_no_unread_fault() {
     for unread in ["{ host: api.example.com, refuse: true }", "{ host: \"*.example.com\", refuse: true }"] {
         let err = rules::parse(&format!("version: 1\ntargets: [api.example.com]\nunread: [{unread}]\n")).unwrap_err().to_string();
         assert!(err.contains("is a target"), "{err}");
+    }
+}
+
+#[test]
+fn an_agents_cut_or_throttle_passes_a_connection_by_without_a_persons_leave() {
+    let (mut e, now) = engine("version: 1\nunread:\n  - { id: c, host: a.test, cut: { after_ms: 5 } }\n  - { id: t, host: a.test, throttle: { latency_ms: { min: 10, max: 20 } } }\n  - { id: r, host: a.test, refuse: true }\n");
+    e.armed_by(&["c".into(), "t".into(), "r".into()], 0, None, true);
+    assert_eq!(e.decide_unread(&["a.test"], 443, now, false).unwrap().id, "r");
+    assert_eq!(e.decide_unread(&["a.test"], 443, now, true).unwrap().id, "c");
+    assert!(e.disarm("c"));
+    let slowed = e.decide_unread(&["a.test"], 443, now, true).unwrap();
+    assert!(matches!(slowed.fault.throttle.map(|t| t.latency_ms), Some(rules::Latency::Fixed(10..=20))), "drawn");
+    assert!(e.unread()[0].says.contains("may be sent again") && e.unread_warnings()[0].contains("twice"));
+}
+
+#[test]
+fn a_cut_without_a_place_to_cut_is_refused() {
+    for (unread, says) in [("{ host: a.test, cut: {} }", "after_ms or after_bytes"), ("{ host: a.test, throttle: {} }", "does nothing"), ("{ host: a.test, cut: { after_ms: 1 }, refuse: true }", "just one")] {
+        let err = rules::parse(&format!("version: 1\nunread: [{unread}]\n")).unwrap_err().to_string();
+        assert!(err.contains(says), "{unread}: {err}");
     }
 }

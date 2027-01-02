@@ -305,3 +305,5 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 
 167. An unread connection that is refused or hung never reaches its server, also after the fault is undone; one that is delayed goes on only if the app and the fault are still there.
 168. By an address, the name in the TLS hello says which fault it meets; a host that is read takes none.
+169. A cut of an unread connection can make a client send a `POST` twice; arming it says so, and the flow says how many bytes went up and down.
+170. An agent slows or cuts no unread connection, and arms no `*`, unless a person lets agents make a line bad.

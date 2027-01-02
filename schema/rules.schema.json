@@ -69,7 +69,7 @@
       "type": "object",
       "required": ["host"],
       "additionalProperties": false,
-      "oneOf": [{ "required": ["refuse"] }, { "required": ["hang"] }, { "required": ["delay_ms"] }],
+      "oneOf": [{ "required": ["refuse"] }, { "required": ["hang"] }, { "required": ["delay_ms"] }, { "required": ["throttle"] }, { "required": ["cut"] }],
       "properties": {
         "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
         "host": { "anyOf": [{ "const": "*" }, { "$ref": "#/$defs/hostPattern" }] },
@@ -77,6 +77,13 @@
         "refuse": { "const": true },
         "hang": { "const": true },
         "delay_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
+        "throttle": { "$ref": "#/$defs/throttle" },
+        "cut": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [{ "required": ["after_ms"] }, { "required": ["after_bytes"] }],
+          "properties": { "after_ms": { "type": "integer", "minimum": 0, "maximum": 3600000 }, "after_bytes": { "type": "integer", "minimum": 0 } }
+        },
         "limits": {
           "type": "object",
           "additionalProperties": false,

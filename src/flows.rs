@@ -43,6 +43,9 @@ pub struct Flow {
     /// A fault met this connection, which nobody reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// For a connection that was slowed or cut: what went on, each way, once it is over. Bytes that went up may have been a write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<Passed>,
     /// The server a rule sent this to instead of `host` (`forward.to`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
@@ -101,6 +104,12 @@ pub enum Reached {
     Sent,
     /// The server had answered: it did receive it. The app never saw that answer.
     Answered,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Default, schemars::JsonSchema)]
+pub struct Passed {
+    pub up_bytes: u64,
+    pub down_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default, schemars::JsonSchema)]
@@ -390,6 +399,7 @@ impl FlowLog {
             rule: f.rule,
             phase: None,
             unread: f.unread,
+            passed: None,
             to: f.to,
             reason: f.reason,
             reached: f.reached,
@@ -410,6 +420,16 @@ impl FlowLog {
         }
         self.changed.send_replace(None);
         id
+    }
+
+    /// A slowed or cut connection is over.
+    pub fn carried(&mut self, id: u64, passed: Passed) {
+        let change = next_change();
+        if let Some(f) = self.kept.rows.iter_mut().rev().find(|f| f.id == id) {
+            (f.passed, f.change) = (Some(passed), change);
+            self.kept.last = change;
+            self.changed.send_replace(None);
+        }
     }
 
     /// The phase of the row just recorded.
@@ -1212,7 +1232,7 @@ mod tests {
             path: Some("/v1/bills/42".into()),
             status: Some(503),
             outcome: "served".into(),
-            rule: Some("bills-down".into()), phase: None, unread: false,
+            rule: Some("bills-down".into()), phase: None, unread: false, passed: None,
             to: None,
             reached: None,
             duration_ms: 1,

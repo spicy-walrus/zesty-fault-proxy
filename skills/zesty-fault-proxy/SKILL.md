@@ -114,7 +114,7 @@ One action per rule: `respond` (or a `sequence` of answers), `forward` (`delay_m
 Faults by time, from the app's first request: `phases` in the document (same page, "Phases").
 A phase without `for_ms` waits for `zesty-fault-proxy phase next` (`phase_next`); `flows` and `wait-flow` take `--phase`.
 `zesty-fault-proxy run FILE` runs timed phases once and exits by their `expect`.
-A host that isn't read (pinned, another company's) can still be refused, hung or delayed: `unread` in the document (same page, "Hosts that aren't read"). zesty can't see what that breaks, and it protects no write.
+A host that isn't read (pinned, another company's) can still be refused, hung or delayed: `unread` in the document (same page, "Hosts that aren't read"). zesty can't see what that breaks, and it protects no write. `throttle` and `cut` there can make the app send a write twice: for an agent only with the person's leave.
 Check a document with `rules_lint` (`zesty-fault-proxy lint FILE`). Since 0.4.0 it refuses what can't mean what it says: an unknown key, a method that
 doesn't exist, `times: 0`, a rewrite that changes nothing, a pointer without its `/`.
 

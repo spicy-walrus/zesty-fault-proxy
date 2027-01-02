@@ -36,7 +36,19 @@ pub struct Document {
     pub expect: Vec<Expectation>,
 }
 
-/// A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`.
+/// Where a `cut` breaks an unread connection: one or both, whichever comes first.
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cut {
+    /// This long after it was connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_ms: Option<u64>,
+    /// At the first byte of the server's beyond this many.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_bytes: Option<u64>,
+}
+
+/// A fault for a connection to a host that isn't read. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`.
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unread {
@@ -55,11 +67,22 @@ pub struct Unread {
     /// Connected this long after it came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_ms: Option<u64>,
+    /// Slowed, as it says. It can make an app send a write again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
+    /// Broken off. It can make an app send a write again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
     #[serde(default)]
     pub limits: Limits,
 }
 
 impl Unread {
+    /// Whether it breaks a connection that has gone on, where a write may be on its way.
+    pub fn breaks(&self) -> bool {
+        self.throttle.is_some() || self.cut.is_some()
+    }
+
     /// Whether it is meant for a connection to `host` and `port`.
     pub fn is_for(&self, host: &str, port: u16) -> bool {
         (self.host == "*" || host_matches(&self.host, host)) && self.port.is_none_or(|p| p == port)
@@ -631,9 +654,30 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
             out.push(format!("{at}: {} is a target, so its connections are read: take it out of targets or out of unread", u.host));
         }
     }
-    let faults = [u.refuse.is_some(), u.hang.is_some(), u.delay_ms.is_some()].iter().filter(|x| **x).count();
+    let faults = [u.refuse.is_some(), u.hang.is_some(), u.delay_ms.is_some(), u.throttle.is_some(), u.cut.is_some()].iter().filter(|x| **x).count();
     if faults != 1 {
-        out.push(format!("{at}: one of refuse, hang, delay_ms, and just one"));
+        out.push(format!("{at}: one of refuse, hang, delay_ms, throttle, cut, and just one"));
+    }
+    if let Some(t) = &u.throttle {
+        if t.down_kbps == Some(0) || t.up_kbps == Some(0) {
+            out.push(format!("{at}: throttle down_kbps and up_kbps must be at least 1"));
+        }
+        if t.down_kbps.is_none() && t.up_kbps.is_none() && t.latency_ms.most() == 0 {
+            out.push(format!("{at}: throttle does nothing: set latency_ms, up_kbps or down_kbps"));
+        }
+        if let Latency::Between(b) = t.latency_ms
+            && (b.min > b.max || b.max == 0 || b.max > MAX_WAIT_MS)
+        {
+            out.push(format!("{at}: throttle.latency_ms: min is at most max, and max is 1 to {MAX_WAIT_MS}"));
+        }
+    }
+    if let Some(cut) = &u.cut {
+        if cut.after_ms.is_none() && cut.after_bytes.is_none() {
+            out.push(format!("{at}: cut needs after_ms or after_bytes"));
+        }
+        if cut.after_ms.is_some_and(|ms| ms > MAX_CUT_MS) {
+            out.push(format!("{at}: cut.after_ms is at most {MAX_CUT_MS} (an hour)"));
+        }
     }
     if u.refuse == Some(false) || u.hang == Some(false) {
         out.push(format!("{at}: refuse and hang are true, or left out"));

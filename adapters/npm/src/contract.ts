@@ -414,6 +414,10 @@ export interface Flow {
    */
   unread?: boolean;
   /**
+   * For a connection that was slowed or cut: what went on, each way, once it is over. Bytes that went up may have been a write.
+   */
+  passed?: Passed | null;
+  /**
    * The server a rule sent this to instead of `host` (`forward.to`).
    */
   to?: string;
@@ -438,6 +442,10 @@ export interface Flow {
    * For a streamed body: the milliseconds spent sending it, after the headers (the rest of `duration_ms`).
    */
   receive_ms?: number;
+}
+export interface Passed {
+  up_bytes: number;
+  down_bytes: number;
 }
 /**
  * What is known of a WebSocket that is over.

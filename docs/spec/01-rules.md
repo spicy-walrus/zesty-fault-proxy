@@ -269,16 +269,22 @@ unread:
 | `refuse: true` | Through a proxy setting a 502 to its `CONNECT`, where that names the host; else, and over WireGuard, its connection closes |
 | `hang: true` | No connection, until it gives up, at most 10 minutes. The server is never called |
 | `delay_ms` | A connection that begins that late |
+| `throttle: { latency_ms, up_kbps, down_kbps }` | A slow connection, as for a request ([`throttle`](#throttle)) |
+| `cut: { after_ms, after_bytes }` | A connection that breaks, this long after it began, or at the first byte of the server's beyond so many |
 
-- **Only new connections meet them.** One that is open is left alone, so an app that holds one notices nothing until it opens another.
-- **Nothing goes on that was held,** not later either: when the app leaves, when the fault is undone or its phase ends, the connection is closed. That makes these three unable to send a write twice.
+**`throttle` and `cut` can make a write real twice.** zesty can't see what is on its way. An app that loses an answer may send the write again by itself: `curl` and Chrome do on a kept connection, and the
+server gets it twice while the app is told that it worked. A slow line can do the same, when the app gives up on a write that arrived. Arming one says so. An agent arms them, and `host: "*"`, only where a
+person [lets agents make a phone's line bad](03-mcp.md#what-only-a-person-can-allow); with that leave gone, what an agent armed breaks no new connection.
+
+- **Only new connections meet a fault.** One that is open is left alone, so an app that holds one notices nothing until it opens another.
+- **Nothing goes on that was held,** not later either: when the app leaves, when the fault is undone or its phase ends, the connection is closed. So `refuse`, `hang` and `delay_ms` can't send a write twice.
   A held app that sends more than 64 KB is closed, and while 256 connections are held at once, one more is closed.
 - `host` is a name, `*.` and a name, an address, or `*` for every host that isn't read; `port` narrows it. The first that fits wins. A host in `targets` is refused here.
   `limits` are `times`, `after` and `probability`, and count connections.
 - The name is the one the app asked for: the `CONNECT` line, or over WireGuard the name it looked up. Else the one in its TLS hello. With an encrypted hello (ECH) that one is a cover name.
 - **It protects nothing:** writes to these hosts go through, as they do without it.
 - `unread` also stands in a phase. A connection starts the phases' clock if a phase has a fault for its host, or `start_on` is a `host` alone that fits.
-- A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, or `abandoned` for one that was held and closed. `DELETE .../rules/{id}` undoes one.
+- A flow of it has `unread: true`, the fault's `rule`, and `failed:refuse`, `failed:hang`, `tunnelled`, `throttled`, `failed:cut`, or `abandoned` for one that was held and closed. A slowed or cut one that is over has `passed`: the bytes that went up and down. Bytes that went up may have been a write. `DELETE .../rules/{id}` undoes one; a connection already slowed or cut goes on as it is.
 
 ## Expectations
 

@@ -103,6 +103,17 @@
             "type": "boolean",
             "description": "A fault met this connection, which nobody reads."
           },
+          "passed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Passed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a connection that was slowed or cut: what went on, each way, once it is over. Bytes that went up may have been a write."
+          },
           "to": {
             "type": [
               "string"
@@ -172,6 +183,25 @@
           "outcome",
           "rule",
           "duration_ms"
+        ]
+      },
+      "Passed": {
+        "type": "object",
+        "properties": {
+          "up_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "down_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "up_bytes",
+          "down_bytes"
         ]
       },
       "Reached": {
@@ -3349,6 +3379,17 @@
             "type": "boolean",
             "description": "A fault met this connection, which nobody reads."
           },
+          "passed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Passed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a connection that was slowed or cut: what went on, each way, once it is over. Bytes that went up may have been a write."
+          },
           "to": {
             "type": [
               "string"
@@ -3418,6 +3459,25 @@
           "outcome",
           "rule",
           "duration_ms"
+        ]
+      },
+      "Passed": {
+        "type": "object",
+        "properties": {
+          "up_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "down_bytes": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "up_bytes",
+          "down_bytes"
         ]
       },
       "Reached": {

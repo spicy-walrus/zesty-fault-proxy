@@ -135,7 +135,7 @@ mod tests {
             path: Some("/v1/bills".into()),
             status: Some(503),
             outcome: "served".into(),
-            rule: Some("bills-down".into()), phase: None, unread: false,
+            rule: Some("bills-down".into()), phase: None, unread: false, passed: None,
             to: None,
             reached: None,
             duration_ms: 42,

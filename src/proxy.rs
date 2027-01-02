@@ -179,8 +179,9 @@ impl Shared {
 
     /// What the faults for unread connections do with one to `names` of this session, and counts it.
     fn decide_unread(&self, session: u64, names: &[&str], port: u16, started: Instant) -> Option<crate::engine::Held> {
+        let may = crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
         let mut sessions = self.sessions.lock().ok()?;
-        sessions.by_instance_mut(session)?.engine.decide_unread(names, port, started)
+        sessions.by_instance_mut(session)?.engine.decide_unread(names, port, started, may)
     }
 
     /// Whether that fault still holds.
@@ -380,6 +381,8 @@ impl Tunnel {
             head = crate::sniff::read_head(&mut io, head).await?;
         }
         let mut asked = self.met.take();
+        // A connection that a fault slows or cuts, and the row that says so.
+        let mut shape = None;
         let target = loop {
             if dst.is_some() {
                 self = self.named_by(&head);
@@ -453,6 +456,9 @@ impl Tunnel {
                             };
                             visit.unread();
                             relayed.get_or_insert(row);
+                            if held.fault.breaks() {
+                                shape = Some((shape_of(&held.fault), row));
+                            }
                         }
                         // Nothing more is asked of it, whatever comes round again.
                         asked = Some(None);
@@ -482,11 +488,25 @@ impl Tunnel {
                         }
                     }
                     // A cancelled write_all could already have sent part of the hello. Track the first write.
-                    let sent = if head.is_empty() { 0 } else { server.write(&head).await? };
-                    relayed.get_or_insert_with(pass);
-                    server.write_all(&head[sent..]).await?;
+                    // A slowed or cut one sends it at its own pace, below.
+                    if shape.is_none() {
+                        let sent = if head.is_empty() { 0 } else { server.write(&head).await? };
+                        relayed.get_or_insert_with(pass);
+                        server.write_all(&head[sent..]).await?;
+                    }
                     let mut io = Watched { io: &mut io, watch: watch.as_mut(), wanted: |h: &str| shared.any_targets(h), named: &mut named };
-                    let _ = tokio::io::copy_bidirectional(&mut io, &mut server).await;
+                    let Some((shape, row)) = shape else {
+                        let _ = tokio::io::copy_bidirectional(&mut io, &mut server).await;
+                        return Ok(());
+                    };
+                    let carried = crate::unread::carry(&mut io, &mut server, shape, &head).await;
+                    if let (Some(id), Ok(mut sessions)) = (row, shared.sessions.lock()) {
+                        let from = if shape.cut_after.is_some() || shape.cut_beyond.is_some() { "tunnelled" } else { "throttled" };
+                        let to = if carried.cut { "failed:cut" } else { from };
+                        sessions.carried(session, id, started, (from, to), crate::flows::Passed { up_bytes: carried.up, down_bytes: carried.down });
+                    }
+                    // Its row is finished: nothing else is to be noted of it.
+                    relayed = Some(None);
                     Ok(())
                 } => match named {
                     Some(host) => {
@@ -535,6 +555,13 @@ impl Tunnel {
     }
 }
 
+/// How a `throttle` or a `cut` breaks a connection.
+fn shape_of(fault: &crate::rules::Unread) -> crate::unread::Shape {
+    let (t, cut) = (fault.throttle.as_ref(), fault.cut.unwrap_or_default());
+    let rate = |kbps: Option<u64>| kbps.map(crate::rules::kbps_to_bytes_per_sec);
+    crate::unread::Shape { up: rate(t.and_then(|t| t.up_kbps)), down: rate(t.and_then(|t| t.down_kbps)), cut_after: cut.after_ms.map(Duration::from_millis), cut_beyond: cut.after_bytes }
+}
+
 /// The row of an unread connection that a fault met.
 fn unread_flow(host: &str, port: u16, outcome: &str, rule: &str) -> NewFlow {
     NewFlow { host: host.into(), port: (port != 443).then_some(port), outcome: outcome.into(), rule: Some(rule.into()), unread: true, ..Default::default() }
@@ -554,7 +581,15 @@ async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Sh
         return None;
     };
     let still = || shared.still_holds(session, held.arm);
-    if let Some(ms) = fault.delay_ms {
+    if let Some(t) = &fault.throttle {
+        // Its wait is before anything goes on, so the same care as for a delay.
+        if crate::unread::hold(io, head, Duration::from_millis(t.latency_ms.most()), still).await {
+            return Some(record("throttled", None));
+        }
+        record("abandoned", Some("the app left, or the fault was undone, while it was held: nothing of it went on"));
+    } else if fault.cut.is_some() {
+        return Some(record("tunnelled", None));
+    } else if let Some(ms) = fault.delay_ms {
         if crate::unread::hold(io, head, Duration::from_millis(ms), still).await {
             return Some(record("tunnelled", None));
         }

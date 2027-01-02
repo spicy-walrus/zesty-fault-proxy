@@ -942,7 +942,8 @@ impl Engine {
 
     /// What an unread connection to `names` (the best first) on `port`, begun at `now`, meets: the first fault that is for one
     /// of them. It counts the connection, and starts the phases' clock if a fault of a phase names its host.
-    pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant) -> Option<Held> {
+    /// `agents_may_break`: a person lets agents break connections. Without that an agent's `throttle` or `cut` passes a connection by.
+    pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant, agents_may_break: bool) -> Option<Held> {
         if self.before_reset(now) {
             return None;
         }
@@ -961,7 +962,7 @@ impl Engine {
         }
         for i in 0..self.wires.len() {
             let w = &self.wires[i];
-            if !meant(&w.unread) {
+            if !meant(&w.unread) || w.agent && w.unread.breaks() && !agents_may_break {
                 continue;
             }
             let probability = w.unread.limits.probability;
@@ -982,7 +983,13 @@ impl Engine {
             }
             let w = &mut self.wires[i];
             w.hits += 1;
-            return Some(Held { id: w.id.clone(), arm: w.arm, fault: w.unread.clone() });
+            let mut fault = w.unread.clone();
+            if let Some(t) = &mut fault.throttle
+                && let Latency::Between(b) = t.latency_ms
+            {
+                t.latency_ms = Latency::Fixed(drawn(self.seed, &w.id, w.hits, b));
+            }
+            return Some(Held { id: w.id.clone(), arm: w.arm, fault });
         }
         None
     }
@@ -1000,13 +1007,28 @@ impl Engine {
                 (Some(_), ..) => "is closed before anything goes on".to_string(),
                 (_, Some(_), _) => "is held, and never connected".to_string(),
                 (.., Some(ms)) => format!("is connected {} s late", ms as f64 / 1000.0),
-                _ => String::new(),
+                _ if u.cut.is_some() => "is broken off".to_string(),
+                _ => "is slowed".to_string(),
             };
             let phase = w.window.as_ref().map_or(String::new(), |x| format!("In phase {}: ", x.name));
-            let says = format!("{phase}A new connection to {} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.", crate::log::tame(&u.host));
+            let again = if u.breaks() { " A write on its way may be sent again." } else { "" };
+            let says = format!("{phase}A new connection to {} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.{again}", crate::log::tame(&u.host));
             UnreadStatus { id: w.id.clone(), arm: w.arm, fault: u.clone(), matches: w.matches, hits: w.hits, says, by: w.by.clone(), agent: w.agent }
         };
         self.wires.iter().map(status).collect()
+    }
+
+    /// What a person should know of the faults for unread connections.
+    pub fn unread_warnings(&self) -> Vec<String> {
+        let warning = |w: &Wire| {
+            let host = crate::log::tame(&w.unread.host);
+            if w.unread.breaks() {
+                format!("{}: zesty can't see what this breaks on {host}. A write on its way may be sent again, and reach the server twice.", w.id)
+            } else {
+                format!("{}: only new connections to {host} meet it: one that is open is left alone.", w.id)
+            }
+        };
+        self.wires.iter().map(warning).collect()
     }
 
     /// Where its phases stand at `now`, if it has any.
@@ -1245,6 +1267,7 @@ impl Engine {
         let Ok(engine) = Self::new(doc, 1, Instant::now()) else { return Vec::new() };
         let mut out = if doc.targets.is_empty() { Vec::new() } else { engine.rule_warnings(&doc.all_rules().cloned().collect::<Vec<_>>()) };
         out.extend(engine.phase_warnings());
+        out.extend(engine.unread_warnings());
         out
     }
 

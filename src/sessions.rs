@@ -335,6 +335,14 @@ impl Sessions {
         }
     }
 
+    /// A slowed or cut connection is over: its outcome goes to `to`, and what went on is noted.
+    pub fn carried(&mut self, instance: u64, id: u64, started: Instant, outcome: (&str, &str), passed: crate::flows::Passed) {
+        self.finish(instance, id, started, outcome.0, outcome.1);
+        if let Some(s) = self.by_instance_mut(instance) {
+            s.flows.carried(id, passed);
+        }
+    }
+
     /// A streamed flow finished, its outcome going `from` -> `to`, in the exact session instance it was recorded in.
     /// Gone (ended, or the name reused): the update is dropped and counted as orphaned, like a late flow.
     pub fn finish(&mut self, instance: u64, id: u64, started: Instant, from: &str, to: &str) {
