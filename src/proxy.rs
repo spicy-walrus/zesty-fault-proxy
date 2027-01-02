@@ -968,7 +968,7 @@ async fn handle(req: Request, host: String, port: u16, at: Option<String>, share
         Decision::Rule { rule_id, action, .. } => {
             let (before, after) = match action {
                 Action::Respond(_) | Action::Fail(Fail { kind: FailKind::Hang, .. }) => (true, false),
-                Action::Throttle(t) => (t.latency_ms > 0 || t.up_kbps.is_some(), false),
+                Action::Throttle(t) => (t.latency_ms.most() > 0 || t.up_kbps.is_some(), false),
                 Action::Forward(fw) => (fw.delay_ms > 0, fw.response_delay_ms > 0),
                 _ => (false, false),
             };
@@ -1193,7 +1193,7 @@ async fn handle(req: Request, host: String, port: u16, at: Option<String>, share
                 // Latency first, then the upload at up_kbps; the response body comes down at down_kbps.
                 // Packet loss needs packets: a rule with loss_pct fails to deserialize (unknown field), so none gets here.
                 let upload_ms = t.up_kbps.map_or(0, |kbps| crate::rules::transfer_ms(bytes.len(), kbps));
-                pause(Duration::from_millis(t.latency_ms.saturating_add(upload_ms))).await;
+                pause(Duration::from_millis(t.latency_ms.most().saturating_add(upload_ms))).await;
                 if write && shared.ended_since(session, started) {
                     return Ok(ended_reply());
                 }
@@ -1321,7 +1321,7 @@ fn way(decision: &Decision) -> Option<Way<'_>> {
     let way = Way { rule: Some(rule_id), ..Default::default() };
     match action {
         Action::Pass(_) => Some(way),
-        Action::Throttle(t) => Some(Way { before: Duration::from_millis(t.latency_ms), unlike: UNLIKE.filter(|_| t.up_kbps.or(t.down_kbps).is_some()), ..way }),
+        Action::Throttle(t) => Some(Way { before: Duration::from_millis(t.latency_ms.most()), unlike: UNLIKE.filter(|_| t.up_kbps.or(t.down_kbps).is_some()), ..way }),
         Action::Forward(fw) => Some(Way { before: Duration::from_millis(fw.delay_ms), after: Duration::from_millis(fw.response_delay_ms), unlike: UNLIKE.filter(|_| fw.rewrite.is_some()), ..way }),
         Action::Fail(f) if matches!(f.kind, FailKind::Truncate | FailKind::SlowBody) => Some(Way { unlike: UNLIKE, ..way }),
         Action::Fail(f) if f.kind == FailKind::Cut => Some(Way { cut: Some(f), ..way }),

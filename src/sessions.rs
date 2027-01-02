@@ -101,6 +101,11 @@ pub struct SessionInfo {
     pub unread: u64,
     /// Requests a rule answered, changed, slowed or failed since the session was created or last reset.
     pub faults_served: u64,
+    /// The phase that is on now, and how long it still lasts. Absent without phases, before the first request and after the last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_left_ms: Option<u64>,
     /// The hosts it reads, `*.example.com` for all below one: its targets, or without any those that its rules name.
     pub hosts: Vec<String>,
     /// The writes that may reach the real API, such as `POST /v1/login on api.example.com`. Every other one to its hosts is blocked. It never
@@ -253,7 +258,8 @@ impl Sessions {
     pub fn list(&self, now: Instant) -> Vec<SessionInfo> {
         self.map
             .values()
-            .map(|s| SessionInfo { name: s.name.clone(), client: s.client.clone(), rules: s.engine.rule_count(), armed: s.engine.armed(now), flows: s.flows.summary().total, unread: s.flows.unread(), faults_served: s.flows.faults_served(), hosts: s.engine.hosts(), allow_writes: s.engine.allowed_writes(), allowed_by: s.by.clone().filter(|_| s.engine.grants_writes()), agent: s.agent, rules_rev: s.engine.rules_rev, flows_rev: s.flows.rev(), started_ms: s.flows.started_unix_ms(), ttl_secs: s.ttl.map(|t| t.as_secs()), run_id: s.engine.recording.as_ref().map(|r| r.id.clone()) })
+            .map(|s| (s, s.engine.phases(now)))
+            .map(|(s, phases)| SessionInfo { phase_left_ms: phases.as_ref().and_then(|p| p.left_ms), phase: phases.and_then(|p| p.phase), name: s.name.clone(), client: s.client.clone(), rules: s.engine.rule_count(), armed: s.engine.armed(now), flows: s.flows.summary().total, unread: s.flows.unread(), faults_served: s.flows.faults_served(), hosts: s.engine.hosts(), allow_writes: s.engine.allowed_writes(), allowed_by: s.by.clone().filter(|_| s.engine.grants_writes()), agent: s.agent, rules_rev: s.engine.rules_rev, flows_rev: s.flows.rev(), started_ms: s.flows.started_unix_ms(), ttl_secs: s.ttl.map(|t| t.as_secs()), run_id: s.engine.recording.as_ref().map(|r| r.id.clone()) })
             .collect()
     }
 
@@ -314,7 +320,13 @@ impl Sessions {
             Some(s) if s.engine.before_reset(started) => None,
             Some(s) => {
                 s.used(started);
-                Some(s.flows.record(flow, started))
+                // A connection that nobody read is no request of a phase.
+                let phase = flow.method.as_ref().and_then(|_| s.engine.phase_at(started)).map(str::to_string);
+                let id = s.flows.record(flow, started);
+                if let Some(phase) = phase {
+                    s.flows.set_phase(id, phase);
+                }
+                Some(id)
             }
             None => {
                 self.orphaned += 1;

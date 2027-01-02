@@ -1727,3 +1727,194 @@ fn a_cut_is_used_up_when_it_cuts() {
     assert_eq!(e.rules()[0].says, "Every WEBSOCKET to api.example.com is cut off as soon as it is open.");
     assert!(e.rule_warnings(&[cut()]).is_empty(), "it is no rule for writes");
 }
+
+// --- Phases: faults by time (docs/spec/01-rules.md) ---
+
+const OUTAGE: &str = "version: 1\ntargets: [api.example.com]\nphases:\n  - { name: well, for_ms: 10000 }\n  - name: down\n    for_ms: 20000\n    rules: [{ id: out, match: { path: /v2/** }, respond: { status: 503 } }]\n  - { name: recovered }\n";
+
+fn post(path: &str) -> Request<'_> {
+    Request { method: "POST", ..get(path) }
+}
+
+fn after(now: Instant, secs: u64) -> Instant {
+    now + Duration::from_secs(secs)
+}
+
+#[test]
+fn a_phase_holds_for_its_time_counted_from_the_first_request() {
+    let (mut e, armed) = engine(OUTAGE);
+    // A minute after arming: the clock hasn't run.
+    let first = after(armed, 60);
+    assert!(!e.phases(first).unwrap().started);
+    let at = |e: &mut Engine, secs| status(&e.decide(&get("/v2/x"), after(first, secs)));
+    assert_eq!((at(&mut e, 0), at(&mut e, 9), at(&mut e, 10), at(&mut e, 29), at(&mut e, 30)), (None, None, Some(503), Some(503), None));
+    let now = e.phases(after(first, 15)).unwrap();
+    assert_eq!((now.phase.as_deref(), now.left_ms), (Some("down"), Some(15_000)));
+    assert_eq!(now.phases.iter().map(|p| p.requests).collect::<Vec<_>>(), [2, 2, 1]);
+}
+
+#[test]
+fn a_request_keeps_the_phase_it_began_in() {
+    let (mut e, now) = engine(OUTAGE);
+    e.decide(&get("/v2/x"), now);
+    // Judged after one of the next phase, begun before it.
+    assert_eq!(status(&e.decide(&get("/v2/x"), after(now, 31))), None);
+    assert_eq!(status(&e.decide(&get("/v2/x"), after(now, 11))), Some(503));
+    assert_eq!(e.phase_at(after(now, 9)), Some("well"));
+}
+
+#[test]
+fn options_an_unread_host_and_another_request_than_start_on_start_no_clock() {
+    let (mut e, now) = engine(&format!("{OUTAGE}start_on: {{ path: /start }}\n"));
+    e.decide(&Request { method: "OPTIONS", ..get("/start") }, now);
+    e.decide(&Request { host: "other.example.com", ..get("/start") }, now);
+    e.decide(&get("/v2/x"), now);
+    assert!(!e.phases(now).unwrap().started);
+    e.decide(&get("/start"), after(now, 5));
+    assert_eq!(status(&e.decide(&get("/v2/x"), after(now, 15))), Some(503));
+}
+
+#[test]
+fn a_phases_rules_lie_on_top_of_the_files_which_always_hold() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nrules: [{ id: base, match: {}, respond: { status: 200 } }]\nphases:\n  - name: down\n    for_ms: 10000\n    rules: [{ id: out, match: { path: /v2/** }, respond: { status: 503 } }]\n");
+    assert_eq!(status(&e.decide(&get("/v2/x"), now)), Some(503));
+    assert_eq!(status(&e.decide(&get("/v1/x"), now)), Some(200));
+    assert_eq!(status(&e.decide(&get("/v2/x"), after(now, 10))), Some(200));
+}
+
+#[test]
+fn a_phase_never_sends_a_write_past_a_rule_of_the_file_that_answers_it() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nallow_writes: [{ method: POST, path: /** }]\nrules: [{ id: held, match: { method: POST, path: /pay }, block: {} }]\nphases:\n  - name: slow\n    rules: [{ id: slow, match: { path: /** }, throttle: { latency_ms: 100 } }]\n");
+    assert_eq!(rule_id(&e.decide(&post("/pay"), now)), Some("held"));
+    assert_eq!(rule_id(&e.decide(&post("/orders"), now)), Some("slow"));
+    assert_eq!(rule_id(&e.decide(&get("/pay"), now)), Some("slow"));
+}
+
+#[test]
+fn a_session_takes_one_set_of_phases_and_a_reset_stops_the_clock() {
+    let (mut e, now) = engine(OUTAGE);
+    let more = rules::parse("version: 1\nphases: [{ name: other }]\n").unwrap();
+    assert!(e.arm_document(more, now).unwrap_err().contains("one set"));
+    e.decide(&get("/v2/x"), now);
+    assert_eq!(status(&e.decide(&get("/v2/x"), after(now, 15))), Some(503));
+    e.reset(after(now, 16));
+    assert!(!e.phases(after(now, 17)).unwrap().started);
+    assert_eq!(status(&e.decide(&get("/v2/x"), after(now, 100))), None, "the first phase again");
+    e.disarm_all(false);
+    assert_eq!(e.phases(now), None);
+}
+
+#[test]
+fn a_phase_that_holds_a_write_for_a_while_is_said_where_writes_are_let_through() {
+    let doc = "version: 1\ntargets: [api.example.com]\nallow_writes: [{ method: POST, path: /v2/** }]\nphases:\n  - name: down\n    for_ms: 10000\n    rules: [{ id: out, match: { path: /v2/** }, respond: { status: 503 } }]\n";
+    let (e, _) = engine(doc);
+    let said = e.phase_warnings();
+    assert!(said.len() == 1 && said[0].contains("down") && said[0].contains("/v2/**"), "{said:?}");
+    assert!(Engine::file_warnings(&rules::parse(doc).unwrap()).contains(&said[0]));
+    assert!(engine(OUTAGE).0.phase_warnings().is_empty());
+}
+
+#[test]
+fn what_phases_cannot_mean_is_refused() {
+    for (doc, says) in [
+        ("phases: [{ name: a, rules: [{ match: {}, block: {}, limits: { window_ms: 5 } }] }]", "window_ms is not for a rule in a phase"),
+        ("phases: [{ name: a, for_ms: 1 }, { name: a }]", "used twice"),
+        ("phases: [{ name: a, for_ms: 0 }]", "for_ms is 1 to"),
+        ("start_on: { path: /a }", "there are none"),
+        ("rules: [{ id: x, match: {}, block: {} }]\nphases: [{ name: a, rules: [{ id: x, match: {}, block: {} }] }]", "used twice"),
+    ] {
+        let err = rules::parse(&format!("version: 1\n{doc}\n")).unwrap_err().to_string();
+        assert!(err.contains(says), "{doc}: {err}");
+    }
+}
+
+#[test]
+fn the_hosts_of_all_phases_are_read_from_the_start_and_a_limit_counts_over_the_whole_run() {
+    let (mut e, now) = engine("version: 1\nphases:\n  - { name: a, for_ms: 1000 }\n  - name: b\n    rules: [{ id: once, match: { host: api.example.com }, respond: { status: 503 }, limits: { times: 1 } }]\n");
+    assert!(e.is_target("api.example.com"));
+    e.decide(&get("/x"), now);
+    assert_eq!(status(&e.decide(&get("/x"), after(now, 2))), Some(503));
+    assert_eq!(status(&e.decide(&get("/x"), after(now, 3))), None);
+}
+
+#[test]
+fn a_phase_without_a_time_waits_for_next_which_also_starts_a_stopped_clock() {
+    let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: a }\n  - name: b\n    rules: [{ match: {}, respond: { status: 503 } }]\n  - { name: c, for_ms: 1000 }\n");
+    let at = |e: &mut Engine, secs| status(&e.decide(&get("/x"), after(now, secs)));
+    e.next_phase(now).unwrap();
+    assert_eq!((e.phases(now).unwrap().phase.as_deref(), at(&mut e, 100)), (Some("a"), None));
+    e.next_phase(after(now, 101)).unwrap();
+    // One that began before the word stays where it began.
+    assert_eq!((at(&mut e, 100), at(&mut e, 101), at(&mut e, 5000)), (None, Some(503), Some(503)));
+    e.next_phase(after(now, 5001)).unwrap();
+    assert_eq!(e.phases(after(now, 5001)).unwrap().left_ms, Some(1000));
+    assert!(e.next_phase(after(now, 5003)).unwrap_err().contains("is over"));
+    e.reset(after(now, 5004));
+    assert_eq!((e.phases(after(now, 5004)).unwrap().started, at(&mut e, 5005)), (false, None));
+    assert_eq!(e.phase_at(after(now, 5005)), Some("a"), "the first phase again, and the words before it are forgotten");
+    assert!(engine("version: 1\n").0.next_phase(now).unwrap_err().contains("no phases"));
+}
+
+// --- Jitter: `throttle.latency_ms: {min, max}` ---
+
+const JITTER: &str = "version: 1\ntargets: [api.example.com]\nrules:\n  - { id: slow, match: { path: /slow }, throttle: { latency_ms: { min: 100, max: 300 } } }\n  - { id: other, match: { path: /other }, throttle: { latency_ms: { min: 100, max: 300 } } }\n";
+
+fn waits(e: &mut Engine, now: Instant, path: &str, n: usize) -> Vec<u64> {
+    let one = |d: Decision| match d {
+        Decision::Rule { action: Action::Throttle(t), .. } => match t.latency_ms {
+            rules::Latency::Fixed(ms) => ms,
+            rules::Latency::Between(_) => panic!("not drawn"),
+        },
+        d => panic!("{d:?}"),
+    };
+    (0..n).map(|_| one(e.decide(&get(path), now))).collect()
+}
+
+#[test]
+fn a_wait_is_drawn_between_the_two_ends_and_is_the_same_for_the_same_seed() {
+    let (mut e, now) = engine(JITTER);
+    let first = waits(&mut e, now, "/slow", 1000);
+    assert!(first.iter().all(|ms| (100..=300).contains(ms)));
+    let mean = first.iter().sum::<u64>() / 1000;
+    assert!(*first.iter().min().unwrap() < 110 && *first.iter().max().unwrap() > 290 && (185..=215).contains(&mean), "{mean}");
+    // Again after a reset, and in another session with this seed, whatever else is asked in between.
+    e.reset(now);
+    assert_eq!(waits(&mut e, now, "/slow", 5), first[..5]);
+    let (mut again, now) = engine(JITTER);
+    for (i, ms) in first[..5].iter().enumerate() {
+        waits(&mut again, now, "/other", i);
+        assert_eq!(waits(&mut again, now, "/slow", 1), [*ms]);
+    }
+    let (mut fresh, now) = engine(JITTER);
+    assert_ne!(waits(&mut fresh, now, "/other", 5), first[..5], "each rule has its own, from its first request");
+    let mut seeded = Engine::new(&rules::parse(JITTER).unwrap(), 43, now).unwrap();
+    assert_ne!(waits(&mut seeded, now, "/slow", 5), first[..5]);
+}
+
+#[test]
+fn a_rule_says_the_two_ends_of_its_wait() {
+    let (e, _) = engine(JITTER);
+    assert!(e.rules()[0].says.contains("0.1 to 0.3 s late"), "{}", e.rules()[0].says);
+}
+
+// --- `phases[].expect` ---
+
+#[test]
+fn a_phases_expectation_counts_what_began_in_it_and_fails_if_the_phase_never_began() {
+    let doc = "version: 1\ntargets: [api.example.com]\nphases:\n  - { name: a, for_ms: 60000, expect: [{ name: in-a, match: { path: /x }, count: 1 }] }\n  - { name: b, expect: [{ name: none-in-b, match: { path: /x }, count: 0 }] }\n";
+    let (mut e, now) = engine(doc);
+    let results = |e: &Engine| e.verify().into_iter().map(|r| (r.name, r.count, r.passed, r.never_began)).collect::<Vec<_>>();
+    // Nothing happened: a count of none is no pass either.
+    assert_eq!(results(&e), [("in-a".into(), 0, false, true), ("none-in-b".into(), 0, false, true)]);
+    e.decide(&get("/x"), now);
+    assert_eq!(results(&e)[0], ("in-a".into(), 1, true, false));
+    assert!(results(&e)[1].3, "b is a minute away");
+    assert_eq!(e.verify()[0].phase.as_deref(), Some("a"));
+    e.next_phase(now).unwrap();
+    assert_eq!(results(&e)[1], ("none-in-b".into(), 0, true, false));
+    e.decide(&get("/x"), Instant::now());
+    assert_eq!(results(&e), [("in-a".into(), 1, true, false), ("none-in-b".into(), 1, false, false)]);
+    e.disarm_all(false);
+    assert!(e.verify().is_empty(), "they go with their phases");
+    assert!(rules::parse("version: 1\nphases: [{ name: a, expect: [{ name: n, match: {}, count: 1, within_ms: 5 }] }]\n").unwrap_err().to_string().contains("within_ms is not for"));
+}

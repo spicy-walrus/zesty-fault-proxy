@@ -1,0 +1,11 @@
+# Phases: 10 s well, 20 s of 503, then well again. The clock starts with the app's first request. See docs/spec/01-rules.md.
+version: 1
+targets: [api.example.com]
+phases:
+  - { name: well, for_ms: 10000 }
+  - name: down
+    for_ms: 20000
+    rules:
+      - match: { path: /v2/** }
+        respond: { status: 503, body: { error: maintenance } }
+  - { name: recovered, for_ms: 30000 }

@@ -1,7 +1,7 @@
 //! What an armed rule still does, in one plain sentence: for the app, an agent and the command line alike, and the first
 //! sentence of `fail`. It names headers and query keys, never their values, and nothing of a body.
 
-use crate::rules::{Action, FailKind, Forward, Match, Methods, Respond, Rule, Throttle};
+use crate::rules::{Latency, Action, FailKind, Forward, Match, Methods, Respond, Rule, Throttle};
 
 /// Why a rule does nothing any more.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,7 +180,11 @@ fn does(action: &Action, left: Option<u64>, hits: u64) -> String {
         Action::Pass(_) => "goes on to the real API".into(),
         Action::Throttle(Throttle { latency_ms, up_kbps, down_kbps }) => {
             let speed: Vec<String> = [up_kbps.map(|k| format!("sent at {k} kbit/s")), down_kbps.map(|k| format!("received at {k} kbit/s"))].into_iter().flatten().collect();
-            format!("gets its real answer{}{}", late(*latency_ms), if speed.is_empty() { String::new() } else { format!(", {}", speed.join(" and ")) })
+            let late = match latency_ms {
+                Latency::Between(b) if b.min < b.max => format!(" {} to {} s late", b.min as f64 / 1000.0, b.max as f64 / 1000.0),
+                fixed => late(fixed.most()),
+            };
+            format!("gets its real answer{late}{}", if speed.is_empty() { String::new() } else { format!(", {}", speed.join(" and ")) })
         }
         Action::Fail(f) => match f.kind {
             FailKind::Reset | FailKind::Close => "is cut off without an answer".into(),

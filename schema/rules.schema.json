@@ -42,6 +42,16 @@
         "$ref": "#/$defs/rule"
       }
     },
+    "phases": {
+      "description": "Faults by time, on top of rules: docs/spec/01-rules.md.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/phase"
+      }
+    },
+    "start_on": {
+      "$ref": "#/$defs/match"
+    },
     "expect": {
       "type": "array",
       "items": {
@@ -50,6 +60,17 @@
     }
   },
   "$defs": {
+    "phase": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "for_ms": { "type": "integer", "minimum": 1, "maximum": 86400000 },
+        "rules": { "type": "array", "items": { "$ref": "#/$defs/rule" } },
+        "expect": { "type": "array", "items": { "$ref": "#/$defs/expectation" } }
+      }
+    },
     "hostPattern": {
       "description": "A host name, *. and a name (its subdomains), or an IP address. No https://, no port.",
       "type": "string",
@@ -569,7 +590,7 @@
       "additionalProperties": false,
       "description": "At least one of: latency_ms of 1 or more, up_kbps, down_kbps (a throttle that does nothing is refused).",
       "anyOf": [
-        { "required": ["latency_ms"], "properties": { "latency_ms": { "minimum": 1 } } },
+        { "required": ["latency_ms"], "properties": { "latency_ms": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "object" }] } } },
         { "required": ["up_kbps"], "properties": { "up_kbps": { "type": "integer" } } },
         { "required": ["down_kbps"], "properties": { "down_kbps": { "type": "integer" } } }
       ],
@@ -585,8 +606,19 @@
           "minimum": 1
         },
         "latency_ms": {
-          "type": "integer",
-          "minimum": 0
+          "description": "A number, or min and max for another wait each time, by the session's seed. min is at most max.",
+          "oneOf": [
+            { "type": "integer", "minimum": 0 },
+            {
+              "type": "object",
+              "required": ["min", "max"],
+              "additionalProperties": false,
+              "properties": {
+                "min": { "type": "integer", "minimum": 0 },
+                "max": { "type": "integer", "minimum": 1, "maximum": 600000 }
+              }
+            }
+          ]
         }
       }
     },

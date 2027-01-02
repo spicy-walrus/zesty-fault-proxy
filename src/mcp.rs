@@ -229,6 +229,8 @@ pub struct FlowsQuery {
     pub method: Option<String>,
     pub status: Option<u16>,
     pub rule: Option<String>,
+    /// The phase it began in.
+    pub phase: Option<String>,
     /// Only flows after this flow id: pass the newest id you have seen to get what is new.
     pub since: Option<u64>,
 }
@@ -256,6 +258,8 @@ pub struct WaitForFlow {
     pub matcher: Option<Value>,
     /// The rule that should have handled it (its id).
     pub rule: Option<String>,
+    /// The phase it began in.
+    pub phase: Option<String>,
     pub host: Option<String>,
     pub status: Option<u16>,
     /// e.g. `served`, `forwarded`, `failed:reset`, `throttled`.
@@ -293,7 +297,10 @@ rules:                                # the first match wins; one action each
   - match: { path: /v1/user }
     forward: { delay_ms: 500, rewrite: { status: 200, merge: { name: Ann }, set: [{ pointer: /tags, value: [] }] } }   # or to: "http://localhost:3000"
   - match: { path: "/v1/**" }
-    throttle: { latency_ms: 300, down_kbps: 256 }   # or block: { status: 403 }, or pass: true
+    throttle: { latency_ms: 300, down_kbps: 256 }   # latency_ms also {min: 100, max: 300}; or block: { status: 403 }, or pass: true
+phases:                               # faults by time, on top of rules, from the app's first request to a target, or the one `start_on` (a match) names
+  - { name: well, for_ms: 10000 }                  # without for_ms it waits for `phase_next`
+  - { name: down, rules: [{ match: { path: "/v2/**" }, respond: { status: 503 } }] }
 expect:                               # checks, as for expect_add; `verify` looks at them
   - { name: paid once, match: { method: POST, path: /v1/pay }, count: 1 }   # or count: { min: 1, max: 3 }; within_ms, body_keys
 "#;
@@ -732,7 +739,7 @@ impl FaultProxyMcp {
         let name = p.name.clone();
         let doc = doc.unwrap_or_default();
         let through: Vec<String> = doc.iter().flat_map(|d| &d.allow_writes).map(crate::engine::allowance).collect();
-        let nothing_read = p.document.is_none() || doc.as_ref().is_some_and(|d| d.targets.is_empty() && d.rules.iter().all(|r| r.matcher.host.is_none()));
+        let nothing_read = p.document.is_none() || doc.as_ref().is_some_and(|d| d.targets.is_empty() && d.all_rules().all(|r| r.matcher.host.is_none()));
         let mut result = self.api("POST", "/v1/sessions", Some(body.to_string())).await?;
         if result.is_error != Some(true) && !result.structured_content.as_ref().is_some_and(|v| v["name"].is_string()) {
             return Err(unclear("whether the session was made"));
@@ -1070,7 +1077,7 @@ impl FaultProxyMcp {
         let current = self.current();
         let mut out = json!({"version": health["version"], "proxy": health["proxy"], "session": current});
         // No session is named here but this connection's own: each call that names one keeps it alive.
-        let recent = FlowsQuery { all: None, limit: Some(5), host: None, outcome: None, path: None, method: None, status: None, rule: None, since: None };
+        let recent = FlowsQuery { all: None, limit: Some(5), host: None, outcome: None, path: None, method: None, status: None, rule: None, phase: None, since: None };
         let (sessions, devices, rules, flows) = tokio::join!(self.session_list(), self.devices_list(), self.rule_list(), self.flows_list(Parameters(recent)));
         let mut unknown = Map::new();
         for (name, got) in [("sessions", sessions), ("devices", devices), ("rules", rules), ("flows", flows)] {
@@ -1231,6 +1238,14 @@ impl FaultProxyMcp {
         self.api("POST", &format!("{}/reset", self.s()), None).await
     }
 
+    #[tool(description = "In a session whose phases an agent armed: start their stopped clock, or end the phase that is on. In any other, ask the person.", annotations(open_world_hint = false))]
+    async fn phase_next(&self) -> Result<CallToolResult, McpError> {
+        if self.old {
+            return Ok(restart());
+        }
+        self.api("POST", &format!("{}/phase/next", self.s()), None).await
+    }
+
     #[tool(description = "The session's requests, newest first: method, path, status, outcome, rule. `waiting`: those without an answer yet, and the rule that may hold them. Never bodies or header values.", annotations(read_only_hint = true, open_world_hint = true))]
     async fn flows_list(&self, Parameters(p): Parameters<FlowsQuery>) -> Result<CallToolResult, McpError> {
         // Only a request that was read has a path.
@@ -1243,6 +1258,7 @@ impl FaultProxyMcp {
             ("method", p.method),
             ("status", p.status.map(|s| s.to_string())),
             ("rule", p.rule),
+            ("phase", p.phase),
             ("since", p.since.map(|s| s.to_string())),
         ]);
         let mut result = self.api("GET", &format!("{}/flows?{q}", self.s()), None).await?;
@@ -1265,7 +1281,7 @@ impl FaultProxyMcp {
     async fn wait_for_flow(&self, Parameters(p): Parameters<WaitForFlow>) -> Result<CallToolResult, McpError> {
         let (count, timeout_ms) = (p.count.unwrap_or(1), p.timeout_ms.unwrap_or(10_000).min(120_000));
         if let Some(matcher) = p.matcher {
-            if p.rule.is_some() || p.host.is_some() || p.status.is_some() || p.outcome.is_some() || p.path.is_some() || p.method.is_some() || p.since.is_some() || p.after.is_some() {
+            if p.rule.is_some() || p.host.is_some() || p.status.is_some() || p.outcome.is_some() || p.path.is_some() || p.method.is_some() || p.since.is_some() || p.after.is_some() || p.phase.is_some() {
                 return Err(McpError::invalid_params("`match` takes only `count` and `timeout_ms` beside it: host, method and path go inside it, and an arrival has no rule, status or outcome yet", None));
             }
             let body = json!({"match": matcher, "count": count, "timeout_ms": timeout_ms});
@@ -1277,6 +1293,7 @@ impl FaultProxyMcp {
             ("since", p.since.map(|s| s.to_string())),
             ("after", p.after.map(|s| s.to_string())),
             ("rule", p.rule),
+            ("phase", p.phase),
             ("status", p.status.map(|s| s.to_string())),
             ("outcome", p.outcome),
             ("path", p.path),

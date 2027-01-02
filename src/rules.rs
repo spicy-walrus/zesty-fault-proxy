@@ -23,7 +23,27 @@ pub struct Document {
     pub redact: Vec<String>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Faults by time, on top of `rules` (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<Phase>,
+    /// The request that starts the phases' clock. Absent: any request to a target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_on: Option<Match>,
     #[serde(default)]
+    pub expect: Vec<Expectation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Phase {
+    pub name: String,
+    /// How long it lasts. Without it, until `phase next`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_ms: Option<u64>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+    /// Counts the requests that began in this phase. Never reached, it fails.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expectation>,
 }
 
@@ -59,6 +79,16 @@ pub enum Methods {
 }
 
 impl Document {
+    /// Every rule it names, those of its phases first, as they are tried.
+    pub fn all_rules(&self) -> impl Iterator<Item = &Rule> {
+        self.phases.iter().flat_map(|p| &p.rules).chain(&self.rules)
+    }
+
+    /// Every expectation it names, its own first, then those of its phases.
+    pub fn all_expect(&self) -> impl Iterator<Item = &Expectation> {
+        self.expect.iter().chain(self.phases.iter().flat_map(|p| &p.expect))
+    }
+
     /// What its `allow_writes` gives leave for, in words. A file may be somebody else's.
     pub fn lets_through(&self) -> Option<String> {
         let one = |a: &WriteAllowance| {
@@ -299,6 +329,37 @@ pub struct Fail {
     pub code: Option<u16>,
 }
 
+/// A wait: always the same, or another one each time, evenly spread from `min` to `max`.
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "latency_ms is a number, or {min: 100, max: 300}")]
+pub enum Latency {
+    Fixed(u64),
+    Between(Between),
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Between {
+    pub min: u64,
+    pub max: u64,
+}
+
+impl Default for Latency {
+    fn default() -> Self {
+        Self::Fixed(0)
+    }
+}
+
+impl Latency {
+    /// The longest it can be. Once the engine has decided on a request it is what that one waits.
+    pub fn most(self) -> u64 {
+        match self {
+            Self::Fixed(ms) => ms,
+            Self::Between(b) => b.max,
+        }
+    }
+}
+
 #[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Throttle {
@@ -307,7 +368,7 @@ pub struct Throttle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub up_kbps: Option<u64>,
     #[serde(default)]
-    pub latency_ms: u64,
+    pub latency_ms: Latency,
     // No loss_pct: a proxy sees requests, not packets. deny_unknown_fields refuses it, even as null.
 }
 
@@ -438,6 +499,10 @@ pub fn parse(text: &str) -> Result<Document, RulesError> {
     let raw: Value = crate::yaml::read(text).map_err(RulesError::Parse)?;
     let each = |list: &str| raw.get(list).and_then(Value::as_array).cloned().unwrap_or_default().into_iter().enumerate();
     let mut problems: Vec<String> = each("rules").flat_map(|(i, r)| raw_problems(&r, &format!("rules[{i}]"))).collect();
+    for (p, phase) in each("phases") {
+        let rules = phase.get("rules").and_then(Value::as_array).into_iter().flatten().enumerate();
+        problems.extend(rules.flat_map(|(i, r)| raw_problems(r, &format!("phases[{p}].rules[{i}]"))));
+    }
     for (i, entry) in each("allow_writes") {
         // Read as "no host given", which allows the write to every target.
         problems.extend(empty_keys(&entry, &["host"]).map(|_| format!("allow_writes[{i}]: host is empty: write the host, or leave the line out to allow every target")));
@@ -477,14 +542,18 @@ pub fn validate(doc: &Document) -> Vec<String> {
     for (i, host) in doc.targets.iter().enumerate() {
         out.extend(host_problem(host).map(|p| format!("targets[{i}]: {p}")));
     }
-    for (i, rule) in doc.rules.iter().enumerate() {
-        out.extend(check_rule(rule, &format!("rules[{i}]")));
+    let mut ids = std::collections::BTreeSet::new();
+    let places = doc.rules.iter().enumerate().map(|(i, r)| (format!("rules[{i}]"), r));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.rules.iter().enumerate().map(move |(i, r)| (format!("phases[{p}].rules[{i}]"), r)));
+    for (at, rule) in places.chain(phased) {
+        out.extend(check_rule(rule, &at));
         if let Some(id) = &rule.id
-            && doc.rules[..i].iter().any(|r| r.id.as_ref() == Some(id))
+            && !ids.insert(id)
         {
-            out.push(format!("rules[{i}]: id {id} is used twice in this document"));
+            out.push(format!("{at}: id {id} is used twice in this document"));
         }
     }
+    out.extend(check_phases(doc));
     for (i, a) in doc.allow_writes.iter().enumerate() {
         let host = a.host.as_deref().and_then(host_problem).map(|p| format!("allow_writes[{i}].host: {p}"));
         let rest = [method_problem(&a.method), PathPattern::parse(&a.path).err()].into_iter().flatten().map(|p| format!("allow_writes[{i}]: {p}"));
@@ -498,6 +567,40 @@ pub fn validate(doc: &Document) -> Vec<String> {
     out.extend(check_expectations(&doc.expect));
     out
 }
+
+fn check_phases(doc: &Document) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    for (p, phase) in doc.phases.iter().enumerate() {
+        let at = format!("phases[{p}]");
+        if !valid_id(&phase.name) {
+            out.push(format!("{at}: name {:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit", phase.name));
+        } else if !names.insert(&phase.name) {
+            out.push(format!("{at}: name {} is used twice", phase.name));
+        }
+        if phase.for_ms.is_some_and(|ms| !(1..=MAX_PHASE_MS).contains(&ms)) {
+            out.push(format!("{at}: for_ms is 1 to {MAX_PHASE_MS} (a day)"));
+        }
+        out.extend(check_expectations(&phase.expect).into_iter().map(|p| format!("{at}: {p}")));
+        for e in phase.expect.iter().filter(|e| e.within_ms.is_some()) {
+            out.push(format!("{at}: expect {}: within_ms is not for a phase's expectation: the phase says which requests count", e.name));
+        }
+        for (i, rule) in phase.rules.iter().enumerate() {
+            if rule.limits.window_ms.is_some() {
+                out.push(format!("{at}.rules[{i}]: limits.window_ms is not for a rule in a phase: the phase's for_ms says how long it holds"));
+            }
+        }
+    }
+    match &doc.start_on {
+        Some(_) if doc.phases.is_empty() => out.push("start_on starts the clock of phases, and there are none".into()),
+        Some(m) => out.extend(check_match(m).into_iter().map(|p| format!("start_on: {p}"))),
+        None => {}
+    }
+    out
+}
+
+/// The longest one phase can last.
+pub const MAX_PHASE_MS: u64 = 86_400_000;
 
 pub fn check_expectations(list: &[Expectation]) -> Vec<String> {
     let mut out = Vec::new();
@@ -540,7 +643,10 @@ fn check_rule(rule: &Rule, place: &str) -> Vec<String> {
         Action::Block(b) if b.status.is_some_and(|s| !(400..=599).contains(&s)) => say("block.status is 400 to 599".into()),
         Action::Pass(false) => say("pass must be true".into()),
         Action::Throttle(t) if t.down_kbps == Some(0) || t.up_kbps == Some(0) => say("throttle down_kbps and up_kbps must be at least 1".into()),
-        Action::Throttle(t) if t.down_kbps.is_none() && t.up_kbps.is_none() && t.latency_ms == 0 => {
+        Action::Throttle(Throttle { latency_ms: Latency::Between(b), .. }) if b.min > b.max || b.max == 0 || b.max > MAX_WAIT_MS => {
+            say(format!("throttle.latency_ms: min is at most max, and max is 1 to {MAX_WAIT_MS} (10 minutes)"));
+        }
+        Action::Throttle(t) if t.down_kbps.is_none() && t.up_kbps.is_none() && t.latency_ms.most() == 0 => {
             say("throttle does nothing: set latency_ms (at least 1), up_kbps or down_kbps".into());
         }
         _ => {}

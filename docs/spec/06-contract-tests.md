@@ -288,3 +288,15 @@ Against a stand-in `networksetup`; the real one is out of the tests' reach.
 118. The format that `rules_lint` shows is a document that works.
 100. Every command and argument has a help text. The skill and the page on the MCP server name no command, flag or tool that doesn't exist, and the page lists every tool.
 25. **Planned**: outputs over the size cap are truncated with `truncated: true`.
+
+## Phases
+
+158. A phase holds for its time, counted from the first request to a target; `OPTIONS`, an unread host and, with `start_on`, any other request start nothing.
+159. A request keeps the phase it began in, also when it is judged or answered after that phase.
+160. A phase's rules come before the file's, but none sends a write on past a rule of the file that answers it. A write answered in a phase is not sent later.
+161. A session takes one set of phases. A reset goes back to the first one; disarming all rules takes them along.
+165. A phase without a time lasts until `phase next`, which also starts a stopped clock; `wait-flow --phase` takes only requests that began in the phase it names.
+166. An expectation of a phase counts what began in it, and fails if the phase never began; `run` ends by itself and exits by what the expectations say, and with no request it exits 3.
+162. Where a session lets writes through, `lint` and arming name the phases that hold one back only for a while, and an agent arms or restarts phases only where a person lets agents let writes through.
+163. A flow, its HAR entry, the session, its summary and its end name the phase.
+164. A wait between two ends stays between them, and is the same again for the same seed, rule and count of its requests.

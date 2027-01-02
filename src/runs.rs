@@ -233,13 +233,13 @@ impl Recording {
         let checks: Vec<_> = session
             .engine
             .checks()
-            .map(|(e, count, agent)| SavedCheck {
+            .map(|(e, count, agent, passed)| SavedCheck {
                 name: e.name.clone(),
                 r#match: SavedMatch::new(&e.matcher, !e.body_keys.is_empty()),
                 expected: e.count,
                 within_ms: e.within_ms,
                 count,
-                passed: e.count.accepts(count),
+                passed,
                 agent,
             })
             .collect();

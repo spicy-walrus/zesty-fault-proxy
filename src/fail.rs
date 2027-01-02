@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::capture::Captured;
 use crate::engine::{WEBSOCKET, is_write};
 use crate::flows::Flow;
-use crate::rules::{Action, Answer, Fail, FailKind, Forward, Limits, Match, Methods, PathPattern, PointerSet, Respond, Rewrite, Rule, Throttle};
+use crate::rules::{Latency, Action, Answer, Fail, FailKind, Forward, Limits, Match, Methods, PathPattern, PointerSet, Respond, Rewrite, Rule, Throttle};
 use crate::sessions::Session;
 
 /// The newest requests looked at to say how many would match.
@@ -260,7 +260,7 @@ pub fn plan(ask: &Ask, s: &Session) -> Result<FailReply, String> {
             }
             let real = if passes { " A write really happens there." } else { "" };
             let blocked = if writes && !passes { " A write gets a 403 at once: this session blocks it." } else { "" };
-            (format!("{real}{blocked}"), "throttled", Action::Throttle(Throttle { latency_ms: (seconds * 1000.0).round() as u64, ..Default::default() }))
+            (format!("{real}{blocked}"), "throttled", Action::Throttle(Throttle { latency_ms: Latency::Fixed((seconds * 1000.0).round() as u64), ..Default::default() }))
         }
         What::EmptyList => {
             let set = vec![PointerSet { pointer: list, value: json!([]) }];

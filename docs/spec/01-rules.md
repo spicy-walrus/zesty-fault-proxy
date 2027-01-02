@@ -180,6 +180,9 @@ An option that its `kind` doesn't use is refused: `for_ms` is only for `hang`, `
 
 ### `throttle`
 
+`latency_ms` is a number, or `{ min: 100, max: 300 }` for another wait each time, evenly spread between the two (`max` at most 600000). It is drawn from the
+session's seed, the rule and how many requests the rule has taken, so the same requests to a rule wait the same again, after a `reset` too, whatever others do.
+
 `throttle: { latency_ms: 300, up_kbps: 64, down_kbps: 256 }`: waits `latency_ms`, holds the request for as
 long as its body takes to upload at `up_kbps`, forwards it, then streams the response body at `down_kbps` as it
 arrives (kilobits a second; each at least 1, both optional: absent or `null` leaves that direction unpaced), so a
@@ -214,6 +217,39 @@ A limit without a value (`times:`) is refused: it would mean no limit.
 
 A browser sends a request again by itself when a used connection breaks (seen in Chromium). So `fail: { kind: reset }` with `times: 1` is used up
 without the page noticing, and if `allow_writes` lets the write through, **the second one is real**. Leave out `times` and remove the rule afterwards.
+
+## Phases
+
+Faults by time. `phases` lies on top of `rules`: one phase is on at a time, and its rules come before the file's, which hold all the while.
+
+```yaml
+version: 1
+targets: [api.example.com]
+phases:
+  - { name: well, for_ms: 10000 }
+  - name: down
+    for_ms: 20000
+    rules:
+      - match: { path: /v2/** }
+        respond: { status: 503 }
+  - { name: recovered, for_ms: 30000 }
+```
+
+- `name` is 1 to 64 letters, digits, `.`, `-` and `_`, each used once. `for_ms` is how long it lasts, at most a day. A phase without it waits for
+  `zesty-fault-proxy phase next` (`POST /v1/sessions/{id}/phase/next`, the tool `phase_next`), so a test can step through without clocks. After the last phase, only `rules` hold.
+- **The clock starts with the first request to a target,** in the first phase. `start_on`, beside `phases`, is a `match` that names the request that starts it. `OPTIONS` never does. `phase next`
+  starts a stopped clock too, and else ends the phase that is on.
+- **A request keeps the phase it began in,** also if its body is still arriving when the next begins. What a rule does with it goes on to its end.
+- **A write that was answered or refused is not sent later.** In a session that lets writes through, a write can reach the real API once a phase that answered it has ended:
+  `lint` and arming say which.
+- A phase's rule that would send a write on does not go ahead of a rule in `rules` that answers that write here.
+- A rule in a phase takes the other `limits`, counted over the whole run, but no `window_ms`. The hosts that the phases name are read from the start.
+- A session takes one set of phases. Disarming all its rules takes them along; `reset` goes back to the first phase and waits for a request again.
+- A flow and its HAR entry (`_phase`) name the phase, and `flows --phase` and `wait-flow --phase` go by it. A session, its summary and its end say which is on, how long it still lasts, and how many requests began in each.
+- `expect` in a phase is the top level's `expect`, counting the requests that began in that phase, without `within_ms`. One whose phase never began fails.
+- `zesty-fault-proxy run FILE` runs the phases of a file in which each has a `for_ms`, against a daemon that runs: it makes a session, prints the proxy port, waits for the
+  first request, says each phase, and ends the session after the last. Its exit code says whether the expectations held. Stopped with Ctrl+C, it leaves the session as it is.
+- An agent ends or restarts only phases that an agent armed. It arms, ends or restarts them in a session that lets writes through only where a person [lets agents do that](03-mcp.md#what-only-a-person-can-allow).
 
 ## Expectations
 

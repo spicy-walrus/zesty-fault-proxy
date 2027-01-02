@@ -346,11 +346,18 @@ pub fn fixture_path(base: &Path, rel: &str) -> Result<PathBuf> {
 /// Inline `body_file` where the rules format has it, and nowhere else: a rule's `respond`, and each answer in its
 /// `sequence`. A `body_file` key inside a fixture body or a match is the app's data, left as it is.
 fn inline_body_files(doc: &mut serde_json::Value, base: &Path, warnings: &mut Vec<String>) -> Result<()> {
-    let Some(rules) = doc.get_mut("rules").and_then(serde_json::Value::as_array_mut) else { return Ok(()) };
-    for respond in rules.iter_mut().filter_map(|r| r.get_mut("respond")) {
-        inline_answer(respond, base, warnings)?;
-        if let Some(sequence) = respond.get_mut("sequence").and_then(serde_json::Value::as_array_mut) {
-            sequence.iter_mut().try_for_each(|a| inline_answer(a, base, warnings))?;
+    let Some(doc) = doc.as_object_mut() else { return Ok(()) };
+    for (key, list) in doc.iter_mut() {
+        let lists: Vec<&mut serde_json::Value> = match key.as_str() {
+            "rules" => vec![list],
+            "phases" => list.as_array_mut().into_iter().flatten().filter_map(|p| p.get_mut("rules")).collect(),
+            _ => continue,
+        };
+        for respond in lists.into_iter().filter_map(serde_json::Value::as_array_mut).flatten().filter_map(|r| r.get_mut("respond")) {
+            inline_answer(respond, base, warnings)?;
+            if let Some(sequence) = respond.get_mut("sequence").and_then(serde_json::Value::as_array_mut) {
+                sequence.iter_mut().try_for_each(|a| inline_answer(a, base, warnings))?;
+            }
         }
     }
     Ok(())
@@ -696,6 +703,8 @@ mod tests {
         assert_eq!(doc["rules"][1]["respond"]["sequence"][0]["body_text"], "plain");
         assert!(!doc.to_string().contains("body_file"));
         // A body_file key that is the app's own data (inside a fixture body, or a match) is left alone.
+        std::fs::write(dir.join("phased.yaml"), "version: 1\nphases:\n  - name: a\n    rules: [{ match: { path: /a }, respond: { status: 200, body_file: fixtures/bills.json } }]\n").unwrap();
+        assert!(!read_document(&dir.join("phased.yaml")).unwrap().0.to_string().contains("body_file"));
         std::fs::write(dir.join("data.yaml"), "version: 1\nrules:\n  - id: c\n    match: { path: /c }\n    respond: { status: 200, body: { body_file: not-a-fixture } }\n").unwrap();
         let data: serde_json::Value = serde_json::from_str(&read_document(&dir.join("data.yaml")).unwrap().0).unwrap();
         assert_eq!(data["rules"][0]["respond"]["body"]["body_file"], "not-a-fixture");
