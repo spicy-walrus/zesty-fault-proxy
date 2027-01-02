@@ -5239,6 +5239,11 @@ mod tests {
 
         /// A connection to the stack, handshake done: the stream, what the stack writes, its first byte's number and its window scale.
         async fn open() -> (IpStackTcpStream, PacketReceiver, u32, u8, bool) {
+            open_after(2 * DELAY).await
+        }
+
+        /// The same on a line whose round trip is `round`.
+        async fn open_after(round: Duration) -> (IpStackTcpStream, PacketReceiver, u32, u8, bool) {
             let config = TcpConfig {
                 max_unacked_bytes: NOW.get().window,
                 ..TcpConfig::default()
@@ -5266,7 +5271,7 @@ mod tests {
                 .any(|o| o == TcpOptionElement::SelectiveAcknowledgementPermitted);
             let first = header.sequence_number + 1;
             // The answer to the handshake takes a round trip, as on the line.
-            tokio::time::sleep(2 * DELAY).await;
+            tokio::time::sleep(round).await;
             stream
                 .stream_sender()
                 .send(peer_segment(1001, first, TcpFlags::ACK, 8192, &[]))
@@ -5532,6 +5537,86 @@ mod tests {
                     String::new()
                 }
             )
+        }
+
+        /// A download on a line with a round trip of 3 ms, to a phone that holds its acknowledgement for 40 ms: always, or
+        /// (as stacks do) only where no second segment follows. How long, and how much was sent again for nothing.
+        async fn quick(total: usize, every_second_at_once: bool) -> Option<(Duration, usize)> {
+            const FAR: Duration = Duration::from_micros(1500);
+            const HELD: Duration = Duration::from_millis(40);
+            let (mut stream, mut up_rx, first, _, _) = open_after(2 * FAR).await;
+            let to_stack = stream.stream_sender();
+            let writer = tokio::spawn(async move {
+                let _ = stream.write_all(&vec![7; total]).await;
+                stream
+            });
+            let (mut data, mut acks) = (VecDeque::<(Instant, usize, usize)>::new(), VecDeque::<(Instant, usize)>::new());
+            let (mut have, mut sent, mut waiting, mut held_until) = (0usize, 0usize, 0, None::<Instant>);
+            let start = Instant::now();
+            // It goes on a while after the last byte is there: what is sent for nothing comes then.
+            let mut done = None::<Duration>;
+            while done.is_none_or(|d| start.elapsed() < d + Duration::from_millis(300)) {
+                if start.elapsed() > GIVE_UP {
+                    return None;
+                }
+                let over = done.map(|d| start + d + Duration::from_millis(300));
+                let next = [data.front().map(|x| x.0), acks.front().map(|x| x.0), held_until, over]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + HELD);
+                tokio::select! {
+                    biased;
+                    packet = up_rx.recv() => {
+                        let packet = packet?;
+                        let length = packet.payload.as_ref().map_or(0, |p| p.len());
+                        if length > 0 {
+                            sent += length;
+                            data.push_back((Instant::now() + FAR, tcp_header_of(&packet).sequence_number.wrapping_sub(first) as usize, length));
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        let now = Instant::now();
+                        if let Some((_, have)) = acks.pop_front_if(|x| x.0 <= now) {
+                            to_stack.send(peer_segment(1001, first.wrapping_add(have as u32), TcpFlags::ACK, 8192, &[])).ok()?;
+                        } else if let Some((_, at, length)) = data.pop_front_if(|x| x.0 <= now) {
+                            let old = at + length <= have;
+                            if at <= have {
+                                have = have.max(at + length);
+                            }
+                            if have >= total {
+                                done.get_or_insert(start.elapsed());
+                            }
+                            waiting += 1;
+                            // What is old is answered at once, as is every second segment where the phone does that.
+                            if old || have >= total || every_second_at_once && waiting >= 2 {
+                                acks.push_back((now + FAR, have));
+                                (waiting, held_until) = (0, None);
+                            } else {
+                                held_until.get_or_insert(now + HELD);
+                            }
+                        } else if held_until.is_some_and(|at| at <= now) {
+                            acks.push_back((now + FAR, have));
+                            (waiting, held_until) = (0, None);
+                        }
+                    }
+                }
+            }
+            writer.abort();
+            Some((done?, sent - total))
+        }
+
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn a_quick_line_and_a_phone_that_holds_its_ack() {
+            for (name, every_second) in [("each held 40 ms", false), ("every second at once", true)] {
+                for total in [2_000, 5_000, 30_000, 200_000, 2_000_000] {
+                    let said = quick(total, every_second).await.map_or("never".into(), |(t, again)| {
+                        format!("{:>7.1} ms, {again} bytes again", t.as_secs_f64() * 1000.0)
+                    });
+                    println!("QUICK {name:<22} {total:>8} B  {said}");
+                }
+            }
         }
 
         /// `n` downloads of `total` at once over one line: how long until the last has all.
