@@ -1,4 +1,5 @@
 import type { SessionInfo } from "../../../adapters/npm/src/contract.ts";
+import { HERE } from "./here.ts";
 import { and } from "./reads.ts";
 import type { IconName } from "./icons.ts";
 
@@ -100,7 +101,7 @@ export interface Row {
 }
 
 const KINDS: Record<Place["kind"], [IconName, string]> = {
-  simulator: ["sim", "iOS Simulator"], emulator: ["emu", "Android Emulator"], android: ["droid", "Native Android, ADB"], wireguard: ["droid", "Over Wi-Fi"], address: ["web", "From the network"], port: ["web", "On this Mac"],
+  simulator: ["sim", "iOS Simulator"], emulator: ["emu", "Android Emulator"], android: ["droid", "Native Android, ADB"], wireguard: ["droid", "Over Wi-Fi"], address: ["web", "From the network"], port: ["web", `On ${HERE}`],
 };
 
 const BAD = { off: "", slow: "slow line", lift: "line stopped", ending: "line off again" };

@@ -215,7 +215,7 @@ pub fn lines(now: &Now) -> Vec<Line> {
         lines.extend(now.silent.iter().map(|session| press("sheet", format!("zesty didn’t say what is armed in {}…", safe(session)))));
     }
     lines.push(Line::Apart);
-    lines.extend(now.settings.iter().map(|s| Line::Switch { id: format!("set:{}", s.id), text: s.name.into(), on: s.on }));
+    lines.extend(now.settings.iter().filter(|s| s.on.is_some()).map(|s| Line::Switch { id: format!("set:{}", s.id), text: s.name.clone(), on: s.on }));
     if now.zesty == Zesty::Runs {
         lines.extend(crate::AGENTS_MAY.iter().filter(|(id, _)| now.agents.contains(id)).map(|(id, name)| Line::Switch { id: format!("agents-off:{id}"), text: (*name).into(), on: Some(true) }));
     }
@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn nothing_armed_is_a_short_menu() {
-        let settings = [Setting { id: "agents", name: "Agents may show things", on: Some(true) }];
+        let settings = [Setting { id: "agents", name: "Agents may show things".into(), on: Some(true) }];
         assert_eq!(
             texts(&Now { settings: &settings, ..NOW }),
             ["Show zesty Studio", "-", "(zesty 0.6.0 beta at 127.0.0.1:8790)", "(Nothing is armed)", "-", "Agents may show things", "Read an address…", "-", "Stop…", "Quit zesty Studio"]

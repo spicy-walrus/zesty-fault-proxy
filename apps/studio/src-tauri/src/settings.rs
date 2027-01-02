@@ -17,7 +17,7 @@ pub const PLAIN: &str = "plain-icon";
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Setting {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: String,
     /// None: not known now.
     pub on: Option<bool>,
 }
@@ -57,7 +57,9 @@ impl Settings {
 
     /// As it is now. It asks nobody, so it may be called at any time.
     pub fn list(&self) -> Vec<Setting> {
-        vec![Setting { id: AGENTS, name: "Agents may show things", on: Some(!self.now().off) }, Setting { id: PLAIN, name: "Icon like macOS’s own", on: Some(self.plain.exists()) }]
+        let mut all = vec![Setting { id: AGENTS, name: "Agents may show things".into(), on: Some(!self.now().off) }, Setting { id: PLAIN, name: if cfg!(target_os = "macos") { "Icon like macOS’s own" } else { "Icon in one colour" }.into(), on: Some(self.plain.exists()) }];
+        all.push(Setting { id: crate::newer::ID, name: format!("Version {}", fault_proxy::newer::OURS), on: None });
+        all
     }
 
     /// Switch `id`, and say how all of them are then.
@@ -138,6 +140,8 @@ mod tests {
         assert_eq!(plain(&open().list()), Some(false), "the icon has its colours at first");
         assert_eq!((plain(&open().set(PLAIN, true)), plain(&open().list()), agents(&open().list())), (Some(true), Some(true), Some(true)));
         assert_eq!((plain(&open().set(PLAIN, false)), plain(&open().list())), (Some(false), Some(false)));
+        let version = open().list().into_iter().find(|s| s.id == crate::newer::ID).unwrap();
+        assert_eq!((version.name, version.on), (format!("Version {}", fault_proxy::newer::OURS), None), "manual check exists on every build");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

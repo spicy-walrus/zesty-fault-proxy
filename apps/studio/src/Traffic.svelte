@@ -38,7 +38,7 @@
   import UndoAsk from "./UndoAsk.svelte";
 
   /** `sessions` as last heard; `refresh` asks again. `dropped`: hosts that nobody reads since a restart, which the window says itself. */
-  let { sessions, devices, counts, proxy, refresh, name, version, dropped, settings, set, agentsMay, state: is, seen: icon, ways, address }: { sessions: string[]; devices: Place[]; counts: Count[]; proxy: string; refresh: () => void; name: Snippet; version: string; dropped: string[]; settings: Setting[]; set: (id: string, on: boolean) => void; agentsMay: Agents[]; state: State | undefined; seen: Seen | null | undefined; ways: Ways; address: string } = $props();
+  let { sessions, devices, counts, proxy, refresh, name, version, dropped, settings, set, oncheckupdates, updateNews, updateAnswer, updateBusy, agentsMay, state: is, seen: icon, ways, address }: { sessions: string[]; devices: Place[]; counts: Count[]; proxy: string; refresh: () => void; name: Snippet; version: string; dropped: string[]; settings: Setting[]; set: (id: string, on: boolean) => void; oncheckupdates: () => void; updateNews: import("./news.ts").News | null; updateAnswer: string; updateBusy: boolean; agentsMay: Agents[]; state: State | undefined; seen: Seen | null | undefined; ways: Ways; address: string } = $props();
 
   // `Event` in src-tauri/src/main.rs.
   type Message = FlowEvent | { event: "open" | "lost" | "missing" };
@@ -438,9 +438,12 @@
   }
 
   async function close() {
+    const was = panel;
     panel = "";
     await tick(); // the sheet may have covered the list
-    list.focus();
+    // Appearance came from the button of the status, and goes back to it.
+    if (was === "look") document.querySelector<HTMLButtonElement>("button.now")!.focus();
+    else list.focus();
   }
 
   const change = (id: string, to: Partial<Armed>) => (faults = faults.map(a => (a.id === id ? { ...a, ...to } : a)));
@@ -576,7 +579,7 @@
 
 <div class="tools">
   {@render name()}
-  <Now {lines} state={is} seen={icon} {ways} {version} {address} {devices} {counts} {settings} {session} told={news || unkept} onset={set} agents={agentsMay} onagents={(id, on) => void letAgents(id, on)} onread={host => void readHost(host, false, null)} onundo={undoIn} onask={askStop} onlook={() => leave(() => { runs = false; panel = "look"; })} {refresh} />
+  <Now {lines} state={is} seen={icon} {ways} {version} {address} {devices} {counts} {settings} {session} told={unkept} onset={set} {oncheckupdates} updateNews={updateNews} {updateAnswer} {updateBusy} agents={agentsMay} onagents={(id, on) => void letAgents(id, on)} onread={host => void readHost(host, false, null)} onundo={undoIn} onask={askStop} onlook={() => leave(() => { runs = false; panel = "look"; })} {refresh} />
   <div class="places" role="group" aria-label="Show">
     <button aria-pressed={!runs} onclick={() => (runs = false)}>Requests</button>
     <button aria-pressed={runs} onclick={() => leave(() => (runs = true))}>Runs</button>

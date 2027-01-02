@@ -4,14 +4,21 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use fault_proxy::client::{self, Client, DEFAULT_CONTROL};
+#[cfg(unix)]
 use fault_proxy::flows::for_shell;
 
 /// This window looks at the usual zesty instead of its own, because somebody said so. Until it is closed.
 static INSTEAD: AtomicBool = AtomicBool::new(false);
+static PACKED: OnceLock<PathBuf> = OnceLock::new();
 const NAMES: [&str; 3] = ["FAULT_PROXY_HOME", "FAULT_PROXY_CONTROL", "FAULT_PROXY_SECRET"];
+
+pub fn set_packed(path: PathBuf) {
+    let _ = PACKED.set(path);
+}
 
 fn usual() -> Client {
     Client::of_folder(DEFAULT_CONTROL.parse().expect("a valid address"), &client::usual_dir())
@@ -50,7 +57,7 @@ pub struct Begin {
 pub async fn begin(client: &Client) -> Begin {
     let dir = folder();
     let bin = std::env::var_os("FAULT_PROXY_BIN").filter(|b| !b.is_empty() && !INSTEAD.load(Ordering::Relaxed)).map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = client::home().unwrap_or_default();
     let program = find(bin.as_deref(), std::env::var_os("PATH"), &home);
     let set: Vec<(&str, String)> = if INSTEAD.load(Ordering::Relaxed) { vec![] } else { NAMES[..2].iter().filter_map(|n| Some((*n, std::env::var(n).ok()?))).collect() };
     let ours = program.as_ref().is_none_or(|p| PROGRAMS.iter().any(|name| p.file_name() == Some(name.as_ref())));
@@ -65,24 +72,49 @@ pub async fn begin(client: &Client) -> Begin {
 }
 
 /// By its name everywhere first, then by the old name: from before 0.6, or for scripts until 0.8.
-const PROGRAMS: [&str; 2] = ["zesty-fault-proxy", "fault-proxy"]; // old name
+const PROGRAMS: [&str; 2] = if cfg!(windows) { ["zesty-fault-proxy.exe", "fault-proxy.exe"] } else { ["zesty-fault-proxy", "fault-proxy"] }; // old name
 
+#[cfg(unix)]
 fn line(program: &Path, set: &[(&str, String)]) -> String {
     let quoted = |s: &str| if s.chars().all(|c| c.is_ascii_alphanumeric() || "/.:_-".contains(c)) { s.to_string() } else { for_shell(s) };
     let words: Vec<String> = set.iter().map(|(name, value)| format!("{name}={}", quoted(value))).chain([quoted(&program.to_string_lossy()), "start".into()]).collect();
     words.join(" ")
 }
 
+/// For PowerShell. In single quotes nothing is special but the quote itself, and the curly ones count as one.
+#[cfg(windows)]
+fn line(program: &Path, set: &[(&str, String)]) -> String {
+    let quoted = |s: &str| format!("'{}'", s.chars().flat_map(|c| std::iter::repeat_n(c, if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) { 2 } else { 1 })).collect::<String>());
+    let path = program.to_string_lossy();
+    let run = if path.chars().all(|c| c.is_ascii_alphanumeric() || r"\:._-".contains(c)) { format!("{path} start") } else { format!("& {} start", quoted(&path)) };
+    set.iter().map(|(name, value)| format!("$env:{name}={}; ", quoted(value))).collect::<String>() + &run
+}
+
+/// Whether it is a program that can be started.
+#[cfg(unix)]
+fn runs(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn runs(p: &Path) -> bool {
+    p.is_file()
+}
+
 /// `bin` alone, if it is named. Else the first in `path`, and in the places it is installed in: an app opened from the Finder has nearly no `PATH`.
 fn find(bin: Option<&Path>, path: Option<OsString>, home: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let runs = |p: &PathBuf| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let known = ["/opt/homebrew/bin".into(), "/home/linuxbrew/.linuxbrew/bin".into(), "/usr/local/bin".into(), home.join(".local/bin"), home.join(".cargo/bin")];
+    let installed = cfg!(windows).then(|| home.join(r"AppData\Local\Programs\zesty-fault-proxy")); // as docs/windows.md has it
+    find_in(bin, path, &known.into_iter().chain(installed).collect::<Vec<_>>(), PACKED.get().map(PathBuf::as_path))
+}
+
+fn find_in(bin: Option<&Path>, path: Option<OsString>, known: &[PathBuf], packed: Option<&Path>) -> Option<PathBuf> {
     if let Some(bin) = bin {
-        return Some(bin.to_path_buf()).filter(runs);
+        return Some(bin.to_path_buf()).filter(|p| runs(p));
     }
-    let known = ["/opt/homebrew/bin".into(), "/usr/local/bin".into(), home.join(".local/bin"), home.join(".cargo/bin")];
-    let folders: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default()).chain(known).filter(|d| d.is_absolute()).collect();
-    PROGRAMS.iter().flat_map(|name| folders.iter().map(move |d| d.join(name))).find(runs)
+    let folders: Vec<PathBuf> = std::env::split_paths(&path.unwrap_or_default()).chain(known.iter().cloned()).filter(|d| d.is_absolute()).collect();
+    PROGRAMS.iter().flat_map(|name| folders.iter().map(move |d| d.join(name))).chain(packed.map(Path::to_path_buf)).find(|p| runs(p))
 }
 
 /// What came of pressing the button. Whether it runs now, and what it reads, the window asks from zesty itself.
@@ -160,6 +192,8 @@ fn findings(json: &[u8]) -> Option<Vec<Finding>> {
 async fn run(program: &Path, args: &[String], limit: Duration) -> Option<Option<std::process::Output>> {
     let mut command = tokio::process::Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: else each call from a window opens a console
     if INSTEAD.load(Ordering::Relaxed) {
         for name in NAMES {
             command.env_remove(name);
@@ -218,15 +252,24 @@ async fn takes(client: &Client, limit: Duration) -> Turned {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
-    /// A program in a folder of its own.
+    /// A program in a folder of its own: a script, as this system runs one.
     fn program(folder: &Path, text: &str) -> PathBuf {
         std::fs::create_dir_all(folder).unwrap();
-        let file = folder.join("zesty-fault-proxy");
-        std::fs::write(&file, format!("#!/bin/sh\n{text}\n")).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        file
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = folder.join("zesty-fault-proxy");
+            std::fs::write(&file, format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        }
+        #[cfg(windows)]
+        {
+            let file = folder.join("zesty-fault-proxy.cmd");
+            std::fs::write(&file, format!("@echo off\r\n{text}\r\n")).unwrap();
+            file
+        }
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -236,13 +279,26 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_packaged_program_is_the_fallback_after_an_installed_one() {
+        let home = scratch("packed");
+        let packed = program(&home.join("resources"), "");
+        assert_eq!(find_in(None, None, &[], Some(&packed)), Some(packed.clone()));
+        let installed = program(&home.join("local/bin"), "");
+        assert_eq!(find_in(None, None, &[home.join("local/bin")], Some(&packed)), Some(installed));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_program_is_the_named_one_or_the_first_of_path_and_the_known_places() {
+        use std::os::unix::fs::PermissionsExt as _;
         let home = scratch("find");
         let cargo = program(&home.join(".cargo/bin"), "");
         // Nothing of this Mac's own may be in the way of the last ones.
         if !["/opt/homebrew/bin/zesty-fault-proxy", "/usr/local/bin/zesty-fault-proxy"].iter().any(|p| Path::new(p).exists()) {
-            assert_eq!(find(None, None, &home), Some(cargo));
+            assert_eq!(find(None, Some(OsString::new()), &home), Some(cargo));
             let local = program(&home.join(".local/bin"), "");
             assert_eq!(find(None, Some("/nowhere:bin".into()), &home), Some(local));
         }
@@ -254,11 +310,44 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_program_is_the_named_one_or_the_first_exe_of_path_and_the_known_places() {
+        let home = scratch("find");
+        let exe = |folder: &str| {
+            let file = home.join(folder).join("zesty-fault-proxy.exe");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        let cargo = exe(".cargo\\bin");
+        assert_eq!(find(None, Some(OsString::new()), &home), Some(cargo.clone()));
+        std::fs::remove_file(&cargo).unwrap();
+        // Where docs/windows.md has it put.
+        let installed = exe("AppData\\Local\\Programs\\zesty-fault-proxy");
+        assert_eq!(find(None, Some(OsString::new()), &home), Some(installed));
+        let first = exe("first");
+        assert_eq!(find(None, Some(home.join("first").into()), &home), Some(first.clone()));
+        let gone = home.join("gone.exe");
+        assert_eq!(find(Some(&gone), Some(home.join("first").into()), &home), None, "named, and no other is tried");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_line_for_a_terminal_has_this_windows_own_folder_and_address() {
         assert_eq!(line(Path::new("/opt/homebrew/bin/zesty-fault-proxy"), &[]), "/opt/homebrew/bin/zesty-fault-proxy start");
         let set = [("FAULT_PROXY_HOME", "/Users/a b/x".to_string()), ("FAULT_PROXY_CONTROL", "127.0.0.1:8991".to_string())];
         assert_eq!(line(Path::new("/x/zesty"), &set), "FAULT_PROXY_HOME='/Users/a b/x' FAULT_PROXY_CONTROL=127.0.0.1:8991 /x/zesty start");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_line_for_powershell_has_this_windows_own_folder_and_address() {
+        assert_eq!(line(Path::new(r"C:\zesty\zesty-fault-proxy.exe"), &[]), r"C:\zesty\zesty-fault-proxy.exe start");
+        // PowerShell takes curly quotes for quotes too.
+        let set = [("FAULT_PROXY_HOME", "C:\\a b\\O'Neil\u{2019}s $x".to_string())];
+        assert_eq!(line(Path::new(r"C:\Program Files\z.exe"), &set), "$env:FAULT_PROXY_HOME='C:\\a b\\O''Neil\u{2019}\u{2019}s $x'; & 'C:\\Program Files\\z.exe' start");
     }
 
     #[test]
@@ -296,13 +385,21 @@ mod tests {
         let dir = scratch("press");
         let press = |text: &str, ms: u64| tauri::async_runtime::block_on(press(&program(&dir, text), &["start".into(), "--target=x".into()], Duration::from_millis(ms)));
         let done = |said: &str| Pressed::Done { said: said.into() };
-        assert_eq!(press("echo \"$@\" >&2", 5000), done("start --target=x"));
-        assert_eq!(press("echo started", 5000), done(""));
-        assert_eq!(press("seq 9 >&2; exit 3", 5000), done("5\n6\n7\n8\n9"));
-        assert_eq!(press("exit 3", 5000), Pressed::Unsure, "it failed without a word");
-        assert_eq!(press("echo \"error: unrecognized subcommand 'start'\" >&2; exit 2", 5000), Pressed::Old);
-        assert_eq!(press("sleep 2", 100), Pressed::Unsure);
+        // The same five things, in this system's script.
+        let [words, quiet, many, silent, slow] = if cfg!(windows) {
+            ["echo %~1 %~2 1>&2", "echo started", "for /L %%i in (1,1,9) do @echo %%i 1>&2\r\nexit /b 3", "exit /b 3", "ping -n 3 127.0.0.1 >nul"]
+        } else {
+            ["echo \"$@\" >&2", "echo started", "seq 9 >&2; exit 3", "exit 3", "sleep 2"]
+        };
+        assert_eq!(press(words, 5000), done("start --target=x"));
+        assert_eq!(press(quiet, 5000), done(""));
+        assert_eq!(press(many, 5000), done("5\n6\n7\n8\n9"));
+        assert_eq!(press(silent, 5000), Pressed::Unsure, "it failed without a word");
+        let old = if cfg!(windows) { "echo error: unrecognized subcommand 'start' 1>&2\r\nexit /b 2" } else { "echo \"error: unrecognized subcommand 'start'\" >&2; exit 2" };
+        assert_eq!(press(old, 5000), Pressed::Old);
+        assert_eq!(press(slow, 100), Pressed::Unsure);
         assert_eq!(tauri::async_runtime::block_on(super::press(&dir.join("none"), &[], Duration::from_secs(5))), Pressed::NoProgram);
+        std::thread::sleep(Duration::from_millis(if cfg!(windows) { 2500 } else { 0 })); // the slow one still holds the folder
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

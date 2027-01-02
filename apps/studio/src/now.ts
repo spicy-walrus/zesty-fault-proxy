@@ -1,4 +1,5 @@
 import type { Place } from "./devices.ts";
+import { HERE } from "./here.ts";
 
 /** What zesty says of itself, asked every two seconds. */
 export interface Ways {
@@ -29,7 +30,7 @@ export interface Line {
 
 const port = (proxy: string) => proxy.slice(proxy.lastIndexOf(":") + 1);
 
-/** The address for this Mac: 0.0.0.0 is no place to connect to. */
+/** The address for this computer: 0.0.0.0 is no place to connect to. */
 export const forThisMac = (proxy: string) => (/^(0\.0\.0\.0|\[::\]):/.test(proxy) ? `127.0.0.1:${port(proxy)}` : proxy);
 
 /** zesty now, in a few words: who can come in, or what is wrong. `seen`: undefined until the icon has looked. `through`: a session lets writes through. */
@@ -40,10 +41,10 @@ export function line(state: State | undefined, seen: Seen | null | undefined, wa
     return { look: "unknown", word, who: seen?.shows === "unknown" ? seen.words : "" };
   }
   const too = through ? ", writes let through" : "";
-  if (seen.shows === "open") return { look: "open", word: `Open to the network${too}`, who: "anybody on it can use this Mac" };
+  if (seen.shows === "open") return { look: "open", word: `Open to the network${too}`, who: `anybody on it can use ${HERE}` };
   const phones = devices.filter(d => d.on && d.kind !== "emulator" && d.kind !== "simulator").flatMap(d => d.names[0] ?? []);
   const named = [...new Set(phones)];
-  const who = ["this Mac", ...named.slice(0, 2), ...(named.length > 2 ? [`${named.length - 2} more`] : !named.length && ways.wireguard ? ["phones with a key"] : [])];
+  const who = [HERE, ...named.slice(0, 2), ...(named.length > 2 ? [`${named.length - 2} more`] : !named.length && ways.wireguard ? ["phones with a key"] : [])];
   return { look: "calm", word: `Running${too}`, who: who.join(", ") };
 }
 

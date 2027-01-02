@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { HERE, mac } from "../src/here.ts";
 import type { Place } from "../src/devices.ts";
 import { astray, hangUp, seen, strayed } from "../src/help.ts";
 import { ways, type Guide } from "../src/setup.ts";
@@ -22,8 +23,10 @@ test("it says what was seen, and ticks a step only for the very device that the 
   assert.deepEqual(seen(guide("emu"), [emulator({})], 8899), { text: "Attached: Pixel 9. Nothing has come from it yet.", tick: false });
   assert.deepEqual(seen(guide("emu"), [emulator({ seen_ms: 5 })], 8899), { text: "Seen: something over Pixel 9’s connection", tick: false }, "for zesty it is its port, and any program of this Mac may use that");
   assert.deepEqual(seen(guide("emu"), [emulator({ seen_ms: 5 }), emulator({ names: ["Tablet"], seen_ms: 5 })], 8899), { text: "Seen: something over Pixel 9’s or Tablet’s connection", tick: false });
-  assert.deepEqual(seen(guide("sim"), [place({ kind: "simulator", names: ["iPhone 17e", "iPad"], seen_ms: 5 })], 8899), { text: "Seen: something over iPhone 17e’s or iPad’s connection", tick: false });
-  assert.equal(seen(guide("sim"), [curl, jo], 8899), undefined);
+  if (mac) {
+    assert.deepEqual(seen(guide("sim"), [place({ kind: "simulator", names: ["iPhone 17e", "iPad"], seen_ms: 5 })], 8899), { text: "Seen: something over iPhone 17e’s or iPad’s connection", tick: false });
+    assert.equal(seen(guide("sim"), [curl, jo], 8899), undefined);
+  }
   assert.equal(seen(guide("web", 1), [curl], 8899), undefined, "Playwright makes sessions of its own");
 });
 
@@ -31,15 +34,15 @@ test("a phone that never came gets the address to change, only as a perhaps: wha
   const phone = place({ kind: "wireguard", names: ["jos-iphone"], old_address: { was: "192.168.7.5:51821", now: "192.168.7.9:51821" } });
   assert.deepEqual(strayed([jo, phone]), [{
     what: "jos-iphone hasn’t connected since zesty started.",
-    why: "The settings saved for it on this Mac lead to 192.168.7.5:51821, an address that this Mac doesn’t have. If its WireGuard app says that too, change only the Endpoint there to 192.168.7.9:51821, or to the port of --wg-port if zesty runs with another one now. No key has to be typed. With a VPN on, use this Mac’s Wi-Fi address instead. If it is already right there, or the phone is just off, nothing is wrong: this goes away once it connects.",
+    why: `The settings saved for it on ${HERE} lead to 192.168.7.5:51821, an address that ${HERE} doesn’t have. If its WireGuard app says that too, change only the Endpoint there to 192.168.7.9:51821, or to the port of --wg-port if zesty runs with another one now. No key has to be typed. With a VPN on, use ${HERE}’s Wi-Fi address instead. If it is already right there, or the phone is just off, nothing is wrong: this goes away once it connects.`,
   }]);
 });
 
 test("beside the devices one line names the phones that may look in the wrong place, and leads to the first one's session", () => {
   const phone = (name: string, session: string | null) => place({ kind: "wireguard", names: [name], session, old_address: { was: "192.168.7.5:51821", now: "192.168.7.9:51821" } });
   assert.equal(astray([jo]), undefined, "one that has connected, or whose settings fit");
-  assert.deepEqual(astray([jo, phone("jos-iphone", "a")]), { says: "jos-iphone hasn’t connected since zesty started, and may look for this Mac at an old address.", session: "a" });
-  assert.deepEqual(astray([phone("x", null), phone("y", "b"), phone("z", "c")]), { says: "x, y and z haven’t connected since zesty started, and may look for this Mac at an old address.", session: "b" }, "x is nowhere yet");
+  assert.deepEqual(astray([jo, phone("jos-iphone", "a")]), { says: `jos-iphone hasn’t connected since zesty started, and may look for ${HERE} at an old address.`, session: "a" });
+  assert.deepEqual(astray([phone("x", null), phone("y", "b"), phone("z", "c")]), { says: `x, y and z haven’t connected since zesty started, and may look for ${HERE} at an old address.`, session: "b" }, "x is nowhere yet");
 });
 
 const hung = { host: "api.example.com", ms: 125_000, refused: false };
@@ -59,7 +62,7 @@ test("what was read says only what it can", () => {
     assert.match(why(more), /On Android a browser may accept what an app doesn’t: its debug build has to allow it/);
     assert.doesNotMatch(why(more), /trusts the certificate/);
   }
-  assert.match(why({ kind: "simulator" }), /Each Simulator has to have the certificate for itself/);
+  if (mac) assert.match(why({ kind: "simulator" }), /Each Simulator has to have the certificate for itself/);
   assert.match(why({ kind: "port" }), /Most likely it doesn’t trust/, "programs share a port");
 });
 

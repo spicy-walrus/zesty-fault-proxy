@@ -1,18 +1,24 @@
 {
   "name": "zesty-studio",
+  "version": "0.7.3",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "type": "module",
-  "engines": { "node": ">=23.6" },
+  "engines": {
+    "node": ">=23.6"
+  },
   "scripts": {
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "node --test test/*.test.ts",
     "page": "playwright test",
     "build": "vite build",
+    "version:check": "node check-version.mjs",
     "app": "tauri build --bundles app"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.13.0"
+    "@fontsource-variable/source-code-pro": "6.0.3",
+    "@tauri-apps/api": "2.13.0",
+    "allo-font": "1.2.5"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",

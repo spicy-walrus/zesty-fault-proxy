@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
+  import { held, mac } from "./here.ts";
   import { met, order, row, type Count, type Place } from "./devices.ts";
   import { astray } from "./help.ts";
   import Icon from "./Icon.svelte";
@@ -54,15 +55,15 @@
 
   function onkeydown(e: KeyboardEvent) {
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-    if (e.metaKey || !step) return;
+    if (e.metaKey || e.ctrlKey || !step) return;
     e.preventDefault();
     void go(list[list.indexOf(open) + step]);
   }
 </script>
 
-<!-- ⌘1 to ⌘9, wherever the focus is. -->
+<!-- The system shortcut to each of the first nine sessions, wherever the focus is. -->
 <svelte:window onkeydown={e => {
-  if (!e.metaKey || e.shiftKey || e.altKey || e.ctrlKey || !/^[1-9]$/.test(e.key) || document.querySelector("dialog[open]")) return;
+  if (!held(e) || e.shiftKey || e.altKey || !/^[1-9]$/.test(e.key) || document.querySelector("dialog[open]")) return;
   e.preventDefault();
   void go(list[Number(e.key) - 1]);
 }} />
@@ -73,7 +74,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events (the list takes the keys for every row) -->
       <div
         class="row" role="option" aria-selected={r.session === open} tabindex={r.session === open ? 0 : -1} onclick={() => go(r.session)}
-        title="{r.name}{r.name === r.session ? '' : `, session ${r.session}`}{i < 9 ? ` (⌘${i + 1})` : ''}">
+        title="{r.name}{r.name === r.session ? '' : `, session ${r.session}`}{i < 9 ? ` (${mac ? `⌘${i + 1}` : `Ctrl+${i + 1}`})` : ''}">
         <span class="icon-box"><Icon name={r.icon} />{#if fresh.has(r.session)}<i class="new"></i>{/if}</span>
         <span class="name">{r.name}</span>
         <small>{#if r.bad && !strip}<b>{r.bad}</b>{" · "}{/if}{r.below}</small>

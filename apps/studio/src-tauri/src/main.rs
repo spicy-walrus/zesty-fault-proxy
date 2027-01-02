@@ -1,12 +1,15 @@
 //! zesty Studio: a window that finds the zesty-fault-proxy daemon, shows one session's flows as they happen and can make one
 //! request fail. The control secret stays on this side: the page gets typed replies, never an error as the daemon wrote it.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod answer;
 mod begin;
 mod icon;
 mod journal;
 mod last;
 mod lines;
+mod newer;
 mod picture;
 mod settings;
 mod worn;
@@ -22,14 +25,14 @@ use fault_proxy::follow::{self, Event};
 use journal::{Entry, Journal};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{Menu, MenuItem, Submenu};
 use tauri::{Manager as _, State};
 
 /// What the page shows. App.svelte has the same type.
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Daemon {
-    Connected { address: String, version: String, pid: Option<u64>, proxy: String, wireguard: bool, upstream: Option<String>, sessions: Vec<String>, slows: bool, bad_lines: Vec<String>, devices: Vec<Value>, counts: Vec<Value>, agents: Vec<Value> },
+    Connected { address: String, version: String, app_version: &'static str, pid: Option<u64>, proxy: String, wireguard: bool, upstream: Option<String>, sessions: Vec<String>, slows: bool, bad_lines: Vec<String>, devices: Vec<Value>, counts: Vec<Value>, agents: Vec<Value> },
     /// Nothing listens there.
     Missing { address: String, begin: begin::Begin },
     /// Something listens, but it refused our secret or (`secret: false`) gave no answer a daemon would.
@@ -71,7 +74,8 @@ fn page(send: impl Fn(Event) -> bool) -> impl FnMut(Event) -> bool {
 
 async fn find(client: &Client, limit: Duration) -> Daemon {
     let address = client.addr.to_string();
-    let (status, health) = match tokio::time::timeout(limit, client.call("GET", "/v1/health", None)).await {
+    // Windows takes 2 s to say that nobody listens, which is no silence.
+    let (status, health) = match tokio::time::timeout(limit + fault_proxy::start::REFUSED, client.clone().without_hints().call("GET", "/v1/health", None)).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(e)) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => return Daemon::Missing { address, begin: begin::begin(client).await },
         _ => return Daemon::Silent { address },
@@ -92,7 +96,7 @@ async fn find(client: &Client, limit: Duration) -> Daemon {
                     Ok(Ok((200, v))) => v["sessions"].as_array().into_iter().flatten().map(count).collect::<Option<Vec<_>>>().unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                Daemon::Connected { address, version, pid: health["pid"].as_u64(), proxy, wireguard: health["wireguard_port"].is_u64(), upstream: text("upstream_proxy"), sessions, slows: list("bad_lines").is_some(), bad_lines: list("bad_lines").unwrap_or_default(), devices, counts, agents: agents_may(&health).map(|(id, on)| json!({"id": id, "on": on})).collect() }
+                Daemon::Connected { address, version, app_version: fault_proxy::newer::OURS, pid: health["pid"].as_u64(), proxy, wireguard: health["wireguard_port"].is_u64(), upstream: text("upstream_proxy"), sessions, slows: list("bad_lines").is_some(), bad_lines: list("bad_lines").unwrap_or_default(), devices, counts, agents: agents_may(&health).map(|(id, on)| json!({"id": id, "on": on})).collect() }
             } else {
                 Daemon::Old { address, version }
             }
@@ -550,13 +554,15 @@ enum Look {
 }
 
 async fn look_at(client: &Client, session: &str, id: &str, arm: u64) -> Look {
-    match ask(client, "GET", &format!("/v1/sessions/{session}"), None).await {
+    // Asked once: on Windows each further try at an address where nobody listens takes two seconds.
+    let client = client.clone().without_hints();
+    match client.read("GET", &format!("/v1/sessions/{session}"), None).await {
         Ok((200, mut s)) => match s["rules"].as_array_mut() {
             Some(rules) => rules.iter_mut().find(|r| is_that(r, id, arm)).map_or(Look::Gone, |r| Look::Rule(r.take())),
             None => Look::Unknown,
         },
         Ok((404, _)) => Look::Gone,
-        Err(_) if tokio::net::TcpStream::connect(client.addr).await.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => Look::Nobody,
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused) => Look::Nobody,
         _ => Look::Unknown,
     }
 }
@@ -1019,10 +1025,22 @@ async fn or_say<T>(work: impl Future<Output = T>, say: impl FnOnce()) -> T {
     work.await
 }
 
+/// Beside the journal: what the next start is to say, once, of a quit that didn't hear that all was undone.
+const UNCONFIRMED: &str = "unconfirmed";
+
+/// The journal has the app's own; what others armed has no other trace here.
+fn leave_word(app: &tauri::AppHandle, all: bool) {
+    let what = if all { "all faults, those of others too, were" } else { "what it had armed was" };
+    let words = format!("Last time, zesty Studio quit before zesty confirmed that {what} undone. `zesty-fault-proxy rules armed` shows what is still armed.");
+    let _ = app.path().app_data_dir().and_then(|d| std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(UNCONFIRMED), words)).map_err(Into::into));
+}
+
 /// Undo what was armed here, then quit. `now`: without waiting for it any longer.
 #[tauri::command]
 async fn close(all: bool, now: bool, window: tauri::Window) {
     let (client, faults) = (client(), window.state::<Faults>());
+    // On Windows what was told to quit is gone within 5 s: with a zesty that hangs, what couldn't be undone stays in the journal.
+    let by = tokio::time::Instant::now() + Duration::from_millis(2500);
     // From here on quitting again doesn't wait.
     faults.closing.store(true, Ordering::Relaxed);
     let tell = |event: &str, detail: Value| {
@@ -1032,7 +1050,19 @@ async fn close(all: bool, now: bool, window: tauri::Window) {
     if !now {
         let waits = bad_line(&client).await == Ok(true);
         // Often there is nothing to wait for, and then a hidden window stays away.
-        let left = or_say(undo_to_quit(&client, &faults, all, waits), || _ = waits && tell("closing-waits", Value::Null)).await;
+        let undo = or_say(undo_to_quit(&client, &faults, all, waits), || _ = waits && tell("closing-waits", Value::Null));
+        // Not while a phone's bad line is waited for: the window says so, and Quit again leaves.
+        let had = all || !faults.at(&client).is_empty();
+        let left = if cfg!(windows) && !waits {
+            tokio::time::timeout_at(by, undo).await.unwrap_or_else(|_| {
+                if had {
+                    leave_word(window.app_handle(), all);
+                }
+                Left { others: Some(0), ..Left::default() }
+            })
+        } else {
+            undo.await
+        };
         if left != (Left { others: Some(0), ..Left::default() }) && tell("closing-left", json!(left)) {
             return;
         }
@@ -1057,15 +1087,27 @@ fn editing(on: bool, faults: State<'_, Faults>) {
 /// Closing the window isn't quitting: the icon goes on, and shows the faults. That is said once.
 fn goes_on(window: &tauri::Window) {
     let said = window.app_handle().path().app_data_dir().map(|d| d.join("closing-said"));
-    if !said.as_ref().is_ok_and(|p| p.exists()) && let Some(page) = window.webviews().first() {
-        // Kept before it is said: a page that hangs can't keep the window open a second time.
-        let kept = said.is_ok_and(|p| p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
-        let count = window.state::<Faults>().at(&client()).len();
-        if kept && page.eval(format!("dispatchEvent(new CustomEvent('goes-on', {{ detail: {count} }}))")).is_ok() {
-            return;
+    // On Windows the window goes at once, and Windows says where the app is.
+    #[cfg(windows)]
+    {
+        let news = said.is_ok_and(|p| !p.exists() && p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
+        let _ = window.hide();
+        if news {
+            std::thread::spawn(|| zesty_windows::tell("zesty Studio", "zesty Studio goes on beside the clock. Quit it there."));
         }
     }
-    let _ = window.hide();
+    #[cfg(not(windows))]
+    {
+        if !said.as_ref().is_ok_and(|p| p.exists()) && let Some(page) = window.webviews().first() {
+            // Kept before it is said: a page that hangs can't keep the window open a second time.
+            let kept = said.is_ok_and(|p| p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
+            let count = window.state::<Faults>().at(&client()).len();
+            if kept && page.eval(format!("dispatchEvent(new CustomEvent('goes-on', {{ detail: {count} }}))")).is_ok() {
+                return;
+            }
+        }
+        let _ = window.hide();
+    }
 }
 
 #[tauri::command]
@@ -1288,6 +1330,15 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         first.append(&MenuItem::with_id(app, QUIT, "Quit zesty Studio", true, Some("CmdOrCtrl+Q"))?)?;
     }
     let view = menu.items()?.iter().filter_map(|item| item.as_submenu().cloned()).find(|m| m.text().is_ok_and(|t| t == "View"));
+    // Tauri's usual menu has one on macOS only.
+    let view = match view {
+        None if cfg!(windows) => {
+            let view = Submenu::new(app, "View", true)?;
+            menu.insert(&view, 2)?;
+            Some(view)
+        }
+        view => view,
+    };
     if let Some(view) = view {
         for (id, words, key, _) in ZOOM {
             view.append(&MenuItem::with_id(app, id, words, true, Some(key))?)?;
@@ -1297,6 +1348,12 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 fn main() {
+    // One copy: a second start shows the window of the first.
+    #[cfg(windows)]
+    let first = match zesty_windows::first("Local\\dev.zesty.studio") {
+        Ok(None) => return,
+        first => first.ok().flatten(), // can't be told: better two than none
+    };
     let zoom = Mutex::new(1.0);
     tauri::Builder::default()
         .manage(Watching::default())
@@ -1324,22 +1381,46 @@ fn main() {
                 if window.try_state::<icon::There>().is_some() { goes_on(window) } else { quit(window) }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            let program = if cfg!(windows) { "zesty-fault-proxy.exe" } else { "zesty-fault-proxy" };
+            if let Ok(path) = app.path().resolve(program, tauri::path::BaseDirectory::Resource) {
+                begin::set_packed(path);
+            }
             app.manage(settings::Settings::open(app.path().app_data_dir()?));
             let worn = worn::Worn::open(&app.path().app_data_dir()?);
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_theme(Some(worn.theme()));
+                let _ = window.set_theme(worn.theme());
             }
             app.manage(worn);
+            #[cfg(windows)]
+            {
+                let word = app.path().app_data_dir()?.join(UNCONFIRMED);
+                if let Ok(words) = std::fs::read_to_string(&word) {
+                    // Gone only once it was closed: else it is said again.
+                    std::thread::spawn(move || {
+                        zesty_windows::tell("zesty Studio", &words);
+                        let _ = std::fs::remove_file(word);
+                    });
+                }
+            }
             let journal = Journal::open(&app.path().app_data_dir()?.join("armed")).unwrap_or_default();
             let earlier = journal.entries.iter().map(|e| e.id.clone()).collect();
             app.manage(Faults { earlier: Mutex::new(earlier), journal: Mutex::new(journal), ..Default::default() });
+            #[cfg(windows)]
+            if let Some(first) = first {
+                let app = app.handle().clone();
+                std::thread::spawn(move || {
+                    while first.another() {
+                        icon::open(&app, "");
+                    }
+                });
+            }
             if let Err(e) = icon::show(app.handle()) {
                 eprintln!("no icon in the menu bar: {e}");
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![daemon, watch, armed, rules, disarm, held, check, preview, arm, undo, tidy, left, own, read_host, ended, cut_now, runs, run, earlier, close, go_on, stay, editing, about, begin::start, begin::stop, begin::check_setup, begin::use_other, settings::agents, settings::settings, settings::set, let_agents, make_bad, end_line, cut_short, worn::look_kept, worn::look_keep, icon::look, answer::answer, answer::compare, answer::keep, answer::change])
+        .invoke_handler(tauri::generate_handler![daemon, watch, armed, rules, disarm, held, check, preview, arm, undo, tidy, left, own, read_host, ended, cut_now, runs, run, earlier, close, go_on, stay, editing, about, begin::start, begin::stop, begin::check_setup, begin::use_other, settings::agents, settings::settings, settings::set, let_agents, make_bad, end_line, cut_short, newer::news, newer::open_release, worn::look_kept, worn::look_keep, worn::dock, icon::look, answer::answer, answer::compare, answer::keep, answer::change])
         .build(tauri::generate_context!())
         .expect("zesty Studio could not start")
         .run(|app, event| {
@@ -1407,7 +1488,7 @@ pub(crate) mod tests {
     #[test]
     fn a_daemon_that_streams_flows_is_connected() {
         let (daemon, request) = found(Some((200, health(&["har_share", "flow_stream"]))));
-        assert!(matches!(&daemon, Daemon::Connected { version, proxy, sessions, .. } if version == "9.9.9" && proxy == "127.0.0.1:8899" && sessions == &["default", "phone"]), "{daemon:?}");
+        assert!(matches!(&daemon, Daemon::Connected { version, app_version, proxy, sessions, .. } if version == "9.9.9" && *app_version == fault_proxy::newer::OURS && proxy == "127.0.0.1:8899" && sessions == &["default", "phone"]), "{daemon:?}");
         assert!(request.starts_with("GET /v1/health ") && request.contains(SECRET), "{request}");
     }
 

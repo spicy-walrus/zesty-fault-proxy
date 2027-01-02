@@ -19,6 +19,37 @@ test("the warning that a host isn't read any more stands, however often zesty is
   await expect(warning).toBeHidden();
 });
 
+test("release lookup waits for the settings button and says the newest version", async ({ page }) => {
+  await open(page, [HOST]);
+  await expect.poll(() => calls(page, "news")).toBe(0);
+  await page.getByRole("button", { name: /Running/ }).click();
+  await expect(page.getByText("Version 0.8.0")).toBeVisible();
+  await expect(page.getByText("Asks GitHub for the newest version number.")).toBeVisible();
+  await expect.poll(() => calls(page, "news")).toBe(0);
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "You have the newest version." })).toBeVisible();
+  expect(await calls(page, "news")).toBe(1);
+});
+
+test("one release lookup stays busy, offers the release page and Ubuntu command", async ({ page }) => {
+  await open(page, [HOST]);
+  await page.getByRole("button", { name: /Running/ }).click();
+  await page.evaluate(() => {
+    window.zesty.holdNews = true;
+    window.zesty.news = { state: "update", ours: "0.7.2", version: "0.8.0", command: "sudo apt install zesty-studio_0.8.0_amd64.deb" };
+  });
+  const check = page.locator("#zesty-now button").filter({ hasText: /Check for updates|Checking/ });
+  await check.click();
+  await expect(check).toBeDisabled();
+  await check.click({ force: true });
+  expect(await calls(page, "news")).toBe(1);
+  await page.evaluate(() => window.zesty.releaseNews?.());
+  await expect(page.getByRole("status").filter({ hasText: "0.8.0 is there." })).toBeVisible();
+  await page.getByRole("button", { name: "Open release page" }).click();
+  expect(await calls(page, "open_release")).toBe(1);
+  await expect(page.getByRole("button", { name: "Copy Ubuntu command" })).toBeVisible();
+});
+
 test("on a blocked WebSocket the line that allows it comes first, and the cut is told in zesty's words", async ({ page }) => {
   const websocket = { up: 0, down: 0, closed_by: "block" };
   await open(page, [HOST], [{ id: 1, at_ms: 5, method: "WEBSOCKET", host: HOST, port: null, path: "/live", status: 101, outcome: "blocked", rule: null, duration_ms: 9, to_allow: "allow_writes: []", websocket }]);
@@ -76,6 +107,40 @@ test("what a start from the menu bar said is in the window, also once zesty runs
   await expect(page.getByRole("heading", { name: "zesty isn’t running" })).toBeVisible();
   await expect(page.getByText("port 8899 is taken")).toBeHidden();
 });
+
+test("a different zesty version names what this app brings and what to do", async ({ page }) => {
+  await open(page, [HOST]);
+  await page.evaluate(() => Object.assign(window.zesty, { version: "0.7.1", app_version: "0.8.0" }));
+  await expect(page.getByRole("status").filter({ hasText: "zesty 0.7.1 is running; this app brings 0.8.0." })).toContainText("Install matching versions, then restart zesty.");
+  await expect(page.getByRole("status").filter({ hasText: "zesty 0.7.1 is running" })).toBeVisible();
+});
+
+for (const { platform, modifier } of [
+    { platform: "MacIntel", modifier: "Meta" },
+    { platform: "Win32", modifier: "Control" },
+    { platform: "Linux x86_64", modifier: "Control" },
+]) {
+  test(`session shortcuts and appearance words fit ${platform}`, async ({ page }) => {
+    await page.addInitScript(value => Object.defineProperty(navigator, "platform", { configurable: true, get: () => value }), platform);
+    await open(page, [HOST]);
+    await page.evaluate(() => (window.zesty.bad_lines = Array.from({ length: 9 }, (_, i) => `phone-${i + 1}`)));
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(10);
+    await expect(options.nth(9)).toHaveAttribute("aria-selected", "true");
+    await expect(options.nth(0)).toHaveAttribute("title", platform === "MacIntel" ? /⌘1/ : /Ctrl\+1/);
+    for (let i = 1; i <= 9; i++) {
+      await page.keyboard.press(`${modifier}+${i}`);
+      await expect(options.nth(i - 1)).toHaveAttribute("aria-selected", "true");
+    }
+    await page.getByRole("button", { name: "Running" }).click();
+    await page.getByRole("button", { name: "Appearance…" }).click();
+    await page.getByRole("switch", { name: "Same as this computer" }).check();
+    const pageText = await page.locator("body").innerText();
+    await expect(page.getByRole("switch", { name: "Same as this computer" })).toBeVisible();
+    expect(pageText).toContain("this computer chooses which is seen");
+    if (platform !== "MacIntel") expect(pageText).not.toMatch(/Mac|⌘/);
+  });
+}
 
 test("agents may only after a question, and what is let through is news until it was looked at", async ({ page }) => {
   await open(page, [HOST]);
@@ -304,20 +369,51 @@ test("a mood is worn and kept at once, by the whole window, and there is a way b
   await page.getByRole("button", { name: "Running" }).click();
   await page.getByRole("button", { name: "Appearance…" }).click();
   const sheet = page.getByRole("complementary", { name: "Appearance" });
-  await expect(sheet.getByRole("radio")).toHaveCount(16);
+  await expect(sheet.getByRole("radio")).toHaveCount(20);
   await expect(sheet.getByRole("button", { name: "Back to" }), "nothing was chosen").toHaveCount(0);
   await sheet.getByRole("radio", { name: "Cream" }).check({ force: true });
   await expect.poll(ground).toBe("rgb(255, 248, 232)");
   await sheet.getByRole("radio", { name: "Lime" }).check({ force: true });
   expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "cream", edition: "lime" });
+  // The Dock gets a PNG of these colours.
+  await expect.poll(() => page.evaluate(() => window.zesty.dock?.slice(0, 4))).toEqual([137, 80, 78, 71]);
   // A tile is painted as its own mood, whatever is worn.
   expect(await sheet.locator("[data-mood=navy]").evaluate(e => getComputedStyle(e).backgroundColor)).toBe("rgb(19, 40, 64)");
   await sheet.getByRole("button", { name: "Back to Zest dark, Orange" }).click();
   await expect.poll(ground).toBe("rgb(18, 22, 28)");
+  await expect.poll(() => page.evaluate(() => window.zesty.dock), "as built again").toBeNull();
   expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "dark", edition: "orange" });
   await page.evaluate(() => (window.zesty.full = true));
   await sheet.getByRole("radio", { name: "Paper" }).check({ force: true });
   await expect(sheet.getByRole("alert")).toContainText("This couldn’t be kept");
+});
+
+test("with Same as this computer the window turns with its appearance, between the two moods chosen", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page, [HOST]);
+  const mood = () => page.evaluate(() => document.documentElement.dataset.mood);
+  await page.getByRole("button", { name: "Running" }).click();
+  await page.getByRole("button", { name: "Appearance…" }).click();
+  const sheet = page.getByRole("complementary", { name: "Appearance" });
+  await sheet.getByRole("switch", { name: "Same as this computer" }).check();
+  await expect.poll(mood).toBe("cream");
+  await sheet.getByRole("radio", { name: "Blueberry dark" }).check({ force: true });
+  await expect(sheet.getByRole("radio", { name: "Cream" }), "the light place keeps its own").toBeChecked();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(mood).toBe("blueberry-dark");
+  expect(await page.evaluate(() => window.zesty.look)).toEqual({ mood: "dark", edition: "orange", pair: ["cream", "blueberry-dark"] });
+});
+
+test("Appearance takes the focus when it opens, and gives it back to the button it came from", async ({ page }) => {
+  await open(page, [HOST]);
+  const status = page.getByRole("button", { name: "Running" });
+  await status.focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Appearance…" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("switch", { name: "Same as this computer" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(status).toBeFocused();
 });
 
 test("the window starts in the mood that was kept, before anything is drawn", async ({ page }) => {

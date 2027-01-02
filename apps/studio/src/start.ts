@@ -1,5 +1,6 @@
 import type { Count } from "./devices.ts";
 import { and } from "./reads.ts";
+import { mac } from "./here.ts";
 
 /** `Begin` in src-tauri/src/begin.rs. */
 export interface Begin {
@@ -75,6 +76,6 @@ export function came(p: Pressed): string {
     case "unsure":
       return "It may still be starting. This window goes on looking.";
     case "no_program":
-      return "It couldn’t be run: it is gone, or macOS doesn’t let it.";
+      return `It couldn’t be run: it is gone, or ${mac ? "macOS" : "this computer"} doesn’t let it.`;
   }
 }

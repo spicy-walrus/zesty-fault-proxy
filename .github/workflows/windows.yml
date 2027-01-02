@@ -4,11 +4,15 @@ name: Windows
 on:
   push: { branches: [main] }
   pull_request:
+  workflow_dispatch:
+    inputs:
+      job: { description: Run one Windows job, type: choice, options: [app, windows], default: app }
 permissions: { contents: read }
 # A newer push to a pull request ends the run of the one before it. On main each is finished.
 concurrency: { group: "windows-${{ github.event.pull_request.number || github.sha }}", cancel-in-progress: true }
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'windows'
     runs-on: windows-latest
     timeout-minutes: 30
     env: { CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_INCREMENTAL: 0 }
@@ -35,3 +39,30 @@ jobs:
       # What is for Windows alone is built nowhere else, the unsafe code in win/ included.
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
+  # The desktop app, as rust.yml has it on a Mac. The installer itself isn't built here.
+  app:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'app'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env: { CARGO_PROFILE_DEV_DEBUG: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_INCREMENTAL: 0 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install # the version in rust-toolchain.toml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      # The page first: the app embeds dist when it compiles.
+      - run: npm ci --ignore-scripts && npm run check && npm test && npm run build
+        working-directory: apps/studio
+      - run: cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+        working-directory: apps/studio/src-tauri
+      # What only a running app shows: its window's X, a second start, quitting.
+      - run: cargo build --locked
+      - shell: pwsh
+        run: |
+          $config = @{ app = @{ windows = @(@{ title = 'zesty Studio beta'; width = 1000; height = 700; minWidth = 480; minHeight = 360; additionalBrowserArgs = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9223' }) } } | ConvertTo-Json -Compress -Depth 5
+          npx tauri build --debug --no-bundle --config $config
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh test/windows.ps1 -App src-tauri/target/debug/zesty-studio.exe -Zesty ../../target/debug/zesty-fault-proxy.exe
+          exit $LASTEXITCODE
+        working-directory: apps/studio

@@ -122,7 +122,7 @@
     padding: 0 12px;
     background: var(--win);
     color: var(--text);
-    font: 14px "JetBrains Mono", ui-monospace, monospace;
+    font: 14px var(--mono);
   }
   p[role] {
     margin-top: 10px;

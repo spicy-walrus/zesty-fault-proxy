@@ -51,7 +51,7 @@
 
 {#if !own}
   <p>{phone} has no session of its own: its requests come to {session}, with whatever else is sent there. zesty can make only the line of a phone with its own session bad.</p>
-  <p>Make one with this command in the Terminal app, and then pick it on the left. The file has to name your API under <code>targets</code>: what a session doesn’t read is real.</p>
+  <p>Make one with this command in a terminal, and then pick it on the left. The file has to name your API under <code>targets</code>: what a session doesn’t read is real.</p>
   <p><code>zesty-fault-proxy session new NAME --peer {phone} --rules FILE</code></p>
   <div class="buttons"><button type="button" onclick={onclose}>Close</button></div>
 {:else}

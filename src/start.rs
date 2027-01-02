@@ -31,7 +31,7 @@ const PAUSE: Duration = Duration::from_millis(50);
 #[cfg(windows)]
 const MOMENT: Duration = Duration::from_secs(1);
 /// How long it takes to hear that nobody listens at an address of this machine. Windows asks three times first: 2.04 to 2.07 s, measured.
-pub(crate) const REFUSED: Duration = Duration::from_millis(if cfg!(windows) { 2_500 } else { 0 });
+pub const REFUSED: Duration = Duration::from_millis(if cfg!(windows) { 2_500 } else { 0 });
 /// How long whoever has the address may take to let one in, and then to answer.
 const ANSWER: Duration = Duration::from_secs(2).saturating_add(REFUSED);
 

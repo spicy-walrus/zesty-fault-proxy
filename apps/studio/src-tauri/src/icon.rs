@@ -454,7 +454,7 @@ impl Known {
     }
 }
 
-fn millis() -> u64 {
+pub fn millis() -> u64 {
     (crate::now() / 1000) as u64
 }
 

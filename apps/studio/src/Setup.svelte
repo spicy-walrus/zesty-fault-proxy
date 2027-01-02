@@ -1,5 +1,6 @@
 <script lang="ts">
   import Hosts from "./Hosts.svelte";
+  import { HERE, mac } from "./here.ts";
   import type { Place } from "./devices.ts";
   import { hangUp, seen, strayed } from "./help.ts";
   import Icon from "./Icon.svelte";
@@ -69,7 +70,7 @@
   {#if guide.no}
     <p class="no" role="status">{guide.no}</p>
   {:else}
-    {#if terminal}<p class="quiet terminal">Commands go into the Terminal app of this Mac: copy one, paste it there and press Return.</p>{/if}
+    {#if terminal}<p class="quiet terminal">Commands go into a terminal on {HERE}: copy one, paste it there and press {mac ? "Return" : "Enter"}.</p>{/if}
     <ol>
       {#each guide.steps as { title, does, command, seen: here } (title)}
         <li class={{ done: here && was?.tick }}>
@@ -299,7 +300,7 @@
     border-radius: 9px;
     padding: 7px 12px;
     background: var(--win);
-    font: 500 14px/1.5 "JetBrains Mono", ui-monospace, monospace;
+    font: 500 14px/1.5 var(--mono);
     font-variant-ligatures: none;
     white-space: pre-wrap;
     overflow-wrap: anywhere;

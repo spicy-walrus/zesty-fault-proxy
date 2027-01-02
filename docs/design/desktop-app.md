@@ -71,6 +71,8 @@ stops being JSON.
 - An answer that no longer looks like the edited one is passed on as it is. The window says where they differ, and waits for a newer one to edit.
 - It has an id of the app's own, so nobody else's change takes its place, and it takes nobody else's.
 
+**On Windows** the X hides the window at once, and the first time Windows says where the app is. A second start shows the window of the first. What was told to quit is gone within 5 seconds, also when zesty hangs; what couldn’t be undone stays in the journal, and the next start says once that zesty hadn’t confirmed it. The one wait is for a phone’s bad line, which the window shows. `apps/studio/test/windows.ps1` tries this with the built app.
+
 **Quitting undoes it, closing the window doesn't.** With its window closed the app goes on in the menu bar, where the icon shows what is armed; the first time it says so. Quit
 takes back every fault this copy of the app armed, and asks first if one is still waiting, or if others have one armed: nothing would show that any more, so it names them and offers
 to undo all. Without an icon closing is quitting. Choosing Quit again while it asks counts as a yes, for the faults it asked about and no other. Quit from the Dock and logging out can't be asked
@@ -128,7 +130,7 @@ served, and prove that the app under test recovered. It has two targets:
 - the first served fault within 2 minutes of opening the app;
 - every later fault in 3 clicks: pick, arm, mark.
 
-macOS comes first, 14 or later: the app's page needs the WebKit of Safari 17. `zesty-fault-proxy` itself runs on macOS 11. Windows and Linux follow only if people ask.
+macOS comes first, 14 or later: the app's page needs the WebKit of Safari 17. `zesty-fault-proxy` itself runs on macOS 11. On Windows it builds, with an installer that no release carries yet; Linux follows only if people ask.
 
 ## Who it is for
 
@@ -309,9 +311,9 @@ hosts and ask first, run only scripts the user picked, and not offer active scan
   like ids are already `{id}` there, unless the tester put them back.
 - The app sends the control secret to whatever answers at the control address, every two seconds, as the CLI does when it is run. A program
   on this computer that takes the port while no daemon runs would get it.
-- No analytics, and the fonts ship inside the app. It talks only to the daemon, with one exception, decided but **not built**: a check for a newer
-  version, once a day, against this repository's releases on GitHub. It sends nothing about the user. GitHub sees the address it comes from, as any site does.
-  A switch turns it off.
+- No analytics, and the fonts ship inside the app. It talks only to the daemon unless someone presses **Check for updates** in Settings. That asks GitHub
+  for the newest release number only; it sends no installed version or account details. GitHub sees the request IP and user agent. The button works on every
+  platform and in source builds. It fetches and installs nothing.
 
 ## Outcomes
 
@@ -445,12 +447,14 @@ once in 4 seconds at most, and nothing is drawn into "not running" or "?". The m
 for each bar when it draws it, and there is no answer for all. The half of the orange has the edition's colour; what is armed is orange in
 every edition, with the logo dark in it. "Icon like macOS's own" makes it one colour, the menu bar's, but for the armed one: that is the same in both. Nothing in it moves, and the Dock icon doesn't either.
 
+**The Dock's icon** is the mark in the colours that are worn, for as long as the app runs; with Zest dark and Orange it is the one the app was built with. Once the app has quit, the Dock shows that one again: nothing in the installed app is changed.
+
 **Reduce Motion**, or motion turned off in Settings, stops every animation on this page. Each state is then a still picture, and no
 information is lost: the words, shapes, fills and counts still tell the states apart.
 
 ## Colour tokens
 
-A **mood** colours the whole window and an **edition** colours the brand, which makes 48 combinations. Both are CSS variables, shared by
+A **mood** colours the whole window and an **edition** colours the brand, which makes 64 combinations. Both are CSS variables, shared by
 every window. Zest dark and Orange are the defaults.
 
 ### Editions
@@ -459,11 +463,11 @@ every window. Zest dark and Orange are the defaults.
 Edges, focus rings and signs have `--edge`: the brand in dark moods, the text colour in light ones, where no edition reaches 3:1. No word
 has the brand's colour. The badge that counts what is armed has `--armed`, orange in every edition, as it is a meaning. What warns has
 `--danger`, a text field an edge of `--muted`. Every colour stands once, in `src/look.css`, and `test/look.test.ts` does the sums: 4.5:1 for
-words, 3:1 for edges and signs, also on the tinted grounds, for all 48.
+words, 3:1 for edges and signs, also on the tinted grounds, for all 64.
 
 "Appearance…" in the status sheet opens a sheet with a tile for each mood, painted in its own colours, and one for each edition. **A choice is worn and kept at once,** as any setting of a Mac, and the window beside the sheet
 shows what it does. For as long as the sheet is open, a button leads back to the look from before. The choice is one small file in the app's folder, `look`, and not the page's own, as the menu bar is there without a window. The page asks for it
-before it draws anything. A file that says nothing known counts as Zest dark and Orange. The mark at the top is drawn in the colours that are worn; the one beside an armed fault stays orange.
+before it draws anything. With **Same as the Mac** a light mood and a dark one are chosen (at first Cream and Zest dark), each click filling its own place, and the window and its title bar turn with the Mac. It is off until it is ticked. A file that says nothing known counts as Zest dark and Orange. The mark at the top is drawn in the colours that are worn; the one beside an armed fault stays orange.
 
 | Edition | `--brand` |
 |---|---|
@@ -474,13 +478,15 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 
 ### Outcome colours
 
-| Token | Dark moods | Light moods (Cream, Citrus, Paper, Sunset) |
+| Token | Dark moods | Light moods (Cream, Citrus, Paper, Sunset, Blueberry light, Chilli light) |
 |---|---|---|
 | `--fwd` | `#21B5A0` | `#0F9C89` |
 | `--srv` | `#E67E06` | `#D07B00` |
 | `--thr` | `#2E8FF0` | `#2476C7` |
 | `--blk` | `#D62839` | `#A8102C` |
 | `--fal` | `#C04FB0` | `#86268C` |
+
+Where a colour falls short of 3:1 on a mood's window, that mood alone has its own: Blueberry light `--fwd` `#0F9785` and `--srv` `#C47400`, Chilli light `--srv` `#CA7700`, Sunset `--srv` `#CE7A00`, Graphite `--blk` `#DC4857` and `--fal` `#C153B2`.
 
 ### Moods: surfaces
 
@@ -498,6 +504,10 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 | Graphite | `#26282B` | `#323438` | `#3A3D42` | `#2C2E31` | `#4A4E54` | `#2A2C2F` | `#464A50` |
 | Rust | `#1A110D` | `#251813` | `#2E1F19` | `#20150F` | `#4A3226` | `#1C130E` | `#3A271F` |
 | Sunset | `#F1CFC3` | `#FFF4EF` | `#FFFFFF` | `#FCE6DD` | `#EBC3B4` | `#FBE3D9` | `#F9D6E6` |
+| Blueberry dark | — | `#151930` | `#1D2240` | `#181D38` | `#363A52` | — | `#2E3457` |
+| Blueberry light | — | `#E7EBFB` | `#F6F8FF` | `#E2E7FA` | `#CBD0E4` | — | `#E1E4F7` |
+| Chilli dark | — | `#2D0705` | `#3D0C09` | `#390907` | `#661712` | — | `#541713` |
+| Chilli light | — | `#FFEEE6` | `#FFFAF7` | `#FFD6C5` | `#F0B8A2` | — | `#F3E0D9` |
 
 ### Moods: text and controls
 
@@ -517,10 +527,14 @@ before it draws anything. A file that says nothing known counts as Zest dark and
 | Graphite | `#ECEDEE` | `#B8BCC1` | `#ECEDEE` | `#26282B` | `#D3D9E0` |
 | Rust | `#F6E7DA` | `#CDB3A1` | `#F6E7DA` | `#251813` | `#E9C9A8` |
 | Sunset | `#3A1838` | `#6E4A66` | `#3A1838` | `#FFF4EF` | `#8A2B6A` |
+| Blueberry dark | `#F5F5F7` | `#B4B4BB` | `#A9B4FF` | `#182C42` | `#A9B4FF` |
+| Blueberry light | `#1D1D1F` | `#5C5C63` | `#4450C0` | `#FFFFFF` | `#4450C0` |
+| Chilli dark | `#F5F5F7` | `#D0BEBC` | `#FF655C` | `#2D0705` | `#FF655C` |
+| Chilli light | `#150A06` | `#452419` | `#9E1F00` | `#FFFFFF` | `#9E1F00` |
 
 ### Type
 
-Space Grotesk for titles, Inter for reading, and JetBrains Mono for paths, ids and status codes. Terminal uses JetBrains Mono throughout.
+Allo for everything that is read, and Source Code Pro for paths, ids, commands and status codes. Both are inside the app, under the SIL Open Font License.
 
 ## Decisions
 
@@ -537,15 +551,14 @@ Space Grotesk for titles, Inter for reading, and JetBrains Mono for paths, ids a
 | It opens on Traffic | It is useful from the first request. A dashboard is empty until devices and runs exist |
 | "What would the rules do now?" sends nothing | Sign-in values are never kept, so a request sent again would rarely be the same one, and a write could happen twice |
 | Forwarding to another host never falls back to the real API, and a write needs an `allow_writes` entry naming the new host | A test must not pass against the wrong server, and one rule must not redirect a permission |
-| Editions colour only the brand, never an outcome | The data reads the same in all 48 combinations |
+| Editions colour only the brand, never an outcome | The data reads the same in all 64 combinations |
 | The app runs its bundled `zesty-fault-proxy` command for Doctor and for attaching a device | Both use other tools, such as adb, and Doctor must work when no daemon is running. One implementation keeps the app and the CLI in agreement |
 | Every solid outcome shape gets an edge in the mood's text colour, and the colours stay as they are | In nine of the twelve moods at least one outcome colour falls short of 3:1 on some surface (the lowest is blocked in Graphite, 1.8:1). Text passes 4.5:1 in all of them. One rule fixes every mood, and a colour keeps its meaning |
 | Five MPL-2.0 crates that Tauri needs are allowed, by name, in the app's own `deny.toml` only | The app doesn't change them, and the daemon keeps its permissive-only rule |
 | A Developer ID signs the app before its first download, not before | Local builds don't need it, and macOS blocks unsigned downloads |
-| **Updates (not built):** a button, never silent. The app checks once a day, on by default, with a switch and "Check now" | An old version misses fixes, and an app that changes by itself in the middle of a test can't be trusted |
-| An update waits while a fault is armed or a run is going on (not built) | Installing one restarts the app, and closing it undoes the fault |
-| Updates are signed with a key of their own (not built) | The app can then refuse a download that isn't ours, wherever it came from |
-| No updates from inside the app when Homebrew installed it (not built) | `brew upgrade` does that, and two updaters would get in each other's way |
+| Settings has a “Check for updates” button | No request happens until it is pressed; the app asks GitHub only for the newest release number and sends no installed version or account details |
+| A newer release is found | The app links to its release page; Ubuntu also gets a copyable install command. The app never fetches or installs the release |
+| A trial build is newer than the latest release | The app says that it is a trial build |
 
 ## What the daemon must offer first
 
@@ -570,4 +583,3 @@ The app can't do these through the control API on `main` today. Each is daemon w
 7. **A daemon on another control port** isn't found. The CLI has `FAULT_PROXY_CONTROL`, which an app opened from the Dock doesn't see.
 8. **Read-only mode:** what exactly still works with an older daemon.
 9. **The key that signs updates:** where it lives, and how it is backed up. If it is lost, installed copies can't be updated any more. The rest is [decided](#decisions), and not built.
-10. **Following the system's light and dark setting,** and which two moods that would use. Not in 0.7.

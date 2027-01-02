@@ -6,7 +6,9 @@
   import Begin from "./Begin.svelte";
   import Closing from "./Closing.svelte";
   import GoesOn from "./GoesOn.svelte";
+  import { held } from "./here.ts";
   import type { Agents } from "./leave.ts";
+  import type { News } from "./news.ts";
   import type { Setting } from "./Now.svelte";
   import type { Seen, Ways } from "./now.ts";
   import { badLines, stillBad, type Count, type Place } from "./devices.ts";
@@ -16,7 +18,7 @@
 
   // `Daemon` in src-tauri/src/main.rs.
   type Daemon = { address: string } & (
-    | ({ state: "connected"; pid: number | null; devices: Place[]; counts: Count[]; agents: Agents[] } & Ways & Pick<HealthReply, "version" | "proxy" | "sessions">)
+    | ({ state: "connected"; app_version: string; pid: number | null; devices: Place[]; counts: Count[]; agents: Agents[] } & Ways & Pick<HealthReply, "version" | "proxy" | "sessions">)
     | { state: "missing"; begin: Missing }
     | { state: "refused"; secret: boolean }
     | { state: "silent" }
@@ -36,7 +38,27 @@
   // What can be switched, as the Rust half has it: the menu bar has the same list.
   let settings = $state.raw<Setting[]>([]);
   let seen = $state.raw<Seen | null>();
-  const set = async (id: string, on: boolean) => (settings = await invoke<Setting[]>("set", { id, on }));
+  const set = async (id: string, on: boolean) => {
+    settings = await invoke<Setting[]>("set", { id, on });
+  };
+  let news = $state.raw<News | null>(null);
+  let updateAnswer = $state("");
+  let updateBusy = $state(false);
+  async function checkForUpdates() {
+    if (updateBusy) return;
+    updateBusy = true;
+    updateAnswer = "";
+    news = null;
+    try {
+      news = await invoke<News>("news");
+      updateAnswer = news.state === "current" ? "You have the newest version." : news.state === "update" ? `${news.version} is there.` : `This is a trial build (${news.ours}). The newest release is ${news.latest}.`;
+    } catch {
+      news = null;
+      updateAnswer = "GitHub couldn't be reached. Try again later.";
+    } finally {
+      updateBusy = false;
+    }
+  }
   // Until 0.5 the page kept it. Off stays off.
   const NO = "no-agents";
   if (localStorage.getItem(NO) !== null) void set("agents", false).then(() => localStorage.removeItem(NO));
@@ -111,6 +133,9 @@
       <button onclick={() => (memory = { ...memory, before: [] })}>Leave it</button>
     </div>
   {/if}
+  {#if daemon?.state === "connected" && daemon.version !== daemon.app_version}
+    <p class="strip" role="status">zesty {daemon.version} is running; this app brings {daemon.app_version}. Install matching versions, then restart zesty.</p>
+  {/if}
   {#if daemon?.state === "connected" && said}
     <div class="strip" role="status">
       <p class="said">{said}</p>
@@ -122,11 +147,18 @@
   <!-- Nothing is armed in a zesty that is gone. -->
   <!-- Once there, always there: it holds the only Undo for what was armed. -->
   {#if known}
-    <Traffic sessions={known.sessions} devices={known.devices} counts={daemon?.state === "missing" ? known.counts.map(c => ({ ...c, armed: 0 })) : known.counts} proxy={known.proxy} refresh={check} dropped={lost} {name} version={known.version} {settings} set={(id, on) => void set(id, on)} agentsMay={known.agents} state={daemon?.state} {seen} ways={known} address={known.address} />
+    <Traffic sessions={known.sessions} devices={known.devices} counts={daemon?.state === "missing" ? known.counts.map(c => ({ ...c, armed: 0 })) : known.counts} proxy={known.proxy} refresh={check} dropped={lost} {name} version={known.version} {settings} set={(id, on) => void set(id, on)} oncheckupdates={checkForUpdates} updateNews={news} {updateAnswer} {updateBusy} agentsMay={known.agents} state={daemon?.state} {seen} ways={known} address={known.address} />
   {/if}
 </main>
 <Closing />
 <GoesOn lines={known && daemon?.state !== "missing" ? stillBad(badLines(known.bad_lines, known.devices)) : []} />
+<!-- The menu has = - and 0 and takes them first. On many keyboards = needs Shift, and + is a key of its own. -->
+<svelte:window onkeydown={e => {
+  const to = { "+": "larger", "-": "smaller", "0": "actual" }[e.key];
+  if (!to || !held(e) || e.altKey) return;
+  e.preventDefault();
+  void invoke("size", { to });
+}} />
 <!-- Its one entry is Reload. A field keeps its own, for cut and paste. -->
 <svelte:document oncontextmenu={e => (e.target as Element).closest("input") || e.preventDefault()} />
 
@@ -138,7 +170,7 @@
     border-top: 3px solid var(--brand);
     background: var(--win);
     color: var(--text);
-    font: 14px/1.5 Inter, system-ui, sans-serif;
+    font: 14px/1.5 var(--font);
   }
   main {
     display: flex;
@@ -226,7 +258,7 @@
   }
   :global(dd),
   :global(code) {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: var(--mono);
     font-size: 13px;
   }
   :global(code) {
@@ -247,7 +279,7 @@
     padding: 0 14px;
     background: var(--panel);
     color: var(--text);
-    font: 600 14px/1 Inter, system-ui, sans-serif;
+    font: 600 14px/1 var(--font);
     white-space: nowrap;
     cursor: pointer;
     transition: transform 0.16s cubic-bezier(0.3, 1.6, 0.5, 1), border-color 0.16s, color 0.16s;
@@ -336,7 +368,7 @@
       linear-gradient(var(--brand), var(--brand)) bottom / 100% 0 no-repeat,
       var(--panel);
     color: var(--text);
-    font: 600 14px Inter, system-ui, sans-serif;
+    font: 600 14px var(--font);
     text-overflow: ellipsis;
     cursor: pointer;
     transition: background-size 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.16s, color 0.16s;

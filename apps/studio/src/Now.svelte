@@ -29,6 +29,10 @@
     /** What went wrong with the last address. */
     told: string;
     onset: (id: string, on: boolean) => void;
+    oncheckupdates: () => void;
+    updateNews: import("./news.ts").News | null;
+    updateAnswer: string;
+    updateBusy: boolean;
     /** What agents may. One that this zesty doesn't have isn't there. */
     agents: Agents[];
     onagents: (id: Agents["id"], on: boolean) => void;
@@ -40,7 +44,7 @@
     onlook: () => void;
     refresh: () => void;
   }
-  let { lines, state: is, seen, ways, version, address, devices, counts, settings, session, told, onset, agents, onagents, onread, onundo, onask, onlook, refresh }: Props = $props();
+  let { lines, state: is, seen, ways, version, address, devices, counts, settings, session, told, onset, oncheckupdates, updateNews, updateAnswer, updateBusy, agents, onagents, onread, onundo, onask, onlook, refresh }: Props = $props();
 
   const SHAPES = { calm: "●", open: "◆", stopped: "○", unknown: "?" } as const;
   const through = $derived(leaves(counts));
@@ -165,7 +169,11 @@
     </section>
     <section aria-label="Settings">
       {#each settings.filter(s => s.id !== "plain-icon") as s (s.id)}
-        <label class="line"><strong>{s.name}</strong><input type="checkbox" role="switch" checked={s.on === true} disabled={s.on === null} onchange={e => { const box = e.currentTarget, on = box.checked; box.checked = s.on === true; onset(s.id, on); }} /></label>
+        {#if s.id === "newer"}
+          <div class="line update"><div><strong>{s.name}</strong><button disabled={updateBusy} onclick={oncheckupdates}>{updateBusy ? "Checking…" : "Check for updates"}</button><span class="quiet small">Asks GitHub for the newest version number.</span>{#if updateAnswer}<span class="small" role="status">{updateAnswer}</span>{/if}{#if updateNews && updateNews.state === "update"}<div class="acts"><button onclick={() => void invoke("open_release", { version: updateNews.version })}>Open release page</button>{#if updateNews.command}<button onclick={() => void navigator.clipboard.writeText(updateNews.command ?? "")}>Copy Ubuntu command</button>{/if}</div>{/if}</div></div>
+        {:else}
+          <label class="line"><strong>{s.name}</strong><input type="checkbox" role="switch" checked={s.on === true} disabled={s.on === null} onchange={e => { const box = e.currentTarget, on = box.checked; box.checked = s.on === true; onset(s.id, on); }} /></label>
+        {/if}
       {/each}
       {#each agents as a (a.id)}
         <label class="line"><span><strong>{MAY[a.id].name}</strong><br /><span class="quiet small">{a.on ? MAY[a.id].on : MAY[a.id].off}</span></span><input type="checkbox" role="switch" aria-label={MAY[a.id].name} checked={a.on} onchange={e => { const box = e.currentTarget, on = box.checked; box.checked = a.on; onagents(a.id, on); }} /></label>
@@ -290,7 +298,7 @@
     padding: 0 12px;
     background: var(--side);
     color: var(--text);
-    font: 14px Inter, system-ui, sans-serif;
+    font: 14px var(--font);
   }
   .found {
     margin-top: 8px;

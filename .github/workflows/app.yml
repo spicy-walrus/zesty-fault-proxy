@@ -1,0 +1,127 @@
+name: Studio trial
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths: ["apps/**", ".github/workflows/app.yml"]
+permissions: { contents: read }
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24.24.0, package-manager-cache: false }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth dbus-x11
+      - run: rustup toolchain install
+      - run: npm ci --ignore-scripts && npm run version:check && npm run check && npm test && npm run build
+        working-directory: apps/studio
+      - run: cargo test --manifest-path apps/studio/src-tauri/Cargo.toml --locked
+      - if: runner.os == 'Linux'
+        run: cargo test --manifest-path apps/studio/src-tauri/Cargo.toml --locked
+      - run: cargo build --release --locked --bin zesty-fault-proxy
+      - if: runner.os != 'Linux'
+        run: mkdir -p apps/studio/src-tauri/resources && cp target/release/zesty-fault-proxy${{ runner.os == 'Windows' && '.exe' || '' }} apps/studio/src-tauri/resources/
+      - if: runner.os == 'macOS'
+        run: codesign --force --sign - --options runtime --identifier zesty-fault-proxy src-tauri/resources/zesty-fault-proxy && codesign --verify --strict src-tauri/resources/zesty-fault-proxy
+        working-directory: apps/studio
+      - if: runner.os == 'Linux'
+        run: bash deb.sh "$GITHUB_WORKSPACE/target/release/zesty-fault-proxy"
+        working-directory: apps/studio
+      - if: runner.os != 'Linux'
+        run: node licences.mjs > src-tauri/resources/libraries.txt
+        working-directory: apps/studio
+      - if: runner.os == 'macOS'
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
+          npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked
+          mkdir -p "$RUNNER_TEMP/package"
+          bundle="src-tauri/target/release/bundle/macos/zesty Studio.app"
+          codesign --verify --strict --deep "$bundle"
+          codesign -dv --verbose=4 "$bundle" > "$RUNNER_TEMP/signature.txt" 2>&1
+          cat "$RUNNER_TEMP/signature.txt"
+          grep -Fx 'Identifier=dev.zesty.studio' "$RUNNER_TEMP/signature.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/signature.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/signature.txt"; then echo '::error::the app bundle only has the linker signature'; exit 1; fi
+          ditto -c -k --keepParent "$bundle" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          ditto -x -k "$RUNNER_TEMP/package/zesty-studio-macos.zip" "$RUNNER_TEMP/unpacked"
+          checked="$RUNNER_TEMP/unpacked/zesty Studio.app"
+          codesign --verify --strict --deep "$checked"
+          codesign -dv --verbose=4 "$checked" > "$RUNNER_TEMP/unpacked-signature.txt" 2>&1
+          grep -Fx 'Identifier=dev.zesty.studio' "$RUNNER_TEMP/unpacked-signature.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/unpacked-signature.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/unpacked-signature.txt"; then echo '::error::the zipped app lost its bundle signature'; exit 1; fi
+          codesign --verify --strict "$checked/Contents/Resources/zesty-fault-proxy"
+          codesign -dv --verbose=4 "$checked/Contents/Resources/zesty-fault-proxy" > "$RUNNER_TEMP/cli-signature.txt" 2>&1
+          grep -Fx 'Identifier=zesty-fault-proxy' "$RUNNER_TEMP/cli-signature.txt"
+          grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/cli-signature.txt"
+          grep -E 'flags=.*runtime' "$RUNNER_TEMP/cli-signature.txt"
+          if grep -q 'linker-signed' "$RUNNER_TEMP/cli-signature.txt"; then echo '::error::the packed zesty program has only the linker signature'; exit 1; fi
+          app="$checked/Contents/MacOS/zesty-studio"
+          cli="$checked/Contents/Resources/zesty-fault-proxy"
+          notices="$checked/Contents/Resources/libraries.txt"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$checked/Contents/Info.plist" | grep -Fx "$v"
+          node smoke.mjs "$app" "$cli" "$notices" "$v"
+          xattr -w com.apple.quarantine "0081;$(printf '%x' "$(date +%s)");Safari;" "$checked"
+          if spctl -a -vv "$checked" > "$RUNNER_TEMP/spctl.txt" 2>&1; then echo '::error::quarantined, unnotarized app was accepted'; cat "$RUNNER_TEMP/spctl.txt"; exit 1; fi
+          cat "$RUNNER_TEMP/spctl.txt"
+          grep -qi 'rejected' "$RUNNER_TEMP/spctl.txt"
+          if syspolicy_check distribution "$checked" > "$RUNNER_TEMP/syspolicy.txt" 2>&1; then echo '::error::unnotarized app passed distribution assessment'; cat "$RUNNER_TEMP/syspolicy.txt"; exit 1; fi
+          cat "$RUNNER_TEMP/syspolicy.txt"
+          grep -q 'Adhoc Signed App' "$RUNNER_TEMP/syspolicy.txt"
+          grep -q 'Notary Ticket Missing' "$RUNNER_TEMP/syspolicy.txt"
+          if grep -Eiq 'Codesign Error|code has no resources|does not fully cover|invalid signature|damaged' "$RUNNER_TEMP/syspolicy.txt"; then echo '::error::the app has an invalid or incomplete signature'; exit 1; fi
+          echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/zesty-studio-macos.zip")"
+        id: package-macos
+        working-directory: apps/studio
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (Select-String -Path ../../Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches.Groups[1].Value
+          npx tauri build --ci --bundles nsis --config "{`"version`":`"$v`",`"bundle`":{`"resources`":{`"resources/zesty-fault-proxy.exe`":`"zesty-fault-proxy.exe`",`"resources/libraries.txt`":`"libraries.txt`"}}}" -- --locked
+          $installer = Get-ChildItem src-tauri\target\release\bundle\nsis -Filter *.exe | Select-Object -First 1
+          $install = Join-Path $env:RUNNER_TEMP 'studio'
+          Start-Process $installer.FullName -Wait -ArgumentList @('/S', "/D=$install")
+          $app = Join-Path $install 'zesty-studio.exe'
+          $cli = Join-Path $install 'zesty-fault-proxy.exe'
+          $notices = Join-Path $install 'libraries.txt'
+          if ((Get-Item $app).VersionInfo.ProductVersion -notlike "$v*") { throw 'Studio package version mismatch' }
+          node smoke.mjs $app $cli $notices $v
+          $packageDir = Join-Path $env:RUNNER_TEMP 'package'
+          New-Item -ItemType Directory -Force $packageDir | Out-Null
+          $package = Join-Path $packageDir 'zesty-studio-windows.exe'
+          Copy-Item $installer.FullName $package
+          Write-Output "package bytes: $((Get-Item $package).Length)"
+        id: package-windows
+        working-directory: apps/studio
+      - if: runner.os == 'Linux'
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
+          deb=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
+          mkdir -p "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/package"
+          dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
+          test "$(dpkg-deb -f "$deb" Version)" = "$v"
+          cli="$RUNNER_TEMP/pkg/usr/bin/zesty-fault-proxy"
+          notices="$RUNNER_TEMP/pkg/usr/share/doc/zesty-studio/libraries.txt"
+          app="$RUNNER_TEMP/pkg/usr/bin/zesty-studio"
+          "$cli" --version | grep -Fx "zesty-fault-proxy $v"
+          test -s "$notices"
+          node smoke.mjs "$app" "$cli" "$notices" "$v"
+          cp "$deb" "$RUNNER_TEMP/package/zesty-studio-linux.deb"
+          echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/zesty-studio-linux.deb")"
+        id: package-linux
+        working-directory: apps/studio
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zesty-studio-${{ runner.os }}
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 3

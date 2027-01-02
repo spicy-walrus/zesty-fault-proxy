@@ -1,8 +1,13 @@
-/* Every colour of the app, once: 12 moods and 4 editions, from docs/design/desktop-app.md. A mood colours all that stands in the element that has it, an
-   edition the brand. test/look.test.ts does the sums for all 48. */
+@import "@fontsource-variable/source-code-pro/wght.css";
+/* In the app itself, as it asks nobody on the internet. Allo's own style sheet would bring its italics along, which no page uses. */
+@font-face { font-family: Allo; src: url("allo-font/fonts/webfonts/AlloVariableFriendly.woff2") format("woff2"); font-weight: 100 900; }
+/* Every colour of the app, once: 16 moods and 4 editions, from docs/design/desktop-app.md. A mood colours all that stands in the element that has it, an
+   edition the brand. test/look.test.ts does the sums for all 64. */
 :root,
 [data-mood] {
   color-scheme: dark;
+  --font: Allo, system-ui, sans-serif;
+  --mono: "Source Code Pro Variable", ui-monospace, monospace;
   /* Words on the brand, and on what is armed. */
   --ink: #1a1206;
   /* A meaning, not the brand. */
@@ -19,7 +24,7 @@
   --blk: #d62839;
   --fal: #c04fb0;
 }
-:is([data-mood="cream"], [data-mood="citrus"], [data-mood="paper"], [data-mood="sunset"]) {
+:is([data-mood="cream"], [data-mood="citrus"], [data-mood="paper"], [data-mood="sunset"], [data-mood="blueberry-light"], [data-mood="chilli-light"]) {
   color-scheme: light;
   --edge: var(--text);
   --danger: #b3261e;
@@ -40,9 +45,13 @@
 [data-mood="dusk"] { --win: #1d1530; --panel: #251b3d; --side: #181128; --sel: #2e2249; --line: #3a2d57; --text: #f3e9ff; --muted: #b7a6d1; --accent: #f3e9ff; --on: #1d1530; --link: #c9b2ff; }
 [data-mood="contrast"] { --win: #000000; --panel: #000000; --side: #000000; --sel: #262626; --line: #ffffff; --text: #ffffff; --muted: #e6e6e6; --accent: #ffffff; --on: #000000; --link: #ffffff; }
 [data-mood="tokyo"] { --win: #1a1b26; --panel: #1f2335; --side: #16161e; --sel: #283457; --line: #2f334d; --text: #c0caf5; --muted: #9aa5ce; --accent: #7aa2f7; --on: #16161e; --link: #7dcfff; }
-[data-mood="graphite"] { --win: #323438; --panel: #3a3d42; --side: #2c2e31; --sel: #464a50; --line: #4a4e54; --text: #ecedee; --muted: #b8bcc1; --accent: #ecedee; --on: #26282b; --link: #d3d9e0; }
+[data-mood="graphite"] { --win: #323438; --panel: #3a3d42; --side: #2c2e31; --sel: #464a50; --line: #4a4e54; --text: #ecedee; --muted: #b8bcc1; --accent: #ecedee; --on: #26282b; --link: #d3d9e0; --blk: #dc4857; --fal: #c153b2; }
 [data-mood="rust"] { --win: #251813; --panel: #2e1f19; --side: #20150f; --sel: #3a271f; --line: #4a3226; --text: #f6e7da; --muted: #cdb3a1; --accent: #f6e7da; --on: #251813; --link: #e9c9a8; }
-[data-mood="sunset"] { --win: #fff4ef; --panel: #ffffff; --side: #fce6dd; --sel: #f9d6e6; --line: #ebc3b4; --text: #3a1838; --muted: #6e4a66; --accent: #3a1838; --on: #fff4ef; --link: #8a2b6a; }
+[data-mood="sunset"] { --win: #fff4ef; --panel: #ffffff; --side: #fce6dd; --sel: #f9d6e6; --line: #ebc3b4; --text: #3a1838; --muted: #6e4a66; --accent: #3a1838; --on: #fff4ef; --link: #8a2b6a; --srv: #ce7a00; }
+[data-mood="blueberry-dark"] { --win: #151930; --panel: #1d2240; --side: #181d38; --sel: #2e3457; --line: #363a52; --text: #f5f5f7; --muted: #b4b4bb; --accent: #a9b4ff; --on: #182c42; --link: #a9b4ff; }
+[data-mood="blueberry-light"] { --win: #e7ebfb; --panel: #f6f8ff; --side: #e2e7fa; --sel: #e1e4f7; --line: #cbd0e4; --text: #1d1d1f; --muted: #5c5c63; --accent: #4450c0; --on: #ffffff; --link: #4450c0; --fwd: #0f9785; --srv: #c47400; }
+[data-mood="chilli-dark"] { --win: #2d0705; --panel: #3d0c09; --side: #390907; --sel: #541713; --line: #661712; --text: #f5f5f7; --muted: #d0bebc; --accent: #ff655c; --on: #2d0705; --link: #ff655c; }
+[data-mood="chilli-light"] { --win: #ffeee6; --panel: #fffaf7; --side: #ffd6c5; --sel: #f3e0d9; --line: #f0b8a2; --text: #150a06; --muted: #452419; --accent: #9e1f00; --on: #ffffff; --link: #9e1f00; --srv: #ca7700; }
 :root, [data-edition="orange"] { --brand: #ff9f1c; }
 [data-edition="lemon"] { --brand: #ffd43b; }
 [data-edition="lime"] { --brand: #8bd12f; }
