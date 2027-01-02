@@ -58,9 +58,8 @@ jobs:
           $install = Join-Path $env:RUNNER_TEMP 'studio'
           Start-Process $installer.FullName -Wait -ArgumentList @('/S', "/D=$install")
           $app = Join-Path $install 'zesty-studio.exe'
-          $cli = Join-Path $install 'resources\zesty-fault-proxy.exe'
-          $notices = Join-Path $install 'resources\libraries.txt'
-          if (!(Test-Path $cli)) { Get-ChildItem $install -Recurse -File | ForEach-Object FullName; throw 'Packaged CLI missing from NSIS install' }
+          $cli = Join-Path $install 'zesty-fault-proxy.exe'
+          $notices = Join-Path $install 'libraries.txt'
           if ((Get-Item $app).VersionInfo.ProductVersion -notlike "$v*") { throw 'Studio package version mismatch' }
           node smoke.mjs $app $cli $notices $v
           $packageDir = Join-Path $env:RUNNER_TEMP 'package'
