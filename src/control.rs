@@ -805,6 +805,12 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             };
             match ended {
             Ok(mut s) => {
+                // Only told to stop, a task holds its socket until it gets its turn. The answer says that the ports are closed.
+                for task in s.listener.iter().chain(s.forwards.iter().map(|(_, task)| task)) {
+                    while !task.is_finished() {
+                        tokio::task::yield_now().await;
+                    }
+                }
                 let expectations = s.engine.verify();
                 let mut out = SessionEnded {
                     ended: name.to_string(), passed: crate::engine::passed(&expectations), requests: s.engine.requests(), unchecked: unchecked(&s),
