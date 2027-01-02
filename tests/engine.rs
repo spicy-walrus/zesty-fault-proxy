@@ -2037,3 +2037,11 @@ fn a_fault_for_a_port_is_for_no_host_and_no_lookup_of_the_same_name() {
     assert!(e.decide_port("pg", now, true, &mut seen, || true).is_some());
     assert!(e.decide_port("other", now, true, &mut Default::default(), || true).is_none());
 }
+
+#[test]
+fn a_fault_for_unread_connections_that_an_earlier_one_shadows_says_so() {
+    let (e, _) = engine("version: 1\nunread:\n  - { id: all, host: \"*.test\", delay_ms: 5 }\n  - { id: late, host: a.test, refuse: true }\n  - { id: other, host: a.example, refuse: true }\n  - { id: once, host: b.example, refuse: true, limits: { times: 1 } }\n  - { id: after-once, host: b.example, hang: true }\n");
+    let said = e.unread_warnings();
+    let shadowed = |id: &str| said.iter().any(|w| w.starts_with(&format!("{id}:")) && w.contains("is tried first"));
+    assert_eq!(["all", "late", "other", "once", "after-once"].map(shadowed), [false, true, false, false, false], "{said:?}");
+}

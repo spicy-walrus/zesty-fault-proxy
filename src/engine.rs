@@ -1237,6 +1237,12 @@ impl Engine {
 
     /// What a person should know of the faults for unread connections.
     pub fn unread_warnings(&self) -> Vec<String> {
+        // The first that fits wins: one that an earlier one takes everything from does nothing until that one is undone.
+        let first = |w: &Wire| {
+            let takes_all = |o: &&Wire| o.dns.is_none() && o.tcp.is_none() && o.window.is_none() && o.unread.limits == Default::default() && o.unread.is_for(&w.unread.host, w.unread.port.unwrap_or_default()) && (o.unread.port.is_none() || o.unread.port == w.unread.port);
+            let earlier = self.wires.iter().take_while(|o| o.arm != w.arm).find(takes_all)?;
+            (w.dns.is_none() && w.tcp.is_none() && w.window.is_none()).then(|| format!("{}: {} is tried first and takes its connections: it does nothing until that one is undone.", w.id, earlier.id))
+        };
         let warning = |w: &Wire| {
             let host = crate::log::tame(&w.unread.host);
             if w.dns.is_some() {
@@ -1251,7 +1257,7 @@ impl Engine {
                 format!("{}: only new connections to {host} meet it: one that is open is left alone.", w.id)
             }
         };
-        self.wires.iter().map(warning).collect()
+        self.wires.iter().map(warning).chain(self.wires.iter().filter_map(first)).collect()
     }
 
     /// Where its phases stand at `now`, if it has any.
