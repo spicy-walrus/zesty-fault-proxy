@@ -150,8 +150,8 @@ mod tests {
         assert_eq!((plain(&open().set(PLAIN, true)), plain(&open().list()), agents(&open().list())), (Some(true), Some(true), Some(true)));
         assert_eq!((plain(&open().set(PLAIN, false)), plain(&open().list())), (Some(false), Some(false)));
         let newer = |settings: &[Setting]| settings.iter().find(|s| s.id == NEWER).and_then(|s| s.on);
-        assert_eq!(newer(&open().list()), cfg!(target_os = "linux").then_some(true), "only where the app is a package, and on at first");
-        assert_eq!((newer(&open().set(NEWER, false)), newer(&open().list())), (cfg!(target_os = "linux").then_some(false), cfg!(target_os = "linux").then_some(false)));
+        assert_eq!(newer(&open().list()), crate::newer::HERE.then_some(true), "only in Linux packages, and on at first");
+        assert_eq!((newer(&open().set(NEWER, false)), newer(&open().list())), (crate::newer::HERE.then_some(false), crate::newer::HERE.then_some(false)));
         assert!(crate::newer::off(&folder).exists());
         open().set(NEWER, true);
         std::fs::remove_dir_all(folder).unwrap();

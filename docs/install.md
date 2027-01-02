@@ -20,11 +20,11 @@ are real from the moment it runs. `start` takes the options that you gave to `se
 
 ## zesty Studio (0.8)
 
-The planned desktop downloads are on the [GitHub release page](https://github.com/spicy-walrus/zesty-fault-proxy/releases): a `.zip` for macOS 14 or later on Apple silicon, an unsigned NSIS `.exe` for Windows x86_64, and an Ubuntu 24.04 x86_64 `.deb`. Each package includes the matching `zesty-fault-proxy` program and its third-party licence notices. The app prefers `FAULT_PROXY_BIN` or an installed program; it uses its packaged copy if neither is available.
+Planned zesty Studio packages will be linked from the [GitHub release page](https://github.com/spicy-walrus/zesty-fault-proxy/releases) after a beta build succeeds: a `.zip` for macOS 14 or later on Apple silicon, an unsigned NSIS `.exe` for Windows x86_64, and an Ubuntu 24.04 x86_64 `.deb`. Each package includes the matching `zesty-fault-proxy` program and its third-party licence notices. The app prefers `FAULT_PROXY_BIN` or an installed program; it uses its packaged copy if neither is available.
 
 The downloaded Mac app is unsigned and macOS may block its first start. The expected route is System Settings → Privacy & Security → **Open Anyway**, then **Open** in the confirmation. This needs a trial with the actual app, especially on Apple silicon. Windows shows the SmartScreen warning for the unsigned installer; use **More info** → **Run anyway** only if you chose to run that release. The Ubuntu `.deb` has no app-signing prompt; installing it asks for administrator approval.
 
-The app never updates itself. On Ubuntu it can check release metadata once a day and show the matching `sudo apt install` command; it does not download or install anything. On macOS and Windows, download and install the next release manually. Stop your apps and zesty before installing an update, then start zesty with its hosts again.
+The app never updates itself. A packaged Ubuntu app can check release metadata once a day and show the matching `sudo apt install` command; it does not download or install anything. On macOS and Windows, download and install the next release manually. Stop your apps and zesty before installing an update, then start zesty with its hosts again.
 
 ## By hand
 

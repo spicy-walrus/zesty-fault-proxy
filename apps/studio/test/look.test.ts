@@ -72,7 +72,7 @@ test("every mood and edition that can be chosen is there, and no other", () => {
   for (const name of [...Object.values(DARK), ...Object.values(LIGHT), ...Object.values(EDITIONS)]) assert.ok(all.includes(`| ${name.toLowerCase()} |`), name);
 });
 
-test("with Same as the Mac a click fills its own place, and unticked what is seen stays", () => {
+test("with Same as this computer a click fills its own place, and unticked what is seen stays", () => {
   const cream: Look = { mood: "cream", edition: "lime" };
   const both = follow(cream, true, true);
   assert.deepEqual([both.pair, shown(both, false), shown(both, true)], [["cream", "dark"], "cream", "dark"]);

@@ -32,7 +32,7 @@ use tauri::{Manager as _, State};
 #[derive(serde::Serialize, Debug, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Daemon {
-    Connected { address: String, version: String, pid: Option<u64>, proxy: String, wireguard: bool, upstream: Option<String>, sessions: Vec<String>, slows: bool, bad_lines: Vec<String>, devices: Vec<Value>, counts: Vec<Value>, agents: Vec<Value> },
+    Connected { address: String, version: String, app_version: &'static str, pid: Option<u64>, proxy: String, wireguard: bool, upstream: Option<String>, sessions: Vec<String>, slows: bool, bad_lines: Vec<String>, devices: Vec<Value>, counts: Vec<Value>, agents: Vec<Value> },
     /// Nothing listens there.
     Missing { address: String, begin: begin::Begin },
     /// Something listens, but it refused our secret or (`secret: false`) gave no answer a daemon would.
@@ -96,7 +96,7 @@ async fn find(client: &Client, limit: Duration) -> Daemon {
                     Ok(Ok((200, v))) => v["sessions"].as_array().into_iter().flatten().map(count).collect::<Option<Vec<_>>>().unwrap_or_default(),
                     _ => Vec::new(),
                 };
-                Daemon::Connected { address, version, pid: health["pid"].as_u64(), proxy, wireguard: health["wireguard_port"].is_u64(), upstream: text("upstream_proxy"), sessions, slows: list("bad_lines").is_some(), bad_lines: list("bad_lines").unwrap_or_default(), devices, counts, agents: agents_may(&health).map(|(id, on)| json!({"id": id, "on": on})).collect() }
+                Daemon::Connected { address, version, app_version: fault_proxy::newer::OURS, pid: health["pid"].as_u64(), proxy, wireguard: health["wireguard_port"].is_u64(), upstream: text("upstream_proxy"), sessions, slows: list("bad_lines").is_some(), bad_lines: list("bad_lines").unwrap_or_default(), devices, counts, agents: agents_may(&health).map(|(id, on)| json!({"id": id, "on": on})).collect() }
             } else {
                 Daemon::Old { address, version }
             }
@@ -1489,7 +1489,7 @@ pub(crate) mod tests {
     #[test]
     fn a_daemon_that_streams_flows_is_connected() {
         let (daemon, request) = found(Some((200, health(&["har_share", "flow_stream"]))));
-        assert!(matches!(&daemon, Daemon::Connected { version, proxy, sessions, .. } if version == "9.9.9" && proxy == "127.0.0.1:8899" && sessions == &["default", "phone"]), "{daemon:?}");
+        assert!(matches!(&daemon, Daemon::Connected { version, app_version, proxy, sessions, .. } if version == "9.9.9" && *app_version == fault_proxy::newer::OURS && proxy == "127.0.0.1:8899" && sessions == &["default", "phone"]), "{daemon:?}");
         assert!(request.starts_with("GET /v1/health ") && request.contains(SECRET), "{request}");
     }
 

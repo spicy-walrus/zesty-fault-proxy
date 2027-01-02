@@ -18,7 +18,7 @@
 
   // `Daemon` in src-tauri/src/main.rs.
   type Daemon = { address: string } & (
-    | ({ state: "connected"; pid: number | null; devices: Place[]; counts: Count[]; agents: Agents[] } & Ways & Pick<HealthReply, "version" | "proxy" | "sessions">)
+    | ({ state: "connected"; app_version: string; pid: number | null; devices: Place[]; counts: Count[]; agents: Agents[] } & Ways & Pick<HealthReply, "version" | "proxy" | "sessions">)
     | { state: "missing"; begin: Missing }
     | { state: "refused"; secret: boolean }
     | { state: "silent" }
@@ -121,6 +121,9 @@
       <button class="main" onclick={() => void readAgain()}>Read {lost.length > 1 ? "them" : "it"} again</button>
       <button onclick={() => (memory = { ...memory, before: [] })}>Leave it</button>
     </div>
+  {/if}
+  {#if daemon?.state === "connected" && daemon.version !== daemon.app_version}
+    <p class="strip" role="status">zesty {daemon.version} is running; this app brings {daemon.app_version}. Install matching versions, then restart zesty.</p>
   {/if}
   {#if daemon?.state === "connected" && said}
     <div class="strip" role="status">

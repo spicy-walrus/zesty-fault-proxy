@@ -5,8 +5,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fault_proxy::newer::{self, OURS, RELEASES};
 
-/// Only where the app comes as a package. On a Mac it is still built from source, and a package's words would be wrong.
-pub const HERE: bool = cfg!(target_os = "linux");
+/// Only for a Linux package. Source builds have no matching .deb to offer.
+pub const HERE: bool = packaged_linux(cfg!(target_os = "linux"), cfg!(feature = "package-update-check"));
+const fn packaged_linux(linux: bool, packaged: bool) -> bool { linux && packaged }
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// There while the person doesn't want to be told.
@@ -34,7 +35,7 @@ pub struct Newer {
 pub struct News {
     version: String,
     ours: &'static str,
-    /// Fetches and installs it, in a terminal.
+    /// Downloads it and asks apt to install it, in a terminal.
     command: String,
 }
 
@@ -107,6 +108,14 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn only_linux_packages_check_for_updates() {
+        assert!(!packaged_linux(false, false));
+        assert!(!packaged_linux(false, true));
+        assert!(!packaged_linux(true, false));
+        assert!(packaged_linux(true, true));
+    }
 
     /// A made-up GitHub whose newest release is `tag`, with every file there. It counts how often it is asked for the newest.
     fn github(tag: &'static str) -> (String, Arc<AtomicUsize>) {

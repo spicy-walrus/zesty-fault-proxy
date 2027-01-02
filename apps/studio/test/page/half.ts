@@ -24,6 +24,8 @@ export interface Zesty {
   silent?: boolean;
   /** The phone whose own session this is. */
   peer?: string;
+  version?: string;
+  app_version?: string;
   /** This zesty knows no bad line. */
   old?: boolean;
   /** What a line was made bad with, and why it wasn't. */
@@ -56,7 +58,7 @@ export async function open(page: Page, hosts: string[], flows: object[] = []) {
     const heard: Record<number, (said: { index: number; message: object }) => void> = {};
     let last = 0;
     const answers: Record<string, (args: never) => unknown> = {
-      daemon: () => z.silent ? { state: "silent", address: z.address } : z.missing ? { state: "missing", address: z.address, begin: { program: "/x/zesty-fault-proxy", named: null, command: "zesty-fault-proxy start", another: null, simulator: false, phones: false } } : ({ state: "connected", address: z.address, pid: 5, version: "0.6.0", proxy: "127.0.0.1:8899", wireguard: false, upstream: null, sessions: ["default", ...z.bad_lines], slows: !z.old, bad_lines: z.bad_lines, devices: z.devices, agents: z.agents, counts: [{ name: "default", allow_writes: z.through, allowed_by: "claude-code", started_ms: 1000, armed: z.rules.length, flows: z.flows.length, hosts: z.hosts, rules_rev: 1 }, ...z.bad_lines.map(name => ({ name, allow_writes: [], started_ms: 1000, armed: z.armed_too ?? 0, flows: 0, hosts: z.hosts, rules_rev: 1 }))] }),
+      daemon: () => z.silent ? { state: "silent", address: z.address } : z.missing ? { state: "missing", address: z.address, begin: { program: "/x/zesty-fault-proxy", named: null, command: "zesty-fault-proxy start", another: null, simulator: false, phones: false } } : ({ state: "connected", address: z.address, pid: 5, version: z.version ?? "0.6.0", app_version: z.app_version ?? "0.6.0", proxy: "127.0.0.1:8899", wireguard: false, upstream: null, sessions: ["default", ...z.bad_lines], slows: !z.old, bad_lines: z.bad_lines, devices: z.devices, agents: z.agents, counts: [{ name: "default", allow_writes: z.through, allowed_by: "claude-code", started_ms: 1000, armed: z.rules.length, flows: z.flows.length, hosts: z.hosts, rules_rev: 1 }, ...z.bad_lines.map(name => ({ name, allow_writes: [], started_ms: 1000, armed: z.armed_too ?? 0, flows: 0, hosts: z.hosts, rules_rev: 1 }))] }),
       about: () => [1000, { port: null, peer: z.peer ?? null, address: null, targets: z.hosts, rev: z.hosts.length }],
       let_agents: ({ id, on }: { id: string; on: boolean }) => {
         z.agents = z.agents.map(a => (a.id === id ? { id, on } : a));

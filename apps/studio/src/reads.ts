@@ -45,7 +45,7 @@ export function passedBy(rows: Flow[], targets: string[]): Missed[] {
 export const remember = (hosts: string[], host: string) => [host, ...hosts.filter(h => h !== host)].slice(0, 5);
 
 const KEPT = "apis";
-/** The addresses that somebody typed or picked on this Mac: only offered again, never sent by themselves. A restarted zesty has forgotten them. */
+/** The addresses that somebody typed or picked on this computer: only offered again, never sent by themselves. A restarted zesty has forgotten them. */
 export function remembered(): string[] {
   try {
     const hosts: unknown = JSON.parse(localStorage.getItem(KEPT) ?? "[]");

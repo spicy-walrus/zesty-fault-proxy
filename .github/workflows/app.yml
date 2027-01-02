@@ -22,6 +22,9 @@ jobs:
       - run: rustup toolchain install
       - run: npm ci --ignore-scripts && npm run version:check && npm run check && npm test
         working-directory: apps/studio
+      - run: cargo test --manifest-path apps/studio/src-tauri/Cargo.toml --locked
+      - if: runner.os == 'Linux'
+        run: cargo test --manifest-path apps/studio/src-tauri/Cargo.toml --locked --features package-update-check
       - run: cargo build --release --locked --bin zesty-fault-proxy
       - if: runner.os != 'Linux'
         run: mkdir -p apps/studio/src-tauri/resources && cp target/release/zesty-fault-proxy${{ runner.os == 'Windows' && '.exe' || '' }} apps/studio/src-tauri/resources/
@@ -34,7 +37,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked
+          npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked --features package-update-check
           mkdir -p "$RUNNER_TEMP/package"
           ditto -c -k --sequesterRsrc --keepParent "src-tauri/target/release/bundle/macos/zesty Studio.app" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
           app="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/MacOS/zesty Studio"
@@ -50,7 +53,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches.Groups[1].Value
-          npx tauri build --ci --bundles nsis --config "{`"version`":`"$v`",`"bundle`":{`"resources`":{`"resources/zesty-fault-proxy.exe`":`"zesty-fault-proxy.exe`",`"resources/libraries.txt`":`"libraries.txt`"}}}" -- --locked
+          npx tauri build --ci --bundles nsis --config "{`"version`":`"$v`",`"bundle`":{`"resources`":{`"resources/zesty-fault-proxy.exe`":`"zesty-fault-proxy.exe`",`"resources/libraries.txt`":`"libraries.txt`"}}}" -- --locked --features package-update-check
           $installer = Get-ChildItem src-tauri\target\release\bundle\nsis -Filter *.exe | Select-Object -First 1
           $install = Join-Path $env:RUNNER_TEMP 'studio'
           Start-Process $installer.FullName -Wait -ArgumentList @('/S', "/D=$install")

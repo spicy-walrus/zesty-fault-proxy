@@ -311,9 +311,9 @@ hosts and ask first, run only scripts the user picked, and not offer active scan
   like ids are already `{id}` there, unless the tester put them back.
 - The app sends the control secret to whatever answers at the control address, every two seconds, as the CLI does when it is run. A program
   on this computer that takes the port while no daemon runs would get it.
-- No analytics, and the fonts ship inside the app. It talks only to the daemon, with one exception, decided but **not built**: a check for a newer
-  version, once a day, against this repository's releases on GitHub. It sends nothing about the user. GitHub sees the address it comes from, as any site does.
-  A switch turns it off.
+- No analytics, and the fonts ship inside the app. It talks only to the daemon, with one exception: a packaged Ubuntu app checks once a day for a newer
+  release on GitHub. It sends no installed version or account details. GitHub sees the request IP and user agent. A switch turns it off. A source build and
+  the macOS and Windows packages do not check for updates.
 
 ## Outcomes
 

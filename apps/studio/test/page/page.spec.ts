@@ -77,6 +77,40 @@ test("what a start from the menu bar said is in the window, also once zesty runs
   await expect(page.getByText("port 8899 is taken")).toBeHidden();
 });
 
+test("a different zesty version names what this app brings and what to do", async ({ page }) => {
+  await open(page, [HOST]);
+  await page.evaluate(() => Object.assign(window.zesty, { version: "0.7.1", app_version: "0.8.0" }));
+  await expect(page.getByRole("status").filter({ hasText: "zesty 0.7.1 is running; this app brings 0.8.0." })).toContainText("Install matching versions, then restart zesty.");
+  await expect(page.getByRole("status").filter({ hasText: "zesty 0.7.1 is running" })).toBeVisible();
+});
+
+for (const { platform, modifier } of [
+    { platform: "MacIntel", modifier: "Meta" },
+    { platform: "Win32", modifier: "Control" },
+    { platform: "Linux x86_64", modifier: "Control" },
+]) {
+  test(`session shortcuts and appearance words fit ${platform}`, async ({ page }) => {
+    await page.addInitScript(value => Object.defineProperty(navigator, "platform", { configurable: true, get: () => value }), platform);
+    await open(page, [HOST]);
+    await page.evaluate(() => (window.zesty.bad_lines = Array.from({ length: 9 }, (_, i) => `phone-${i + 1}`)));
+    const options = page.getByRole("option");
+    await expect(options).toHaveCount(10);
+    await expect(options.nth(9)).toHaveAttribute("aria-selected", "true");
+    await expect(options.nth(0)).toHaveAttribute("title", platform === "MacIntel" ? /⌘1/ : /Ctrl\+1/);
+    for (let i = 1; i <= 9; i++) {
+      await page.keyboard.press(`${modifier}+${i}`);
+      await expect(options.nth(i - 1)).toHaveAttribute("aria-selected", "true");
+    }
+    await page.getByRole("button", { name: "Running" }).click();
+    await page.getByRole("button", { name: "Appearance…" }).click();
+    await page.getByRole("switch", { name: "Same as this computer" }).check();
+    const pageText = await page.locator("body").innerText();
+    await expect(page.getByRole("switch", { name: "Same as this computer" })).toBeVisible();
+    expect(pageText).toContain("this computer chooses which is seen");
+    if (platform !== "MacIntel") expect(pageText).not.toMatch(/Mac|⌘/);
+  });
+}
+
 test("agents may only after a question, and what is let through is news until it was looked at", async ({ page }) => {
   await open(page, [HOST]);
   const now = page.getByRole("button", { name: /Running/ });
@@ -323,14 +357,14 @@ test("a mood is worn and kept at once, by the whole window, and there is a way b
   await expect(sheet.getByRole("alert")).toContainText("This couldn’t be kept");
 });
 
-test("with Same as the Mac the window turns with the Mac, between the two moods chosen", async ({ page }) => {
+test("with Same as this computer the window turns with its appearance, between the two moods chosen", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await open(page, [HOST]);
   const mood = () => page.evaluate(() => document.documentElement.dataset.mood);
   await page.getByRole("button", { name: "Running" }).click();
   await page.getByRole("button", { name: "Appearance…" }).click();
   const sheet = page.getByRole("complementary", { name: "Appearance" });
-  await sheet.getByRole("switch", { name: "Same as the Mac" }).check();
+  await sheet.getByRole("switch", { name: "Same as this computer" }).check();
   await expect.poll(mood).toBe("cream");
   await sheet.getByRole("radio", { name: "Blueberry dark" }).check({ force: true });
   await expect(sheet.getByRole("radio", { name: "Cream" }), "the light place keeps its own").toBeChecked();
@@ -346,7 +380,7 @@ test("Appearance takes the focus when it opens, and gives it back to the button 
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "Appearance…" }).focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("switch", { name: "Same as the Mac" })).toBeFocused();
+  await expect(page.getByRole("switch", { name: "Same as this computer" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(status).toBeFocused();
 });

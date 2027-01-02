@@ -30,7 +30,7 @@ export interface Line {
 
 const port = (proxy: string) => proxy.slice(proxy.lastIndexOf(":") + 1);
 
-/** The address for this Mac: 0.0.0.0 is no place to connect to. */
+/** The address for this computer: 0.0.0.0 is no place to connect to. */
 export const forThisMac = (proxy: string) => (/^(0\.0\.0\.0|\[::\]):/.test(proxy) ? `127.0.0.1:${port(proxy)}` : proxy);
 
 /** zesty now, in a few words: who can come in, or what is wrong. `seen`: undefined until the icon has looked. `through`: a session lets writes through. */

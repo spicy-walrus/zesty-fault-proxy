@@ -2,7 +2,7 @@
 export interface Look {
   mood: string;
   edition: string;
-  /** "Same as the Mac": the light mood and the dark one. `mood` counts only without it. */
+  /** "Same as this computer": the light mood and the dark one. `mood` counts only without it. */
   pair?: [string, string];
 }
 
@@ -17,10 +17,10 @@ export const called = (look: Look) => `${look.pair ? look.pair.map(m => NAMES[m]
 /** The mood that is seen. */
 export const shown = (look: Look, macDark: boolean) => (look.pair ? look.pair[macDark ? 1 : 0] : look.mood);
 
-/** A mood was clicked. With "Same as the Mac" it fills the light place or the dark one. */
+/** A mood was clicked. With "Same as this computer" it fills the light place or the dark one. */
 export const pick = (look: Look, mood: string): Look => (look.pair ? { ...look, pair: mood in LIGHT ? [mood, look.pair[1]] : [look.pair[0], mood] } : { ...look, mood });
 
-/** "Same as the Mac" ticked or not. The mood worn until now takes its own place; off, what is seen stays. */
+/** "Same as this computer" ticked or not. The mood worn until now takes its own place; off, what is seen stays. */
 export function follow(look: Look, on: boolean, macDark: boolean): Look {
   const { mood, edition } = look;
   return on ? { mood, edition, pair: [mood in LIGHT ? mood : "cream", mood in DARK ? mood : "dark"] } : { mood: shown(look, macDark), edition };

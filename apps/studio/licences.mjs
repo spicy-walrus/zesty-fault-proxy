@@ -1,4 +1,4 @@
-// licences.mjs: the notices of all libraries inside the two programs, for the package. To the output, for the system it runs on.
+// licences.mjs: the notices of all libraries inside the two programs, plus the app's runtime packages, for the current system.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,7 +16,7 @@ function crates(manifest) {
   // Procedural macros run while building, and nothing of them is in the program.
   return all.packages.filter((p) => inside.has(p.id) && p.source && !p.targets.some((t) => t.kind.includes("proc-macro"))).map((p) => ({ name: p.name, version: p.version, by: p.authors.join(", "), licence: p.license ?? "", home: p.repository ?? `https://crates.io/crates/${p.name}`, folder: dirname(p.manifest_path) }));
 }
-const page = ["svelte", "@tauri-apps/api"].map((name) => {
+const page = Object.keys(JSON.parse(readFileSync(join(here, "package.json"), "utf8")).dependencies).map((name) => {
   const folder = join(here, "node_modules", name), p = JSON.parse(readFileSync(join(folder, "package.json"), "utf8"));
   return { name, version: p.version, licence: p.license, home: p.homepage ?? `https://www.npmjs.com/package/${name}`, folder };
 });
