@@ -1814,6 +1814,80 @@ mod tests {
         })
     }
 
+    /// An acknowledgement that says, if anything, that `stretch` is already there.
+    fn peer_has(ack: u32, stretch: Option<(u32, u32)>) -> NetworkPacket {
+        let (src, dst) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
+        let options: Vec<TcpOptionElement> = stretch
+            .map(|s| TcpOptionElement::SelectiveAcknowledgement(s, [None, None, None]))
+            .into_iter()
+            .collect();
+        create_raw_packet(
+            src,
+            dst,
+            |_, _| usize::MAX,
+            TcpFlags::ACK,
+            TTL,
+            1001,
+            ack,
+            u16::MAX,
+            Vec::new(),
+            &options,
+        )
+        .unwrap()
+    }
+
+    /// `segments` of 100 bytes in flight to a peer that takes selective acknowledgements, and where the first begins.
+    async fn in_flight(segments: usize) -> (IpStackTcpStream, PacketReceiver, u32) {
+        let (mut stream, mut up_rx, local_seq) = established().await;
+        stream.tcb.lock().unwrap().set_selective();
+        stream.write_all(&[7; 100]).await.unwrap();
+        up_rx.recv().await.unwrap();
+        tokio::time::advance(Duration::from_millis(40)).await;
+        stream.stream_sender().send(peer_ack(1001, local_seq + 100)).unwrap();
+        written(&mut up_rx).await;
+        for _ in 0..segments {
+            stream.write_all(&[7; 100]).await.unwrap();
+        }
+        written(&mut up_rx).await;
+        (stream, up_rx, local_seq + 100)
+    }
+
+    /// A peer that keeps saying it has what lies beyond the first segment, and never acknowledges that one: hostile, or on a path
+    /// that the first segment is too big for. The resends that this asks for must not hold the timer off for ever.
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_whose_first_segment_never_arrives_is_closed_whatever_the_peer_says_it_has(#[values(100, 900)] every: u64) {
+        let (stream, mut up_rx, head) = in_flight(5).await;
+        let start = tokio::time::Instant::now();
+        while stream.tcb.lock().unwrap().get_state() != TcpState::Closed {
+            assert!(start.elapsed() < Duration::from_secs(600), "still open after {:?}", start.elapsed());
+            let _ = stream.stream_sender().send(peer_has(head, Some((head + 100, head + 500))));
+            tokio::time::sleep(Duration::from_millis(every)).await;
+            written(&mut up_rx).await;
+        }
+    }
+
+    /// RFC 2018 §8: a peer may take back what it said it had. A timer expiry forgets it all, and the repair goes on as without it.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_takes_back_its_stretches_is_still_repaired_in_seconds() {
+        let (stream, mut up_rx, head) = in_flight(10).await;
+        stream
+            .stream_sender()
+            .send(peer_has(head, Some((head + 100, head + 1000))))
+            .unwrap();
+        let (start, mut have) = (tokio::time::Instant::now(), head);
+        while have < head + 1000 {
+            assert!(start.elapsed() < Duration::from_secs(10), "{} of 1000", have - head);
+            for packet in written(&mut up_rx).await {
+                if tcp_header_of(&packet).sequence_number == have {
+                    have += 100;
+                    stream.stream_sender().send(peer_has(have, None)).unwrap();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// An acknowledgement from the peer, carrying no data.
     fn peer_ack(seq: u32, ack: u32) -> NetworkPacket {
         let (src, dst) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());

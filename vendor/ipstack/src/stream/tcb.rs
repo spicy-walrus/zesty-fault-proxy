@@ -726,15 +726,20 @@ impl Tcb {
         }
         // Fewer after it than three can't be, at the end of what is in flight: then one for each that followed (RFC 5827).
         let enough = self.max_count_for_dup_ack.min(self.inflight_packets.len().saturating_sub(1).max(1));
-        let round_trip = self.rtt.map_or(self.current_rto, |(srtt, _)| srtt + srtt / 4);
+        // Never none at all: a measured round trip of nothing would send every hole again on every ACK.
+        let round_trip = self.rtt.map_or(self.current_rto, |(srtt, _)| {
+            (srtt + srtt / 4).max(std::time::Duration::from_millis(10))
+        });
         let mut after = self.inflight_packets.values().filter(|p| p.sacked).count();
         let mut lost = Vec::new();
         for packet in self.inflight_packets.values_mut() {
             if packet.sacked {
                 after -= 1;
-            } else if after >= enough && (!packet.was_resent() && !self.overtaking || packet.send_time.elapsed() > round_trip) {
+            } else if after >= enough
+                && (!packet.was_resent() && !self.overtaking || packet.asked_again.unwrap_or(packet.send_time).elapsed() > round_trip)
+            {
                 packet.count_resend();
-                packet.send_time = tokio::time::Instant::now();
+                packet.asked_again = Some(tokio::time::Instant::now());
                 lost.push(packet.clone());
             }
         }
@@ -1012,6 +1017,8 @@ impl Tcb {
             });
         }
         self.backoff_rto(); // back off the timer, per RFC 6298 §5.5
+        // RFC 2018 §8: the peer may have thrown away what it said it had. After a timer nothing of it is believed.
+        self.inflight_packets.values_mut().for_each(|p| p.sacked = false);
         (Some(packet), false)
     }
 
@@ -1160,6 +1167,9 @@ pub struct InflightPacket {
     sacked: bool,
     /// Sent again before any timer: by duplicates, by what the peer said it has, or as a probe.
     early: bool,
+    /// When what the peer said it has last asked for it. Apart from `send_time`, which is the timer's: if this moved that, a peer
+    /// that keeps asking and never acknowledges would hold the connection open for ever.
+    asked_again: Option<tokio::time::Instant>,
     /// How often the timer has sent it again; at `max_retransmit_count` the connection is closed.
     pub retransmit_count: usize,
     unanswered_probes: usize,
@@ -1176,6 +1186,7 @@ impl InflightPacket {
             sent_at: tokio::time::Instant::now(),
             sacked: false,
             early: false,
+            asked_again: None,
             retransmit_count: 0,
             unanswered_probes: 0,
             window_opened: false,
@@ -1542,6 +1553,23 @@ mod tests {
         assert!(tcb.resend_for_stretches(&[(at(8), at(13))]).is_empty(), "not yet");
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(!tcb.resend_for_stretches(&[(at(8), at(13))]).is_empty());
+    }
+
+    /// A round trip that measured as nothing still spaces the resends.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_round_trip_of_nothing_still_spaces_the_resends() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.set_selective();
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        tcb.rtt = Some((Duration::ZERO, Duration::ZERO));
+        let first = tcb.get_seq();
+        (0..8).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        let has = [(first + 100, first + 800)];
+        assert_eq!(tcb.resend_for_stretches(&has).len(), 1);
+        tokio::time::advance(Duration::from_millis(5)).await;
+        assert!(tcb.resend_for_stretches(&has).is_empty());
+        tokio::time::advance(Duration::from_millis(6)).await;
+        assert_eq!(tcb.resend_for_stretches(&has).len(), 1);
     }
 
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.
