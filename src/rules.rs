@@ -35,8 +35,29 @@ pub struct Document {
     /// Faults for the names that phones on WireGuard look up (docs/spec/01-rules.md).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns: Vec<Dns>,
+    /// Local ports that forward to a server of yours (docs/spec/01-rules.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<Port>,
     #[serde(default)]
     pub expect: Vec<Expectation>,
+}
+
+/// A local port that forwards to a server.
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Port {
+    pub name: String,
+    /// A port of this computer only, or an address and port. 0 takes any free one.
+    pub listen: Listen,
+    /// `HOST:PORT` of the server.
+    pub upstream: String,
+}
+
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Listen {
+    Port(u16),
+    At(String),
 }
 
 /// What a lookup is answered in place of the truth.
@@ -674,6 +695,19 @@ pub fn validate(doc: &Document) -> Vec<String> {
             && !ids.insert(id)
         {
             out.push(format!("{at}: id {id} is used twice in this document"));
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for (i, port) in doc.ports.iter().enumerate() {
+        if !valid_id(&port.name) || !names.insert(&port.name) {
+            out.push(format!("ports[{i}]: name: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit, each once"));
+        }
+        if crate::ports::listen_addr(&port.listen).is_none() {
+            out.push(format!("ports[{i}]: listen is a port, or an address and a port"));
+        }
+        // Not echoed: whoever pastes a database's address often pastes its password with it.
+        if crate::ports::upstream_parts(&port.upstream).is_none() {
+            out.push(format!("ports[{i}]: upstream is HOST:PORT, without a scheme, a user or a password"));
         }
     }
     for (i, a) in doc.allow_writes.iter().enumerate() {

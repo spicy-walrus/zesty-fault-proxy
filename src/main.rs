@@ -459,6 +459,11 @@ enum Command {
         #[command(subcommand)]
         action: AgentsAction,
     },
+    /// Where a port of a rules file may lead beyond this computer: only a person allows it.
+    Ports {
+        #[command(subcommand)]
+        action: PortsAction,
+    },
     /// The CA: fingerprint, or export the certificate for a device.
     Ca {
         #[command(subcommand)]
@@ -722,6 +727,26 @@ enum RulesAction {
         #[arg(long)]
         body: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum PortsAction {
+    /// Let a port forward to HOST:PORT on another computer, or with --listen let one listen there. A port holds nothing back.
+    Allow {
+        /// `HOST:PORT` as the rules file says it, or with --listen the `ADDRESS:PORT`.
+        address: String,
+        /// The address is one that a port listens on, open to the network.
+        #[arg(long)]
+        listen: bool,
+    },
+    /// Take an allow back. It holds from the next connection on.
+    Forbid {
+        address: String,
+        #[arg(long)]
+        listen: bool,
+    },
+    /// What is allowed.
+    Allowed,
 }
 
 #[derive(Subcommand)]
@@ -1358,6 +1383,24 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
+        Command::Ports { action } => {
+            use fault_proxy::ports;
+            let (address, listen, on) = match action {
+                PortsAction::Allow { address, listen } => (address, listen, true),
+                PortsAction::Forbid { address, listen } => (address, listen, false),
+                PortsAction::Allowed => {
+                    ports::allowed(&dir)?.iter().for_each(|line| println!("{line}"));
+                    return Ok(());
+                }
+            };
+            let fits = if listen { address.parse::<SocketAddr>().is_ok() } else { ports::upstream_parts(&address).is_some() };
+            if !fits {
+                return Err(Usage("HOST:PORT, without a scheme, a user or a password; with --listen an address and a port".into()).into());
+            }
+            ports::allow(&dir, &format!("{} {address}", if listen { "listen" } else { "upstream" }), on)?;
+            println!("{}", if on { "allowed: a port holds nothing back, so what an app writes through it is written" } else { "taken back: no further connection goes there" });
+            Ok(())
+        }
         Command::Agents { action } => {
             let (may, to, what) = match action {
                 AgentsAction::AllowWrites { to } => (May::AllowWrites, to, "let writes through to the real API"),
@@ -1752,6 +1795,17 @@ async fn serve(dir: &std::path::Path, base: ProxyConfig, (port, control_port): (
         }
         None => None,
     };
+    // The rules file's own ports. One that can't be opened, or isn't allowed, and nothing starts.
+    let forwards = fault_proxy::ports::bind(dir, &doc.ports).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Ok(mut sessions) = shared.sessions.lock()
+        && let Some(s) = sessions.get_mut("default")
+    {
+        let its = s.instance;
+        s.forwards = forwards.into_iter().map(|b| b.serve(shared.clone(), its)).collect();
+        for (f, _) in &s.forwards {
+            log::out(format!("  port {} -> {} on {}: holds nothing back, what the app writes there is written", f.name, f.upstream, f.listen));
+        }
+    }
     // The control API is loopback-only, whatever the proxy binds to.
     let control_listener = TcpListener::bind(("127.0.0.1", control_port)).await.with_context(|| format!("bind control 127.0.0.1:{control_port}"))?;
     #[cfg(windows)]

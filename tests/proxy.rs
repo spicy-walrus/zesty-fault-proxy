@@ -8690,3 +8690,84 @@ async fn a_held_connection_whose_server_cant_be_reached_has_one_row_that_says_so
     assert!(all_of(&mut sock, 3000).await.1);
     assert_eq!(unread_outcomes(&h).await, ["upstream-error"]);
 }
+
+// --- Ports: a declared local port that forwards to a server of yours ---
+
+/// A session named `db` with these lines of a rules file, and the port that each declared one listens on.
+async fn ported(h: &Harness, yaml: &str) -> Vec<u16> {
+    let body = serde_json::json!({"name": "db", "document": format!("version: 1\n{yaml}")}).to_string();
+    let (status, made) = h.control.call("POST", "/v1/sessions", Some(&body)).await.unwrap();
+    assert_eq!(status, 201, "{made}");
+    made["ports"].as_array().unwrap().iter().map(|p| p["listen"].as_str().unwrap().rsplit(':').next().unwrap().parse().unwrap()).collect()
+}
+
+async fn dialled(port: u16) -> tokio::net::TcpStream {
+    tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_declared_port_forwards_whoever_speaks_first_and_says_what_passed_and_no_byte_of_it() {
+    let (server, _) = greeting(3).await;
+    let h = harness("version: 1\n", true).await;
+    let port = ported(&h, &format!("ports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:{server} }}]\n")).await[0];
+    // The server first.
+    let mut sock = dialled(port).await;
+    assert_eq!(all_of(&mut sock, 500).await, (3, false));
+    sock.write_all(b"password=hunter2").await.unwrap();
+    assert_eq!(next(&mut sock, 2000).await.as_deref(), Some("ok"));
+    // The app first.
+    let mut other = dialled(port).await;
+    other.write_all(b"password=hunter2").await.unwrap();
+    assert!(all_of(&mut other, 500).await.0 >= 3);
+    drop((sock, other));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let flows = h.control.ok("GET", "/v1/sessions/db/flows", None).await.unwrap();
+    let row = &flows["flows"][1];
+    assert!(row["host"] == "pg" && row["to"] == format!("127.0.0.1:{server}") && row["outcome"] == "tunnelled" && row["port"] == port, "{flows}");
+    assert_eq!((&row["passed"]["up_bytes"], &row["passed"]["down_bytes"]), (&serde_json::json!(16), &serde_json::json!(5)), "{flows}");
+    let told = h.control.ok("GET", "/v1/sessions/db", None).await.unwrap();
+    assert_eq!(told["ports"][0]["name"], "pg", "{told}");
+    let verdict = h.control.ok("POST", "/v1/sessions/db/verify", None).await.unwrap();
+    assert!(verdict["unchecked"].as_str().unwrap().contains("holds nothing back"), "{verdict}");
+    let ended = h.control.ok("DELETE", "/v1/sessions/db?har=1", None).await.unwrap();
+    for said in [&flows, &told, &verdict, &ended] {
+        assert!(!said.to_string().contains("hunter2"), "{said}");
+    }
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the port goes with its session");
+}
+
+#[tokio::test]
+async fn a_session_that_ends_ends_the_connections_of_its_ports() {
+    let (server, _) = greeting(1).await;
+    let h = harness("version: 1\n", true).await;
+    let port = ported(&h, &format!("ports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:{server} }}]\n")).await[0];
+    let mut sock = dialled(port).await;
+    assert_eq!(all_of(&mut sock, 500).await, (1, false));
+    h.control.ok("DELETE", "/v1/sessions/db", None).await.unwrap();
+    assert!(all_of(&mut sock, 2000).await.1);
+}
+
+#[tokio::test]
+async fn an_upstream_beyond_this_computer_and_a_port_open_to_the_network_need_a_persons_allow() {
+    let h = harness("version: 1\n", true).await;
+    let settings = h.home.path().join("settings");
+    let (away, open) = ("ports: [{ name: pg, listen: 0, upstream: db.internal:5432 }]\n", "ports: [{ name: pg, listen: \"0.0.0.0:0\", upstream: 127.0.0.1:5432 }]\n");
+    let (status, _) = h.control.call("POST", "/v1/sessions?agent=1", Some(&serde_json::json!({"name": "a", "client": {"port": 0}, "document": format!("version: 1\n{away}")}).to_string())).await.unwrap();
+    assert_eq!(status, 409);
+    for (yaml, names) in [(away, "ports allow db.internal:5432"), (open, "ports allow --listen 0.0.0.0:0")] {
+        let body = serde_json::json!({"name": "no", "document": format!("version: 1\n{yaml}")}).to_string();
+        let (status, no) = h.control.call("POST", "/v1/sessions", Some(&body)).await.unwrap();
+        assert!(status == 409 && no["detail"].as_str().unwrap().contains(names), "{status} {no}");
+    }
+    fault_proxy::ports::allow(&settings, "upstream db.internal:5432", true).unwrap();
+    assert_eq!(fault_proxy::ports::allowed(&settings).unwrap(), ["upstream db.internal:5432"]);
+    let port = ported(&h, away).await[0];
+    // Taken back: the port that is open forwards no further connection there.
+    fault_proxy::ports::allow(&settings, "upstream db.internal:5432", false).unwrap();
+    assert!(all_of(&mut dialled(port).await, 2000).await.1);
+    let flows = h.control.ok("GET", "/v1/sessions/db/flows", None).await.unwrap();
+    assert!(flows["flows"][0]["reason"].as_str().unwrap().contains("ports allow"), "{flows}");
+    // Never into itself.
+    let body = serde_json::json!({"name": "loop", "document": "version: 1\nports: [{ name: me, listen: 15999, upstream: 127.0.0.1:15999 }]\n"}).to_string();
+    assert_eq!(h.control.call("POST", "/v1/sessions", Some(&body)).await.unwrap().0, 409);
+}

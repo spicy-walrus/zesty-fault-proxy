@@ -51,6 +51,8 @@ pub struct Session {
     pub flows: FlowLog,
     /// The session's own proxy listener, stopped when the session ends.
     pub listener: Option<tokio::task::AbortHandle>,
+    /// The ports it declared that are open, and what stops them.
+    pub forwards: Vec<(crate::ports::Forward, tokio::task::AbortHandle)>,
     /// Ended after this long without traffic or API calls; None = never.
     pub ttl: Option<Duration>,
     pub last_active: Instant,
@@ -182,7 +184,7 @@ impl Sessions {
     pub fn new(default_doc: &Document, seed: u64, now: Instant) -> Result<Self, String> {
         let mut map = BTreeMap::new();
         let engine = Engine::new(default_doc, seed, now)?;
-        map.insert(DEFAULT.into(), Session { name: DEFAULT.into(), by: None, agent: false, client: ClientMatch::default(), engine, flows: FlowLog::default(), listener: None, ttl: None, last_active: now, last_used: None, capture_turns: Vec::new(), capture_began: 0, redact: crate::capture::redact_keys(&default_doc.redact), captures: Default::default(), no_cache: false, sockets: Default::default(), instance: 0 });
+        map.insert(DEFAULT.into(), Session { name: DEFAULT.into(), by: None, agent: false, client: ClientMatch::default(), engine, flows: FlowLog::default(), listener: None, forwards: Vec::new(), ttl: None, last_active: now, last_used: None, capture_turns: Vec::new(), capture_began: 0, redact: crate::capture::redact_keys(&default_doc.redact), captures: Default::default(), no_cache: false, sockets: Default::default(), instance: 0 });
         Ok(Self { map, seed, next_instance: 1, orphaned: 0, ended: VecDeque::new() })
     }
 
@@ -196,7 +198,7 @@ impl Sessions {
         }
         let engine = Engine::new(doc, seed.unwrap_or(self.seed), now)?;
         let ttl = (client.port.is_some() && client.wireguard_peer.is_none() && client.source.is_none()).then_some(DEFAULT_TTL);
-        self.map.insert(name.into(), Session { name: name.into(), by: None, agent: false, client, engine, flows: FlowLog::default(), listener: None, ttl, last_active: now, last_used: Some(now), capture_turns: Vec::new(), capture_began: 0, redact: crate::capture::redact_keys(&doc.redact), captures: Default::default(), no_cache: false, sockets: Default::default(), instance: self.next_instance });
+        self.map.insert(name.into(), Session { name: name.into(), by: None, agent: false, client, engine, flows: FlowLog::default(), listener: None, forwards: Vec::new(), ttl, last_active: now, last_used: Some(now), capture_turns: Vec::new(), capture_began: 0, redact: crate::capture::redact_keys(&doc.redact), captures: Default::default(), no_cache: false, sockets: Default::default(), instance: self.next_instance });
         self.next_instance += 1;
         self.ended.retain(|n| n != name);
         Ok(())
@@ -238,9 +240,7 @@ impl Sessions {
             self.ended.truncate(ENDED_KEEP - 1);
             self.ended.push_front(name.into());
         }
-        if let Some(l) = &s.listener {
-            l.abort();
-        }
+        s.listener.iter().chain(s.forwards.iter().map(|(_, task)| task)).for_each(tokio::task::AbortHandle::abort);
         s.close_sockets(); // whoever has `s` may keep it for a while
         s.flows.close();
         Ok(s)

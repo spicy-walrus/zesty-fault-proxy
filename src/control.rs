@@ -135,6 +135,9 @@ pub struct SessionCreated {
     /// This very session, for `DELETE ...?instance=`: one of the same name made later has another.
     instance: String,
     port: Option<u16>,
+    /// The ports its document declares, each open now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<crate::ports::Forward>,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<String>,
     /// With `capture_bodies`: to give back when the answers aren't wanted any more, as turning it on gives.
@@ -202,6 +205,9 @@ pub struct SessionsReply {
 pub struct SessionReply {
     name: String,
     client: crate::sessions::ClientMatch,
+    /// Its ports that forward to a server. Each holds nothing back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<crate::ports::Forward>,
     /// When the session started, in milliseconds since the Unix epoch. A flow's or mark's `at_ms` counts from here.
     started_ms: u64,
     /// The hosts it reads, as its document names them. Without any, a host counts while a rule that names it is armed.
@@ -367,7 +373,8 @@ pub struct Problem {
 /// RFC 9457 problem details.
 /// What a verdict on this session says nothing of.
 fn unchecked(s: &Session) -> Option<String> {
-    s.engine.unchecked().into_iter().chain(s.flows.bad_line()).reduce(|a, b| format!("{a} {b}"))
+    let forwards = (!s.forwards.is_empty()).then(|| "A port of this session forwards to a server and holds nothing back: what the app wrote there went through, and no expectation checks it.".to_string());
+    s.engine.unchecked().into_iter().chain(s.flows.bad_line()).chain(forwards).reduce(|a, b| format!("{a} {b}"))
 }
 
 fn problem(status: StatusCode, detail: impl Into<String>) -> Response {
@@ -729,6 +736,11 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                 None => None,
             };
             let port = client.port;
+            let bound = match crate::ports::bind(&shared.config.config_dir, &doc.ports).await {
+                Ok(bound) => bound,
+                Err(why) => return problem(StatusCode::CONFLICT, why),
+            };
+            let mut ports = Vec::new();
             let mut g = sessions!();
             if let Err(e) = g.create(&req.name, client, &doc, req.seed, now) {
                 return problem(StatusCode::CONFLICT, e);
@@ -754,12 +766,15 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
                     s.ttl = (ttl > 0).then(|| Duration::from_secs(ttl));
                 }
                 s.no_cache = req.no_cache == Some(true);
+                let its = s.instance;
+                s.forwards = bound.into_iter().map(|b| b.serve(shared.clone(), its)).collect();
+                ports = s.forwards.iter().map(|(f, _)| f.clone()).collect();
                 if let Some(l) = listener {
                     s.listener = Some(tokio::spawn(crate::proxy::serve(l, shared.clone())).abort_handle());
                 }
             }
             warnings.extend(req.document.as_deref().map(crate::yaml::warnings).unwrap_or_default());
-            reply(StatusCode::CREATED, json!(SessionCreated { name: req.name, instance, port, run_id, capture_turn, warnings }))
+            reply(StatusCode::CREATED, json!(SessionCreated { name: req.name, instance, port, ports, run_id, capture_turn, warnings }))
         }
         (&Method::DELETE, ["v1", "sessions", name]) => {
             let (ended, note) = {
@@ -817,6 +832,7 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             reply(StatusCode::OK, json!(SessionReply {
                 name: s.name.clone(),
                 client: s.client.clone(),
+                ports: s.forwards.iter().map(|(f, _)| f.clone()).collect(),
                 started_ms: s.flows.started_unix_ms(),
                 targets: s.engine.targets().to_vec(),
                 targets_rev: s.engine.targets_rev,
@@ -1016,6 +1032,9 @@ async fn route(req: Request, c: &Control, ended: &mut Vec<String>) -> Response {
             Ok(mut doc) => {
                 let mut g = sessions!();
                 let s = session!(g, name);
+                if !doc.ports.is_empty() {
+                    return problem(StatusCode::CONFLICT, "nothing was armed: ports are declared when a session is made (session new --rules, or serve --rules)");
+                }
                 if agent && let Some(no) = agent_may_not_break(shared, &doc) {
                     return problem(StatusCode::CONFLICT, no);
                 }
