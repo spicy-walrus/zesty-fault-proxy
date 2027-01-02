@@ -2732,6 +2732,11 @@ mod tests {
         up_rx.recv().await.unwrap();
         stream.write_all(b"tail").await.unwrap();
         up_rx.recv().await.unwrap();
+        // Four in flight, so that it takes three duplicates.
+        for more in [b"more", b"last"] {
+            stream.write_all(more).await.unwrap();
+            up_rx.recv().await.unwrap();
+        }
 
         // Non-duplicate-ACK segments (data, window updates, keepalives) must not trigger Fast Retransmit.
         let mut peer_seq = 1001;

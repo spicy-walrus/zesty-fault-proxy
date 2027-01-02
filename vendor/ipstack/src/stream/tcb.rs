@@ -217,7 +217,12 @@ impl Tcb {
     }
 
     pub fn is_duplicate_ack_threshold_reached(&self) -> bool {
-        self.max_count_for_dup_ack > 0 && self.duplicate_ack_count == self.max_count_for_dup_ack
+        // Fewer than four in flight can't give three duplicates: then one for each that followed the first is enough (RFC 5827).
+        let enough = match self.inflight_packets.len() {
+            n @ 2..4 => (n - 1).min(self.max_count_for_dup_ack),
+            _ => self.max_count_for_dup_ack,
+        };
+        self.max_count_for_dup_ack > 0 && self.duplicate_ack_count == enough
     }
 
     /// Buffers an incoming segment and returns whether its end sequence number fit within the receive window.
@@ -1299,6 +1304,20 @@ mod tests {
         assert_eq!(tcb.current_rto, MIN_RTO);
     }
 
+    /// With two segments in flight one duplicate is all that can come; with four it takes three.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_short_flight_is_repaired_by_the_duplicates_it_can_give() {
+        for (flight, enough) in [(2, 1), (3, 2), (4, 3), (8, 3)] {
+            let mut tcb = default_tcb(SeqNum(1000));
+            (0..flight).for_each(|_| tcb.add_inflight_packet(vec![1; 500]).unwrap());
+            let reached = |count| {
+                tcb.duplicate_ack_count = count;
+                tcb.is_duplicate_ack_threshold_reached()
+            };
+            assert_eq!([enough - 1, enough].map(reached), [false, true], "{flight}");
+        }
+    }
+
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.
     #[tokio::test(start_paused = true)]
     async fn test_an_ack_that_covers_a_resent_segment_is_no_round_trip() {
@@ -1529,6 +1548,10 @@ mod tests {
         let first_seq = tcb.get_seq();
         tcb.add_inflight_packet(vec![1; 100]).unwrap();
         tcb.add_inflight_packet(vec![2; 100]).unwrap();
+        // Four or more in flight, also after the first is acknowledged, so that it takes three duplicates.
+        tcb.add_inflight_packet(vec![3; 100]).unwrap();
+        tcb.add_inflight_packet(vec![4; 100]).unwrap();
+        tcb.add_inflight_packet(vec![5; 100]).unwrap();
 
         let make_hdr = |seq: u32, ack: u32, window: u16, fin: bool| {
             let mut hdr = TcpHeader::new(12345, 80, seq, window);
