@@ -311,9 +311,9 @@ hosts and ask first, run only scripts the user picked, and not offer active scan
   like ids are already `{id}` there, unless the tester put them back.
 - The app sends the control secret to whatever answers at the control address, every two seconds, as the CLI does when it is run. A program
   on this computer that takes the port while no daemon runs would get it.
-- No analytics, and the fonts ship inside the app. It talks only to the daemon, with one exception: a packaged Ubuntu app checks once a day for a newer
-  release on GitHub. It sends no installed version or account details. GitHub sees the request IP and user agent. A switch turns it off. A source build and
-  the macOS and Windows packages do not check for updates.
+- No analytics, and the fonts ship inside the app. It talks only to the daemon unless someone presses **Check for updates** in Settings. That asks GitHub
+  for the newest release number only; it sends no installed version or account details. GitHub sees the request IP and user agent. The button works on every
+  platform and in source builds. It fetches and installs nothing.
 
 ## Outcomes
 
@@ -556,9 +556,9 @@ Allo for everything that is read, and Source Code Pro for paths, ids, commands a
 | Every solid outcome shape gets an edge in the mood's text colour, and the colours stay as they are | In nine of the twelve moods at least one outcome colour falls short of 3:1 on some surface (the lowest is blocked in Graphite, 1.8:1). Text passes 4.5:1 in all of them. One rule fixes every mood, and a colour keeps its meaning |
 | Five MPL-2.0 crates that Tauri needs are allowed, by name, in the app's own `deny.toml` only | The app doesn't change them, and the daemon keeps its permissive-only rule |
 | A Developer ID signs the app before its first download, not before | Local builds don't need it, and macOS blocks unsigned downloads |
-| Linux packages can show a newer release once a day, with a switch on by default | The app makes metadata-only `HEAD` requests to GitHub without sending its installed version or account details; GitHub sees the ordinary request IP and user agent. It only shows a command to download and install the `.deb`; it never downloads or installs it itself |
-| “Not now” hides that version; switching the check back on asks again | A later version can still be offered |
-| There is no in-app updater on macOS or Windows | Use the download from the GitHub release page; no update signing key or automatic install is involved |
+| Settings has a “Check for updates” button | No request happens until it is pressed; the app asks GitHub only for the newest release number and sends no installed version or account details |
+| A newer release is found | The app links to its release page; Ubuntu also gets a copyable install command. The app never fetches or installs the release |
+| A trial build is newer than the latest release | The app says that it is a trial build |
 
 ## What the daemon must offer first
 

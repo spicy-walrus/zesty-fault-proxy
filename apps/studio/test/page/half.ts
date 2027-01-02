@@ -44,6 +44,9 @@ export interface Zesty {
   not_ended?: string;
   /** How the last lift was ended early. */
   cut?: string;
+  news?: object;
+  holdNews?: boolean;
+  releaseNews?: () => void;
 }
 declare global {
   interface Window {
@@ -73,7 +76,9 @@ export async function open(page: Page, hosts: string[], flows: object[] = []) {
       armed: () => z.rules,
       rules: () => z.rules,
       disarm: () => (z.undo === "never" ? new Promise(() => {}) : z.undo ? Promise.reject(z.undo) : null),
-      settings: () => [{ id: "agents", name: "Agents may show things", on: true }],
+      settings: () => [{ id: "agents", name: "Agents may show things", on: true }, { id: "newer", name: "Version 0.8.0", on: null }],
+      news: () => z.holdNews ? new Promise(resolve => (z.releaseNews = () => resolve(z.news))) : z.news ?? { state: "current", ours: "0.8.0" },
+      open_release: () => null,
       look: () => ({ shows: "calm", words: "Nothing is armed" }),
       preview: ({ wanted }: { wanted: { path: string; once: boolean; fault: { ms: number } } }) => {
         if (z.slow) return new Promise(() => {});

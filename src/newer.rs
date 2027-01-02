@@ -25,11 +25,17 @@ pub fn higher(version: &str, than: &str) -> bool {
 
 /// The newest release at `releases`, if it is newer than `ours` and really has the file that `file` names for it. An error: nobody answered.
 pub async fn newer(releases: &str, ours: &str, file: impl Fn(&str) -> String) -> anyhow::Result<Option<String>> {
-    let (_, at) = head(&format!("{releases}/latest")).await?;
-    let Some(version) = at.as_deref().and_then(|at| at.rsplit_once("/tag/v")).map(|(_, v)| v.to_string()).filter(|v| higher(v, ours)) else { return Ok(None) };
+    let Some(version) = latest(releases).await? else { return Ok(None) };
+    if !higher(&version, ours) { return Ok(None); }
     // GitHub sends whoever wants the file on to where it lies. Without the file it says 404.
     let (status, _) = head(&format!("{releases}/download/v{version}/{}", file(&version))).await?;
     Ok(matches!(status, 200 | 302).then_some(version))
+}
+
+/// The latest released version number, if GitHub answered with a version tag.
+pub async fn latest(releases: &str) -> anyhow::Result<Option<String>> {
+    let (_, at) = head(&format!("{releases}/latest")).await?;
+    Ok(at.as_deref().and_then(|at| at.rsplit_once("/tag/v")).map(|(_, v)| v.to_string()).filter(|v| three(v).is_some()))
 }
 
 /// Status, and where it sends us. It isn't followed.

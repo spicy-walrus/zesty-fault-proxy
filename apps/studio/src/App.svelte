@@ -8,7 +8,7 @@
   import GoesOn from "./GoesOn.svelte";
   import { held } from "./here.ts";
   import type { Agents } from "./leave.ts";
-  import Newer, { type News } from "./Newer.svelte";
+  import type { News } from "./news.ts";
   import type { Setting } from "./Now.svelte";
   import type { Seen, Ways } from "./now.ts";
   import { badLines, stillBad, type Count, type Place } from "./devices.ts";
@@ -40,12 +40,25 @@
   let seen = $state.raw<Seen | null>();
   const set = async (id: string, on: boolean) => {
     settings = await invoke<Setting[]>("set", { id, on });
-    if (id === "newer") await look();
   };
-  // The Rust half asks once a day at most, and only where there is a package to get.
   let news = $state.raw<News | null>(null);
-  const look = async () => (news = await invoke<News | null>("news"));
-  const HOUR = 60 * 60 * 1000;
+  let updateAnswer = $state("");
+  let updateBusy = $state(false);
+  async function checkForUpdates() {
+    if (updateBusy) return;
+    updateBusy = true;
+    updateAnswer = "";
+    news = null;
+    try {
+      news = await invoke<News>("news");
+      updateAnswer = news.state === "current" ? "You have the newest version." : news.state === "update" ? `${news.version} is there.` : `This is a trial build (${news.ours}). The newest release is ${news.latest}.`;
+    } catch {
+      news = null;
+      updateAnswer = "GitHub couldn't be reached. Try again later.";
+    } finally {
+      updateBusy = false;
+    }
+  }
   // Until 0.5 the page kept it. Off stays off.
   const NO = "no-agents";
   if (localStorage.getItem(NO) !== null) void set("agents", false).then(() => localStorage.removeItem(NO));
@@ -83,8 +96,6 @@
     void check();
   });
 
-  void look();
-  setInterval(look, HOUR);
   check();
   // Sessions come and go, and so does the daemon. Asking this doesn't count as using it.
   setInterval(check, 2000);
@@ -131,13 +142,12 @@
       <button onclick={() => (said = "")}>All right</button>
     </div>
   {/if}
-  {#if news}<Newer {news} onnotnow={() => { void invoke("not_now", { version: news!.version }); news = null; }} />{/if}
   <!-- A line goes with its zesty. Another zesty has others. -->
   {#if known && daemon?.state !== "missing"}{#key known.address}<BadLines sessions={known.bad_lines} devices={known.devices} alive={daemon?.state === "connected"} refresh={check} />{/key}{/if}
   <!-- Nothing is armed in a zesty that is gone. -->
   <!-- Once there, always there: it holds the only Undo for what was armed. -->
   {#if known}
-    <Traffic sessions={known.sessions} devices={known.devices} counts={daemon?.state === "missing" ? known.counts.map(c => ({ ...c, armed: 0 })) : known.counts} proxy={known.proxy} refresh={check} dropped={lost} {name} version={known.version} {settings} set={(id, on) => void set(id, on)} agentsMay={known.agents} state={daemon?.state} {seen} ways={known} address={known.address} />
+    <Traffic sessions={known.sessions} devices={known.devices} counts={daemon?.state === "missing" ? known.counts.map(c => ({ ...c, armed: 0 })) : known.counts} proxy={known.proxy} refresh={check} dropped={lost} {name} version={known.version} {settings} set={(id, on) => void set(id, on)} oncheckupdates={checkForUpdates} updateNews={news} {updateAnswer} {updateBusy} agentsMay={known.agents} state={daemon?.state} {seen} ways={known} address={known.address} />
   {/if}
 </main>
 <Closing />

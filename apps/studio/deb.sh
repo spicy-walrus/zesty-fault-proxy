@@ -10,7 +10,7 @@ is=$("$program" --version)
 [ "$is" = "zesty-fault-proxy $v" ] || { echo "$program says \"$is\", and this is $v" >&2; exit 1; }
 install -m 755 "$program" src-tauri/deb/zesty-fault-proxy
 node licences.mjs > src-tauri/deb/libraries.txt
-npx tauri build --ci --no-bundle --config "{\"version\":\"$v\"}" -- --locked --features package-update-check >&2
+npx tauri build --ci --no-bundle --config "{\"version\":\"$v\"}" -- --locked >&2
 release="${CARGO_TARGET_DIR:-src-tauri/target}/release"
 # The package says which glibc it needs. Else an older system installs without a word what can't start there.
 glibc=$(objdump -T "$program" "$release/zesty-studio" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)

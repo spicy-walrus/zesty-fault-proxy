@@ -6,9 +6,6 @@ rust-version = "1.97"
 license = "MIT OR Apache-2.0"
 publish = false
 
-[features]
-package-update-check = []
-
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }
 

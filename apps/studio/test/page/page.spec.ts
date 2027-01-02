@@ -19,6 +19,37 @@ test("the warning that a host isn't read any more stands, however often zesty is
   await expect(warning).toBeHidden();
 });
 
+test("release lookup waits for the settings button and says the newest version", async ({ page }) => {
+  await open(page, [HOST]);
+  await expect.poll(() => calls(page, "news")).toBe(0);
+  await page.getByRole("button", { name: /Running/ }).click();
+  await expect(page.getByText("Version 0.8.0")).toBeVisible();
+  await expect(page.getByText("Asks GitHub for the newest version number.")).toBeVisible();
+  await expect.poll(() => calls(page, "news")).toBe(0);
+  await page.getByRole("button", { name: "Check for updates" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "You have the newest version." })).toBeVisible();
+  expect(await calls(page, "news")).toBe(1);
+});
+
+test("one release lookup stays busy, offers the release page and Ubuntu command", async ({ page }) => {
+  await open(page, [HOST]);
+  await page.getByRole("button", { name: /Running/ }).click();
+  await page.evaluate(() => {
+    window.zesty.holdNews = true;
+    window.zesty.news = { state: "update", ours: "0.7.2", version: "0.8.0", command: "sudo apt install zesty-studio_0.8.0_amd64.deb" };
+  });
+  const check = page.locator("#zesty-now button").filter({ hasText: /Check for updates|Checking/ });
+  await check.click();
+  await expect(check).toBeDisabled();
+  await check.click({ force: true });
+  expect(await calls(page, "news")).toBe(1);
+  await page.evaluate(() => window.zesty.releaseNews?.());
+  await expect(page.getByRole("status").filter({ hasText: "0.8.0 is there." })).toBeVisible();
+  await page.getByRole("button", { name: "Open release page" }).click();
+  expect(await calls(page, "open_release")).toBe(1);
+  await expect(page.getByRole("button", { name: "Copy Ubuntu command" })).toBeVisible();
+});
+
 test("on a blocked WebSocket the line that allows it comes first, and the cut is told in zesty's words", async ({ page }) => {
   const websocket = { up: 0, down: 0, closed_by: "block" };
   await open(page, [HOST], [{ id: 1, at_ms: 5, method: "WEBSOCKET", host: HOST, port: null, path: "/live", status: 101, outcome: "blocked", rule: null, duration_ms: 9, to_allow: "allow_writes: []", websocket }]);
