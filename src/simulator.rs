@@ -183,7 +183,7 @@ fn save(dir: &Path, j: &Journal) -> Result<()> {
 /// The route's lock, or None while a running daemon holds it.
 pub fn lock(dir: &Path) -> Result<Option<File>> {
     crate::private::folder(dir)?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("simulator.lock"))?;
+    let f = crate::private::lock_file(&dir.join("simulator.lock"))?;
     match f.try_lock() {
         Ok(()) => Ok(Some(f)),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),

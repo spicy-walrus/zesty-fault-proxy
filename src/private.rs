@@ -110,13 +110,28 @@ pub fn new_file(path: &Path) -> std::io::Result<File> {
     zesty_windows::create_new(path)
 }
 
+/// A file that is only there to be locked, made if it is missing. On Windows a link in its place is in the way: opening it would otherwise go
+/// through it, and make what it points to.
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT: the link itself
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::AlreadyExists, format!("a link stands where a file of ours belongs, and is not followed: {}", path.display())));
+    }
+    Ok(file)
+}
+
 /// Holds `dir`, made if it is missing, until the file returned is dropped: what two processes make at once is made once.
 pub fn hold(dir: &Path) -> Result<File> {
     folder(dir).map_err(|e| failed("create", dir, e))?;
     #[cfg(unix)]
     let held = File::open(dir).map_err(|e| failed("open", dir, e))?;
     #[cfg(windows)] // a folder itself can't be held there
-    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("held.lock")).map_err(|e| failed("open", dir, e))?;
+    let held = lock_file(&dir.join("held.lock")).map_err(|e| failed("open", dir, e))?;
     held.lock().map_err(|e| failed("lock", dir, e))?;
     Ok(held)
 }
@@ -167,6 +182,34 @@ mod tests {
         assert!(read_or_make(&path, || Ok("a new one".into())).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe]);
         assert_eq!(read_or_make(&dir.path().join("none"), || Ok("a new one".into())).unwrap(), "a new one");
+    }
+
+    /// The lock files and the temporary file of an atomic write have names that can be guessed.
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::print_stderr)]
+    fn no_file_is_made_through_a_link_at_a_name_that_can_be_guessed() {
+        // A folder of its own, for this user alone: %TEMP% itself may be open to others, and then nothing is even tried.
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("mine");
+        folder(&dir).unwrap();
+        let (target, journal) = (dir.join("not-there"), dir.join("journal.json"));
+        for name in ["held.lock".to_string(), format!("journal.tmp-{}", std::process::id())] {
+            if let Err(e) = std::os::windows::fs::symlink_file(&target, dir.join(&name)) {
+                // Windows wants Developer Mode or a privilege for a link to a file. CI has it.
+                assert!(e.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none(), "{e}");
+                eprintln!("not tried: this account may not make a link to a file");
+                return;
+            }
+        }
+        let held = hold(&dir).map(drop);
+        assert!(!target.exists(), "the lock was made where the link points");
+        assert!(held.is_err(), "a link where the lock belongs is in the way");
+        std::fs::remove_file(dir.join("held.lock")).unwrap();
+        hold(&dir).unwrap(); // the control: it was the link that was in the way
+        crate::device::write_atomically(&journal, "{}").unwrap();
+        assert!(!target.exists(), "the write went where the link points");
+        assert_eq!(std::fs::read_to_string(&journal).unwrap(), "{}");
     }
 
     #[cfg(unix)] // it goes by the number of who owns the folder

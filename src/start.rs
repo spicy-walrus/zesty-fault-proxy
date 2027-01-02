@@ -112,7 +112,7 @@ pub async fn start(dir: &Path, control: SocketAddr, options: &[OsString]) -> Res
     let until = Instant::now() + WAIT;
     crate::private::folder(dir).with_context(|| format!("create {}", dir.display()))?;
     // One at a time, from before it looks until it is done: another one would move this one's log away.
-    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("start.lock")).context("open start.lock")?;
+    let held = crate::private::lock_file(&dir.join("start.lock")).context("open start.lock")?;
     while let Err(e) = held.try_lock() {
         ensure!(matches!(e, TryLockError::WouldBlock), "lock start.lock: {e}");
         ensure!(Instant::now() < until, "Another start is at work in {}, for more than {} s. Nothing was started", dir.display(), WAIT.as_secs());
@@ -395,7 +395,7 @@ pub async fn stop(dir: &Path, control: SocketAddr, anyway: bool) -> Result<Strin
 /// Held by the daemon at `control` as long as it lives, and freed by the system when it is gone, however that came. None: it lives.
 #[cfg(windows)]
 pub fn running_lock(dir: &Path, control: SocketAddr) -> std::io::Result<Option<std::fs::File>> {
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(format!("running-{}.lock", control.port())))?;
+    let f = crate::private::lock_file(&dir.join(format!("running-{}.lock", control.port())))?;
     match f.try_lock() {
         Ok(()) => Ok(Some(f)),
         Err(TryLockError::WouldBlock) => Ok(None),
