@@ -58,5 +58,11 @@ jobs:
         working-directory: apps/studio/src-tauri
       # What only a running app shows: its window's X, a second start, quitting.
       - run: cargo build --locked
-      - run: npx tauri build --debug --no-bundle && pwsh test/windows.ps1 -App src-tauri/target/debug/zesty-studio.exe -Zesty ../../target/debug/zesty-fault-proxy.exe
+      - shell: pwsh
+        run: |
+          $config = @{ app = @{ windows = @(@{ title = 'zesty Studio beta'; width = 1000; height = 700; minWidth = 480; minHeight = 360; additionalBrowserArgs = '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9223' }) } } | ConvertTo-Json -Compress -Depth 5
+          npx tauri build --debug --no-bundle --config $config
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh test/windows.ps1 -App src-tauri/target/debug/zesty-studio.exe -Zesty ../../target/debug/zesty-fault-proxy.exe
+          exit $LASTEXITCODE
         working-directory: apps/studio

@@ -1,11 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 const [app, cli, notices, version] = process.argv.slice(2);
 if (![app, cli, notices, version].every(Boolean)) throw new Error("usage: node smoke.mjs APP CLI LIBRARIES.txt VERSION");
+if (readFileSync(app).includes(Buffer.from("--remote-debugging-port"))) throw new Error("the package enables remote debugging");
 if (execFileSync(cli, ["--version"], { encoding: "utf8" }).trim() !== `zesty-fault-proxy ${version}`) throw new Error("the packaged CLI has the wrong version");
 if (statSync(notices).size === 0) throw new Error("the package has no library notices");
 

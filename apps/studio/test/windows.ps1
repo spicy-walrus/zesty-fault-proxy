@@ -75,7 +75,7 @@ function Start-App {
     $listening = try { $connections = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop); if ($connections.Count) { $connections | Format-Table -AutoSize | Out-String } else { 'none' } } catch { "unavailable: $_" }
     $stderrText = if (Test-Path $stderr) { Get-Content $stderr -Raw } else { '(no stderr file)' }
     $exitCode = if ($p.HasExited) { $p.ExitCode } else { 'still running' }
-    $webView = Get-ChildItem (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft\EdgeWebView\Application') -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty Name
+    $webView = @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') | ForEach-Object { (Get-ItemProperty $_ -Name pv -ErrorAction SilentlyContinue).pv } | Where-Object { $_ } | Select-Object -First 1
     if (-not $webView) { $webView = '(not found)' }
     Write-Host "Node error:`n$script:nodeError`nWebView debugger /json:`n$answer`nListening on ${port}:`n$listening`nApp stderr:`n$stderrText`nApp exit code: $exitCode`nWebView2 runtime version: $webView"
     throw 'the page never came'
