@@ -8,6 +8,8 @@ use fault_proxy::flows::{Flow, FlowLog, NewFlow};
 use fault_proxy::rules::{self, Action};
 use serde_json::json;
 
+const PHONE: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2));
+
 fn engine(yaml: &str) -> (Engine, Instant) {
     let now = Instant::now();
     (Engine::new(&rules::parse(yaml).expect("valid rules"), 42, now).expect("engine"), now)
@@ -1985,9 +1987,9 @@ fn a_cut_without_a_place_to_cut_is_refused() {
 #[test]
 fn a_fault_for_lookups_takes_no_connection_and_the_other_way_round() {
     let (mut e, now) = engine("version: 1\nunread: [{ id: conn, host: pay.test, refuse: true }]\ndns: [{ id: look, name: pay.test, answer: refused, limits: { times: 2 } }, { id: any, name: \"*\", answer: none }]\n");
-    let asked = |e: &mut Engine, name: &str, may| e.decide_dns(name, now, || may).map(|(id, ..)| id);
+    let asked = |e: &mut Engine, name: &str, may| e.decide_dns(PHONE, name, now, || may).map(|(id, ..)| id);
     assert_eq!(e.decide_unread(&["pay.test"], 443, now, || false).unwrap().id, "conn");
-    let later = |e: &mut Engine, secs| e.decide_dns("pay.test", now + Duration::from_secs(secs), || false).map(|(id, ..)| id);
+    let later = |e: &mut Engine, secs| e.decide_dns(PHONE, "pay.test", now + Duration::from_secs(secs), || false).map(|(id, ..)| id);
     assert_eq!((asked(&mut e, "pay.test", false), later(&mut e, 10)), (Some("look".into()), Some("look".into())));
     assert_eq!(later(&mut e, 20), Some("any".into()), "used up");
     e.armed_by(&["any".into()], 0, None, true);
@@ -1998,22 +2000,30 @@ fn a_fault_for_lookups_takes_no_connection_and_the_other_way_round() {
 #[test]
 fn a_lookup_starts_the_clock_of_a_phase_that_has_a_fault_for_its_name() {
     let (mut e, now) = engine("version: 1\ntargets: [api.example.com]\nphases:\n  - { name: down, for_ms: 10000, dns: [{ name: pay.test, answer: no-such-host }] }\n");
-    assert!(e.decide_dns("other.test", now, || false).is_none() && !e.phases(now).unwrap().started);
-    assert!(e.decide_dns("pay.test", now, || false).is_some() && e.phases(now).unwrap().started);
-    assert!(e.decide_dns("pay.test", now + Duration::from_secs(11), || false).is_none());
+    assert!(e.decide_dns(PHONE, "other.test", now, || false).is_none() && !e.phases(now).unwrap().started);
+    assert!(e.decide_dns(PHONE, "pay.test", now, || false).is_some() && e.phases(now).unwrap().started);
+    assert!(e.decide_dns(PHONE, "pay.test", now + Duration::from_secs(11), || false).is_none());
     assert!(e.unread_warnings()[0].contains("proxy setting"), "{:?}", e.unread_warnings());
 }
 
 #[test]
 fn the_questions_of_one_lookup_meet_the_same_fault_and_count_once() {
     let (mut e, now) = engine("version: 1\ndns: [{ id: once, name: api.test, answer: no-such-host, limits: { times: 1 } }]\n");
-    let asked = |e: &mut Engine, ms: u64| e.decide_dns("api.test", now + Duration::from_millis(ms), || false).map(|(id, _, first)| (id, first));
+    let asked = |e: &mut Engine, ms: u64| e.decide_dns(PHONE, "api.test", now + Duration::from_millis(ms), || false).map(|(id, _, first)| (id, first));
     // A, AAAA, HTTPS, and one asked again.
     assert_eq!((asked(&mut e, 0), asked(&mut e, 5), asked(&mut e, 900)), (Some(("once".into(), true)), Some(("once".into(), false)), Some(("once".into(), false))));
     assert_eq!(asked(&mut e, 4000), None, "the next lookup: used up");
     assert_eq!(e.unread()[0].hits, 1);
     // A fault that is undone holds for none of them.
     let (mut e, now) = engine("version: 1\ndns: [{ id: gone, name: api.test, answer: refused }]\n");
-    assert!(e.decide_dns("api.test", now, || false).is_some());
-    assert!(e.disarm("gone") && e.decide_dns("api.test", now, || false).is_none());
+    assert!(e.decide_dns(PHONE, "api.test", now, || false).is_some());
+    assert!(e.disarm("gone") && e.decide_dns(PHONE, "api.test", now, || false).is_none());
+}
+
+#[test]
+fn two_phones_that_ask_for_one_name_at_once_are_two_lookups() {
+    let (mut e, now) = engine("version: 1\ndns: [{ name: api.test, answer: refused, limits: { times: 1 } }]\n");
+    let other = std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3));
+    assert!(e.decide_dns(PHONE, "api.test", now, || false).is_some_and(|(.., first)| first));
+    assert!(e.decide_dns(other, "api.test", now, || false).is_none(), "the one use is spent: the second phone's is another lookup");
 }

@@ -644,7 +644,7 @@ pub struct Engine {
     plan: Option<Plan>,
     wires: Vec<Wire>,
     /// The lookups of the last moments: when, what they met, and the faults as they stood then.
-    lookups: HashMap<String, (Instant, Option<u64>, u64)>,
+    lookups: HashMap<(std::net::IpAddr, String), (Instant, Option<u64>, u64)>,
     targets: Vec<String>,
     allow_writes: Vec<(WriteAllowance, PathPattern)>,
     /// Each expectation with its count, kept as requests are decided (never recounted from the history, which
@@ -1025,10 +1025,10 @@ impl Engine {
 
     /// What a lookup of `name`, asked at `now`, meets. The questions of one lookup, of every kind, meet the same and count once;
     /// `true` with the first. `agents_may_break`: without it an agent's fault for too wide a name passes it by.
-    pub fn decide_dns(&mut self, name: &str, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<(String, Dns, bool)> {
+    pub fn decide_dns(&mut self, phone: std::net::IpAddr, name: &str, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<(String, Dns, bool)> {
         let faults = self.targets_rev;
         let found = |wires: &[Wire], arm: u64, first: bool| wires.iter().find(|w| w.arm == arm).and_then(|w| w.dns.clone().map(|dns| (w.id.clone(), dns, first)));
-        if let Some(&(at, arm, of)) = self.lookups.get(name)
+        if let Some(&(at, arm, of)) = self.lookups.get(&(phone, name.to_string()))
             && of == faults
             && now.saturating_duration_since(at) < ONE_LOOKUP
             && arm.is_none_or(|arm| self.still_holds(arm, now))
@@ -1039,7 +1039,7 @@ impl Engine {
         if self.lookups.len() >= MOST_LOOKUPS {
             self.lookups.clear();
         }
-        self.lookups.insert(name.to_string(), (now, met, faults));
+        self.lookups.insert((phone, name.to_string()), (now, met, faults));
         found(&self.wires, met?, true)
     }
 

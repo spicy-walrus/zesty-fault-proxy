@@ -659,26 +659,19 @@ enum Lookup {
     /// This in place of the truth. None: nothing at all.
     Say(Option<Vec<u8>>),
     /// The truth, this much later. The place is held for the wait.
-    Late(Duration, crate::unread::Place),
+    Late(Duration, Arc<crate::unread::Place>),
 }
 
 fn dns_fault(query: &[u8], shared: &Shared, client: &Client) -> Lookup {
-    let Some((name, fault)) = shared.decide_dns(client, query) else { return Lookup::Pass };
-    Lookup::Say(match fault.answer {
-        Some(Answered::NoSuchHost) => dns_says(query, 3),
-        Some(Answered::Refused) => dns_says(query, 5),
-        Some(Answered::ServerFailed) => dns_says(query, 2),
-        Some(Answered::None) => None,
-        None => {
-            return match shared.hold_place(client) {
-                Ok(place) => Lookup::Late(Duration::from_millis(fault.delay_ms.unwrap_or(0)), place),
-                Err(why) => {
-                    crate::log::err(format!("a lookup of {} isn't delayed, as {why}", crate::log::tame(&name)));
-                    Lookup::Pass
-                }
-            };
-        }
-    })
+    let Some((_, fault, place)) = shared.decide_dns(client, query) else { return Lookup::Pass };
+    match fault.answer {
+        Some(Answered::NoSuchHost) => Lookup::Say(dns_says(query, 3)),
+        Some(Answered::Refused) => Lookup::Say(dns_says(query, 5)),
+        Some(Answered::ServerFailed) => Lookup::Say(dns_says(query, 2)),
+        Some(Answered::None) => Lookup::Say(None),
+        // Without a place its row says that it went straight on.
+        None => place.map_or(Lookup::Pass, |place| Lookup::Late(Duration::from_millis(fault.delay_ms.unwrap_or(0)), place)),
+    }
 }
 
 /// The true answer to a phone's question, as it is given to it.
@@ -695,10 +688,17 @@ async fn dns(udp: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, resolver
     // Late answers wait beside the others: one slow name keeps no other waiting. Dropped with the phone.
     let mut late = tokio::task::JoinSet::new();
     let mut buf = vec![0u8; 4096];
-    while let Ok(Ok(n)) = timeout(Duration::from_secs(10), from.read(&mut buf)).await {
-        if n == 0 {
-            break;
-        }
+    loop {
+        let n = match timeout(Duration::from_secs(10), from.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => n,
+            // Asks no more, and is still there: what is late still comes.
+            Err(_) => {
+                while late.join_next().await.is_some() {}
+                break;
+            }
+            // Gone: nothing is kept for it.
+            _ => break,
+        };
         let query = &buf[..n];
         let answer = match dns_fault(query, &shared, &client) {
             Lookup::Say(answer) => answer,
@@ -719,7 +719,6 @@ async fn dns(udp: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, resolver
             let _ = to.lock().await.write_all(&a).await;
         }
     }
-    while late.join_next().await.is_some() {}
 }
 
 async fn ask(query: &[u8], resolver: SocketAddr) -> Option<Vec<u8>> {
@@ -767,8 +766,16 @@ async fn dns_tcp(phone: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, re
                 late.spawn(async move {
                     tokio::time::sleep(wait).await;
                     drop(place);
-                    // Over a datagram of its own: the shared connection to the resolver answers in turn.
-                    if let Some(a) = truth(&query, Some(resolver), &shared).await {
+                    // Over TCP, as it was asked, and on a connection of its own: the shared one answers in turn.
+                    let truth = async {
+                        if let Some(own) = dns_own_answer(&query) {
+                            return Some(own);
+                        }
+                        let mut resolver = tokio::net::TcpStream::connect(resolver).await.ok()?;
+                        resolver.write_all(&framed(&query)).await.ok()?;
+                        message(&mut resolver).await.ok().map(|a| shared.names.answer(&query, a))
+                    };
+                    if let Some(a) = truth.await {
                         let _ = to.lock().await.write_all(&framed(&a)).await;
                     }
                 });
@@ -788,7 +795,10 @@ async fn dns_tcp(phone: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, re
         };
         to.lock().await.write_all(&framed(&answer)).await?;
     };
-    while late.join_next().await.is_some() {}
+    // One that only stopped asking still gets what is late. One that closed gets nothing, and keeps no place.
+    if ended.kind() == std::io::ErrorKind::TimedOut {
+        while late.join_next().await.is_some() {}
+    }
     Err(ended)
 }
 
@@ -1690,6 +1700,70 @@ mod tests {
             assert_eq!(ask(&mut phone, 1).await, dns_address(&query(1), shared.names.address("long.test".into()), NAMES_KEPT).unwrap(), "ours here too");
         };
         timeout(Duration::from_secs(5), async { tokio::join!(answers, asks) }).await.unwrap();
+    }
+
+    const HERE: Client = Client { source: std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), wireguard_peer: None, port: None };
+
+    /// A query for `name`.test of record type `kind`.
+    fn asking(name: &str, kind: u8) -> Vec<u8> {
+        [&[7, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, name.len() as u8][..], name.as_bytes(), &[4], b"test", &[0, 0, kind, 0, 1]].concat()
+    }
+
+    fn framed(m: &[u8]) -> Vec<u8> {
+        [&(m.len() as u16).to_be_bytes()[..], m].concat()
+    }
+
+    #[tokio::test]
+    async fn a_delayed_lookup_over_tcp_gets_its_truth_over_tcp() {
+        let shared = shared("version: 1\ndns: [{ name: long.test, delay_ms: 100 }]\n");
+        let resolver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut phone, io) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(dns_tcp(io, resolver.local_addr().unwrap(), shared, HERE));
+        let answers = async {
+            let (mut sock, _) = resolver.accept().await.unwrap();
+            let mut q = vec![0; usize::from(sock.read_u16().await.unwrap())];
+            sock.read_exact(&mut q).await.unwrap();
+            // Too long for any datagram: only TCP carries it whole.
+            sock.write_all(&framed(&[9; 3000])).await.unwrap();
+        };
+        let asks = async {
+            phone.write_all(&framed(&asking("long", 16))).await.unwrap();
+            let mut a = vec![0; usize::from(phone.read_u16().await.unwrap())];
+            phone.read_exact(&mut a).await.unwrap();
+            assert_eq!(a, [9; 3000]);
+        };
+        timeout(Duration::from_secs(3), async { tokio::join!(answers, asks) }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_lookups_have_places_of_their_own_one_for_each_lookup() {
+        let shared = shared("version: 1\ndns: [{ name: \"*\", delay_ms: 60000 }]\n");
+        let mut late = Vec::new();
+        for n in 0..crate::unread::MOST_EACH {
+            // A, AAAA and HTTPS: one lookup.
+            for kind in [1, 28, 65] {
+                let Lookup::Late(_, place) = dns_fault(&asking(&format!("n{n}"), kind), &shared, &HERE) else { panic!("lookup {n} isn't late") };
+                late.push(place);
+            }
+        }
+        // One lookup more goes straight on, and its row says so.
+        assert!(matches!(dns_fault(&asking("more", 1), &shared, &HERE), Lookup::Pass));
+        let session = shared.pick(&HERE, None);
+        let row = shared.sessions.lock().unwrap().by_instance_mut(session).unwrap().flows.iter().next_back().unwrap().clone();
+        assert!(row.outcome == "dns:not-delayed" && row.reason.as_deref().unwrap().contains("64"), "{row:?}");
+        // And no connection has lost its place.
+        assert!(shared.held.take(shared.pick(&HERE, None)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_tcp_phone_that_is_gone_keeps_nothing_waiting() {
+        let shared = shared("version: 1\ndns: [{ name: slow.test, delay_ms: 60000 }]\n");
+        let (mut phone, io) = tokio::io::duplex(1024);
+        let task = tokio::spawn(dns_tcp(io, "127.0.0.1:9".parse().unwrap(), shared, HERE));
+        phone.write_all(&framed(&asking("slow", 1))).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(phone);
+        assert!(timeout(Duration::from_secs(2), task).await.is_ok(), "it waits for a phone that left");
     }
 
     #[cfg(windows)]

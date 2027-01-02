@@ -1,13 +1,14 @@
 //! Explicit-proxy mode: an HTTP CONNECT listener. Target hosts are decrypted (TLS terminated with a leaf from
 //! the CA) and every request goes through the engine; other hosts are tunnelled unread, to public addresses only.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -119,7 +120,11 @@ pub struct Shared {
     /// How many requests of an address are still sending their body, and whether the log has said that they were too many.
     uploads: Mutex<std::collections::HashMap<IpAddr, (usize, bool)>>,
     /// Unread connections that a fault holds now.
-    held: Arc<crate::unread::Places>,
+    pub(crate) held: Arc<crate::unread::Places>,
+    /// Late lookups have places of their own: a chatty app's names leave the connections theirs.
+    late: Arc<crate::unread::Places>,
+    /// The place of each lookup that is waiting, by phone and name: its other questions share it.
+    waiting: Mutex<HashMap<(IpAddr, String), Weak<crate::unread::Place>>>,
     /// Told whenever a session may have a new target, for the tunnels that are open (`until_targeted`).
     retargeted: tokio::sync::watch::Sender<()>,
     /// The iOS Simulator's route.
@@ -141,7 +146,7 @@ impl Shared {
     }
 
     pub fn new(sessions: Sessions, ca: Arc<Ca>, config: ProxyConfig, scope: WeakScope) -> Self {
-        Self { sessions: Mutex::new(sessions), ca, config, scope, open: Arc::default(), held: Default::default(), upstream: Mutex::default(), uploads: Mutex::default(), retargeted: Default::default(), simulator: Default::default(), devices: Default::default(), show: Default::default(), names: Default::default(), lines: Default::default() }
+        Self { sessions: Mutex::new(sessions), ca, config, scope, open: Arc::default(), held: Default::default(), late: Default::default(), waiting: Default::default(), upstream: Mutex::default(), uploads: Mutex::default(), retargeted: Default::default(), simulator: Default::default(), devices: Default::default(), show: Default::default(), names: Default::default(), lines: Default::default() }
     }
 
     /// Record a flow in the session instance it arrived under (None if that instance has gone).
@@ -189,9 +194,9 @@ impl Shared {
         sessions.by_instance_mut(session)?.engine.decide_unread(names, port, started, may)
     }
 
-    /// What the faults for lookups do with this question of `client`: the name, and the fault. A lookup, of whatever kinds, is
-    /// counted and shown as a flow once.
-    pub(crate) fn decide_dns(&self, client: &Client, query: &[u8]) -> Option<(String, crate::rules::Dns)> {
+    /// What the faults for lookups do with this question of `client`: the name, the fault, and for a delay the place that it
+    /// waits in, without one it goes straight on. A lookup, of whatever kinds, is counted and shown as a flow once.
+    pub(crate) fn decide_dns(&self, client: &Client, query: &[u8]) -> Option<(String, crate::rules::Dns, Option<Arc<crate::unread::Place>>)> {
         if !crate::engine::any_wires() {
             return None;
         }
@@ -199,25 +204,41 @@ impl Shared {
         let session = self.pick(client, None);
         let may = || crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
         let started = Instant::now();
-        let (rule, fault, first) = self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_dns(&name, started, may)?;
+        let (rule, fault, first) = self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_dns(client.source, &name, started, may)?;
+        let (place, why) = match (fault.answer, self.hold_lookup(session, client.source, &name, fault.answer.is_none())) {
+            (None, Err(why)) => (None, Some(format!("not delayed, as {why}"))),
+            (_, place) => (place.ok().flatten(), None),
+        };
         let outcome = match fault.answer {
             Some(crate::rules::Answered::NoSuchHost) => "dns:no-such-host",
             Some(crate::rules::Answered::Refused) => "dns:refused",
             Some(crate::rules::Answered::ServerFailed) => "dns:server-failed",
             Some(crate::rules::Answered::None) => "dns:none",
+            None if why.is_some() => "dns:not-delayed",
             None => "dns:delayed",
         };
         // The name is a stranger's word: never as it came into what a terminal shows.
         let shown = crate::log::tame(&name);
         if first {
-            self.record(session, NewFlow { host: shown.clone(), outcome: outcome.into(), rule: Some(rule), unread: true, phone: self.own_phone(client, session), ..Default::default() }, started);
+            self.record(session, NewFlow { host: shown.clone(), outcome: outcome.into(), reason: why, rule: Some(rule), unread: true, phone: self.own_phone(client, session), ..Default::default() }, started);
         }
-        Some((shown, fault))
+        Some((shown, fault, place))
     }
 
-    /// A place among the held for one of the client's, for as long as it is kept.
-    pub(crate) fn hold_place(&self, client: &Client) -> Result<crate::unread::Place, &'static str> {
-        self.held.take(self.pick(client, None))
+    /// The place that this lookup waits in: one for all its questions, given back with the last of them.
+    fn hold_lookup(&self, session: u64, phone: IpAddr, name: &str, delayed: bool) -> Result<Option<Arc<crate::unread::Place>>, &'static str> {
+        if !delayed {
+            return Ok(None);
+        }
+        let Ok(mut waiting) = self.waiting.lock() else { return Ok(None) };
+        waiting.retain(|_, place| place.strong_count() > 0);
+        let key = (phone, name.to_string());
+        if let Some(place) = waiting.get(&key).and_then(Weak::upgrade) {
+            return Ok(Some(place));
+        }
+        let place = Arc::new(self.late.take(session)?);
+        waiting.insert(key, Arc::downgrade(&place));
+        Ok(Some(place))
     }
 
     /// Whether that fault still holds.

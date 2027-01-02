@@ -299,11 +299,11 @@ dns:
   - { name: "*.cdn.example.net", delay_ms: 5000 }     # the true answer, late
 ```
 
-- `name` is a name, `*.` and a name, or `*`. One of `answer` and `delay_ms`. `none` sends nothing back. The first that fits wins. The questions a phone asks for one name within three seconds, of whatever kind, are one lookup: they meet the same fault, and `limits` count it once. A late one keeps no other name waiting.
+- `name` is a name, `*.` and a name, or `*`. One of `answer` and `delay_ms`. `none` sends nothing back. The first that fits wins. The questions one phone asks for one name within three seconds, of whatever kind, are one lookup: they meet the same fault, and `limits` count it once. A late one keeps no other name waiting. One session delays 64 lookups at once, and all together 256, apart from the connections they hold: one more goes straight on, and its flow says `dns:not-delayed` and why.
 - zesty gives a phone an address that it may keep for 10 seconds, and its faulted answers carry no SOA record, so they should not be kept. How long a phone or an app keeps either has not been measured. Open connections ask nothing.
 - The fault meets every app of the phone that asks for the name. An agent arms `*`, or a wildcard over one ending, only where a person lets agents make a phone's line bad.
 - `dns` also stands in a phase. A question starts the phases' clock if a phase has a fault for its name.
-- The flow says `dns:no-such-host`, `dns:refused`, `dns:server-failed`, `dns:none` or `dns:delayed`, with `unread: true`. The faults are listed with those for unread connections, with `dns` in place of `fault`, and undone by their id.
+- The flow says `dns:no-such-host`, `dns:refused`, `dns:server-failed`, `dns:none`, `dns:delayed` or `dns:not-delayed`, with `unread: true`. The faults are listed with those for unread connections, with `dns` in place of `fault`, and undone by their id.
 
 ## Expectations
 
