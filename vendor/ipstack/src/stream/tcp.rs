@@ -5013,4 +5013,267 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(destroy_rx.try_recv(), Ok(()));
     }
+
+    /// A table, not a case: `cargo test --locked --lib --manifest-path vendor/ipstack/Cargo.toml loss_table -- --ignored --nocapture`.
+    /// A stand-in phone on a clock of its own, so the machine's load changes nothing and each seed runs the same again.
+    /// Down: it acknowledges as a receiver without selective acknowledgement. Up: it sends as a NewReno sender, which is what
+    /// a phone is to this library, as it offers no selective acknowledgement. It is not Linux: Linux's own is measured apart.
+    mod loss_table {
+        use super::*;
+        use std::collections::{BTreeMap, VecDeque};
+        use tokio::io::AsyncReadExt as _;
+        use tokio::time::Instant;
+
+        const DELAY: Duration = Duration::from_millis(20);
+        const WIDTH: Duration = Duration::from_micros(100);
+        const MSS: usize = 1400;
+        const GIVE_UP: Duration = Duration::from_secs(600);
+
+        /// Lost: `permille` in a thousand packets, by a generator that the seed fixes.
+        struct Dice(u64, u64);
+
+        impl Dice {
+            fn lost(&mut self) -> bool {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 11) % 1000 < self.1
+            }
+        }
+
+        /// One way of the line: what is on it, and when each arrives.
+        struct Way<T>(VecDeque<(Instant, T)>);
+
+        impl<T> Way<T> {
+            fn put(&mut self, what: T, dice: &mut Dice) {
+                if dice.lost() {
+                    return;
+                }
+                let at = Instant::now() + DELAY;
+                let at = self.0.back().map_or(at, |last| at.max(last.0 + WIDTH));
+                self.0.push_back((at, what));
+            }
+            fn due(&self) -> Option<Instant> {
+                self.0.front().map(|x| x.0)
+            }
+            fn take(&mut self) -> Option<T> {
+                self.0.pop_front_if(|x| x.0 <= Instant::now()).map(|x| x.1)
+            }
+        }
+
+        /// A connection to the stack, handshake done: the stream, what the stack writes, its first byte's number and its window scale.
+        async fn open() -> (IpStackTcpStream, PacketReceiver, u32, u8) {
+            let config = TcpConfig {
+                max_unacked_bytes: 32 * 1024,
+                ..TcpConfig::default()
+            };
+            let mut syn = TcpHeader::new(12345, 80, 1000, u16::MAX);
+            syn.syn = true;
+            syn.set_options(&[TcpOptionElement::WindowScale(7)]).unwrap();
+            let (up_tx, mut up_rx) = tokio::sync::mpsc::unbounded_channel::<NetworkPacket>();
+            let (peer, local) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
+            let stream = IpStackTcpStream::new(peer, local, syn, 7, up_tx, 1500, None, Arc::new(config)).unwrap();
+            let answer = up_rx.recv().await.unwrap();
+            let header = tcp_header_of(&answer);
+            let scale = header.options_iterator().filter_map(Result::ok).find_map(|o| match o {
+                TcpOptionElement::WindowScale(s) => Some(s),
+                _ => None,
+            });
+            let first = header.sequence_number + 1;
+            stream
+                .stream_sender()
+                .send(peer_segment(1001, first, TcpFlags::ACK, 8192, &[]))
+                .unwrap();
+            wait_for_handshake(&stream).await.unwrap();
+            (stream, up_rx, first, scale.unwrap_or(0))
+        }
+
+        async fn down(total: usize, permille: u64, seed: u64) -> Option<Duration> {
+            let (mut stream, mut up_rx, first, _) = open().await;
+            let to_stack = stream.stream_sender();
+            let writer = tokio::spawn(async move {
+                let mut left = total;
+                while left > 0 {
+                    let piece = left.min(4096);
+                    if stream.write_all(&vec![7; piece]).await.is_err() {
+                        break;
+                    }
+                    left -= piece;
+                }
+                stream
+            });
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
+            let (mut data, mut acks) = (Way::<(usize, usize)>(VecDeque::new()), Way::<usize>(VecDeque::new()));
+            let (mut have, mut ahead) = (0usize, BTreeMap::new());
+            let start = Instant::now();
+            while have < total {
+                if start.elapsed() > GIVE_UP {
+                    writer.abort();
+                    return None;
+                }
+                let next = [data.due(), acks.due()]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + DELAY);
+                tokio::select! {
+                    biased;
+                    packet = up_rx.recv() => {
+                        let packet = packet?;
+                        let length = packet.payload.as_ref().map_or(0, |p| p.len());
+                        if length > 0 {
+                            data.put((tcp_header_of(&packet).sequence_number.wrapping_sub(first) as usize, length), &mut dice);
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        if let Some(have) = acks.take() {
+                            to_stack.send(peer_segment(1001, first.wrapping_add(have as u32), TcpFlags::ACK, 8192, &[])).ok()?;
+                        } else if let Some((at, length)) = data.take() {
+                            ahead.insert(at, length);
+                            while let Some((&at, &length)) = ahead.first_key_value() && at <= have {
+                                have = have.max(at + length);
+                                ahead.pop_first();
+                            }
+                            // Each packet is answered at once: with a gap, the same number again.
+                            acks.put(have, &mut dice);
+                        }
+                    }
+                }
+            }
+            writer.abort();
+            Some(start.elapsed())
+        }
+
+        async fn up(total: usize, permille: u64, seed: u64) -> Option<Duration> {
+            let (mut stream, mut up_rx, first, scale) = open().await;
+            let to_stack = stream.stream_sender();
+            let reader = tokio::spawn(async move {
+                let (mut got, mut buf) = (0, vec![0; 16 * 1024]);
+                while got < total {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got += n,
+                    }
+                }
+                (got, stream)
+            });
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
+            let (mut data, mut acks) = (Way::<usize>(VecDeque::new()), Way::<(usize, usize)>(VecDeque::new()));
+            let base_rto = Duration::from_millis(200) + 2 * DELAY;
+            let (mut una, mut nxt, mut cwnd, mut ssthresh, mut window) = (0usize, 0usize, 10 * MSS, usize::MAX, 65_535usize);
+            let (mut dups, mut recover, mut rto, mut timer) = (0, None::<usize>, base_rto, None::<Instant>);
+            let segment = |at: usize| {
+                peer_segment(
+                    1001u32.wrapping_add(at as u32),
+                    first,
+                    TcpFlags::ACK | TcpFlags::PSH,
+                    8192,
+                    &vec![7; MSS.min(total - at)],
+                )
+            };
+            let start = Instant::now();
+            while una < total {
+                if start.elapsed() > GIVE_UP {
+                    reader.abort();
+                    return None;
+                }
+                // Send what the windows allow.
+                while nxt < total && nxt - una + MSS.min(total - nxt) <= cwnd.min(window.max(MSS)) {
+                    data.put(nxt, &mut dice);
+                    nxt += MSS.min(total - nxt);
+                    timer.get_or_insert(Instant::now() + rto);
+                }
+                let next = [data.due(), acks.due(), timer]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(start + GIVE_UP + DELAY);
+                tokio::select! {
+                    biased;
+                    packet = up_rx.recv() => {
+                        let packet = packet?;
+                        let header = tcp_header_of(&packet);
+                        if header.ack {
+                            let acked = header.acknowledgment_number.wrapping_sub(1001) as usize;
+                            acks.put((acked, usize::from(header.window_size) << scale), &mut dice);
+                        }
+                    }
+                    () = tokio::time::sleep_until(next) => {
+                        if let Some((acked, open)) = acks.take() {
+                            if acked > una {
+                                window = open;
+                                let newly = acked - una;
+                                una = acked;
+                                nxt = nxt.max(una);
+                                (dups, rto) = (0, base_rto);
+                                match recover {
+                                    // Another was lost in the same flight: send it at once (NewReno).
+                                    Some(end) if acked < end => data.put(una, &mut dice),
+                                    Some(_) => (recover, cwnd) = (None, ssthresh),
+                                    None if cwnd < ssthresh => cwnd += newly.min(MSS),
+                                    None => cwnd += MSS * MSS / cwnd,
+                                }
+                                timer = (una < nxt).then(|| Instant::now() + rto);
+                            } else if acked == una && nxt > una {
+                                // The same number with another window is no duplicate to a sender.
+                                if open != window {
+                                    window = open;
+                                } else {
+                                    dups += 1;
+                                    if dups == 3 && recover.is_none() {
+                                        ssthresh = ((nxt - una) / 2).max(2 * MSS);
+                                        cwnd = ssthresh + 3 * MSS;
+                                        recover = Some(nxt);
+                                        data.put(una, &mut dice);
+                                    } else if recover.is_some() {
+                                        cwnd += MSS;
+                                    }
+                                }
+                            }
+                        } else if let Some(at) = data.take() {
+                            to_stack.send(segment(at)).ok()?;
+                        } else if timer.is_some_and(|t| t <= Instant::now()) {
+                            ssthresh = ((nxt - una) / 2).max(2 * MSS);
+                            (cwnd, nxt, dups, recover) = (MSS, una, 0, None);
+                            rto = (rto * 2).min(Duration::from_secs(60));
+                            timer = None;
+                        }
+                    }
+                }
+            }
+            // All acknowledged: the application has it all, or soon does.
+            let (got, _stream) = tokio::time::timeout(Duration::from_secs(5), reader).await.ok()?.ok()?;
+            (got == total).then(|| start.elapsed())
+        }
+
+        fn row(name: &str, mut runs: Vec<Option<Duration>>) -> String {
+            let failed = runs.iter().filter(|r| r.is_none()).count();
+            runs.sort_by_key(|r| r.unwrap_or(Duration::MAX));
+            let say = |r: &Option<Duration>| r.map_or("never".into(), |d| format!("{:.1} s", d.as_secs_f64()));
+            format!(
+                "{name:<22} middle {:>8}  worst {:>8}{}",
+                say(&runs[runs.len() / 2]),
+                say(&runs[runs.len() - 1]),
+                if failed > 0 {
+                    format!("  ({failed} of {} never)", runs.len())
+                } else {
+                    String::new()
+                }
+            )
+        }
+
+        #[tokio::test(start_paused = true)]
+        #[ignore = "a table to read, not a case"]
+        async fn loss_table() {
+            for permille in [0, 10, 30, 50, 100] {
+                let (mut downs, mut ups) = (Vec::new(), Vec::new());
+                for seed in 1..=11 {
+                    downs.push(down(2_000_000, permille, seed).await);
+                    ups.push(up(1_000_000, permille, seed).await);
+                }
+                println!("{}", row(&format!("{} % down 2 MB", permille / 10), downs));
+                println!("{}", row(&format!("{} % up 1 MB", permille / 10), ups));
+            }
+        }
+    }
 }
