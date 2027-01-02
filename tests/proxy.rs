@@ -8771,3 +8771,102 @@ async fn an_upstream_beyond_this_computer_and_a_port_open_to_the_network_need_a_
     let body = serde_json::json!({"name": "loop", "document": "version: 1\nports: [{ name: me, listen: 15999, upstream: 127.0.0.1:15999 }]\n"}).to_string();
     assert_eq!(h.control.call("POST", "/v1/sessions", Some(&body)).await.unwrap().0, 409);
 }
+
+/// `tcp` on a port `pg` to a server that greets with `greet` bytes. The port, and how often the server was reached.
+async fn faulted(h: &Harness, greet: usize, tcp: &str) -> (u16, Arc<AtomicUsize>) {
+    let (server, reached) = greeting(greet).await;
+    let port = ported(h, &format!("ports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:{server} }}]\n{tcp}\n")).await[0];
+    (port, reached)
+}
+
+async fn outcomes(h: &Harness) -> Vec<String> {
+    let flows = h.control.ok("GET", "/v1/sessions/db/flows", None).await.unwrap();
+    flows["flows"].as_array().unwrap().iter().rev().map(|f| f["outcome"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn each_fault_on_a_port_meets_who_speaks_first_who_is_silent_who_leaves_and_who_comes_back() {
+    // 8 kbit/s is 1000 bytes a second.
+    for (fault, name, outcome) in [("refuse: true", "refuse", "failed:refuse"), ("hang: true", "hang", "failed:hang"), ("delay_ms: 400", "delay", "tunnelled"), ("throttle: { up_kbps: 8, down_kbps: 8 }", "throttle", "throttled"), ("cut: { after_bytes: 100 }", "cut by bytes", "failed:cut"), ("cut: { after_ms: 700 }", "cut by time", "failed:cut")] {
+        let h = harness("version: 1\n", true).await;
+        let (port, reached) = faulted(&h, 1000, &format!("tcp: [{{ on: pg, {fault} }}]")).await;
+        // The server speaks first, the app is silent.
+        let began = Instant::now();
+        let mut sock = dialled(port).await;
+        let (got, closed) = all_of(&mut sock, 1500).await;
+        let took = began.elapsed();
+        match name {
+            "refuse" => assert!(got == 0 && closed && reached.load(Ordering::SeqCst) == 0, "{name}: {got} {closed}"),
+            "hang" => assert!(got == 0 && !closed && reached.load(Ordering::SeqCst) == 0, "{name}: {got} {closed}"),
+            "delay" => assert!(got == 1000 && !closed && took >= Duration::from_millis(400), "{name}: {got} {took:?}"),
+            "throttle" => assert!(got == 1000 && took >= Duration::from_millis(900 + 1500), "{name}: {got} {took:?}"),
+            "cut by bytes" => assert!(got == 100 && closed, "{name}: {got} {closed}"),
+            _ => assert!(got == 1000 && closed && took < Duration::from_millis(1400), "{name}: {got} {closed} {took:?}"),
+        }
+        drop(sock);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(outcomes(&h).await, [outcome], "{name}");
+        // The app speaks first and leaves at once: where it was held, nothing reaches the server later.
+        let before = reached.load(Ordering::SeqCst);
+        let mut sock = dialled(port).await;
+        let _ = sock.write_all(b"pay").await;
+        drop(sock);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        if ["refuse", "hang", "delay"].contains(&name) {
+            assert_eq!(reached.load(Ordering::SeqCst), before, "{name}: nothing of it went on");
+        }
+        // One that rests and then speaks: a rest earns nothing.
+        if name == "throttle" {
+            let mut sock = dialled(port).await;
+            assert_eq!(all_of(&mut sock, 1500).await.0, 1000);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let began = Instant::now();
+            sock.write_all(&[b'x'; 2000]).await.unwrap();
+            assert_eq!(next(&mut sock, 8000).await.as_deref(), Some("ok"));
+            assert!(began.elapsed() >= Duration::from_millis(1800), "{name}: {:?}", began.elapsed());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_held_port_connection_is_closed_when_its_fault_is_undone_and_nothing_goes_on() {
+    for fault in ["hang: true", "delay_ms: 60000"] {
+        let h = harness("version: 1\n", true).await;
+        let (port, reached) = faulted(&h, 1, &format!("tcp: [{{ id: f, on: pg, {fault} }}]")).await;
+        let mut sock = dialled(port).await;
+        sock.write_all(b"pay").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        h.control.ok("DELETE", "/v1/sessions/db/rules/f", None).await.unwrap();
+        assert_eq!(all_of(&mut sock, 2000).await, (0, true), "{fault}");
+        assert_eq!(reached.load(Ordering::SeqCst), 0, "{fault}");
+        // The next one goes through.
+        assert_eq!(all_of(&mut dialled(port).await, 500).await.0, 1, "{fault}");
+    }
+}
+
+#[tokio::test]
+async fn faults_for_ports_are_armed_later_and_by_phases_and_only_for_a_port_that_is_there() {
+    let h = harness("version: 1\n", true).await;
+    let (port, _) = faulted(&h, 1, "").await;
+    let arm = |document: &'static str| h.control.call("POST", "/v1/sessions/db/scenarios", Some(document));
+    assert_eq!(arm("version: 1\ntcp: [{ on: other, refuse: true }]\n").await.unwrap().0, 409);
+    assert_eq!(arm("version: 1\nports: [{ name: x, listen: 0, upstream: 127.0.0.1:1 }]\n").await.unwrap().0, 409);
+    assert_eq!(arm("version: 1\nphases:\n  - { name: down, for_ms: 1500, tcp: [{ on: pg, refuse: true }] }\n  - { name: well }\n").await.unwrap().0, 201);
+    let told = h.control.ok("GET", "/v1/sessions/db/rules", None).await.unwrap();
+    assert!(told["unread"][0]["says"].as_str().unwrap().contains("port pg"), "{told}");
+    // The first connection starts the clock and meets the first phase.
+    assert_eq!(all_of(&mut dialled(port).await, 500).await, (0, true));
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert_eq!(all_of(&mut dialled(port).await, 500).await, (1, false));
+}
+
+#[tokio::test]
+async fn an_agent_slows_or_cuts_a_port_only_with_a_persons_leave() {
+    let h = harness("version: 1\n", true).await;
+    fault_proxy::agents::May::SlowPhones.set(&h.home.path().join("settings"), false).unwrap();
+    for (n, (fault, status)) in [("cut: { after_ms: 0 }", 409), ("throttle: { up_kbps: 8 }", 409), ("refuse: true", 201)].into_iter().enumerate() {
+        let body = serde_json::json!({"name": format!("a{n}"), "client": {"port": 0}, "document": format!("version: 1\nports: [{{ name: pg, listen: 0, upstream: 127.0.0.1:1 }}]\ntcp: [{{ on: pg, {fault} }}]\n")}).to_string();
+        let (got, said) = h.control.call("POST", "/v1/sessions?agent=1", Some(&body)).await.unwrap();
+        assert_eq!(got, status, "{fault}: {said}");
+    }
+}

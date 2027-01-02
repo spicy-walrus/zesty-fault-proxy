@@ -241,8 +241,17 @@ impl Shared {
         Ok(Some(place))
     }
 
+    /// What a new connection to a declared port of `session` meets.
+    pub(crate) fn decide_port(&self, session: u64, name: &str, started: Instant) -> Option<crate::engine::Held> {
+        if !crate::engine::any_wires() {
+            return None;
+        }
+        let may = || crate::agents::May::SlowPhones.is_on(&self.config.config_dir).unwrap_or(false);
+        self.sessions.lock().ok()?.by_instance_mut(session)?.engine.decide_port(name, started, may)
+    }
+
     /// Whether that fault still holds.
-    fn still_holds(&self, session: u64, arm: u64) -> bool {
+    pub(crate) fn still_holds(&self, session: u64, arm: u64) -> bool {
         self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| s.engine.still_holds(arm, Instant::now())))
     }
 
@@ -641,11 +650,11 @@ impl Tunnel {
 
 /// A slowed or cut connection. However it ends, also when it is dropped half way, what went on is written down: bytes that
 /// went up may have been a write.
-struct Carrying {
-    up: crate::unread::Meter,
-    down: crate::unread::Meter,
+pub(crate) struct Carrying {
+    pub(crate) up: crate::unread::Meter,
+    pub(crate) down: crate::unread::Meter,
     /// When a `cut` by time is due.
-    until: Option<tokio::time::Instant>,
+    pub(crate) until: Option<tokio::time::Instant>,
     shared: Arc<Shared>,
     session: u64,
     row: Option<u64>,
@@ -657,7 +666,7 @@ struct Carrying {
 }
 
 impl Carrying {
-    fn new(shared: &Arc<Shared>, session: u64, row: Option<u64>, started: Instant, fault: &crate::rules::Unread) -> Self {
+    pub(crate) fn new(shared: &Arc<Shared>, session: u64, row: Option<u64>, started: Instant, fault: &crate::rules::Unread) -> Self {
         let (t, cut) = (fault.throttle.as_ref(), fault.cut.unwrap_or_default());
         let rate = |kbps: Option<u64>| kbps.map(crate::rules::kbps_to_bytes_per_sec);
         let up = crate::unread::Meter::new(rate(t.and_then(|t| t.up_kbps)), None);
@@ -668,7 +677,7 @@ impl Carrying {
         Self { up, down, until, shared: shared.clone(), session, row, started, outcome, was_cut: Default::default(), passed }
     }
 
-    fn cut(&self) {
+    pub(crate) fn cut(&self) {
         self.was_cut.set(true);
     }
 }
@@ -690,7 +699,7 @@ fn unread_flow(host: &str, port: u16, outcome: &str, rule: &str) -> NewFlow {
 
 /// Does to an unread connection what comes before it is passed on. None: it is over, and nothing of it went on. Else the
 /// id of its row.
-async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Shared, session: u64, held: &crate::engine::Held, flow: NewFlow, started: Instant) -> Option<Option<u64>> {
+pub(crate) async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Shared, session: u64, held: &crate::engine::Held, flow: NewFlow, started: Instant) -> Option<Option<u64>> {
     let fault = &held.fault;
     let record = |outcome: &str, reason: Option<&str>| shared.record(session, NewFlow { outcome: outcome.into(), reason: reason.map(Into::into), ..flow.clone() }, started);
     if fault.refuse.is_some() {

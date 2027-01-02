@@ -38,6 +38,9 @@ pub struct Document {
     /// Local ports that forward to a server of yours (docs/spec/01-rules.md).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<Port>,
+    /// Faults for the connections of those ports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcp: Vec<Tcp>,
     #[serde(default)]
     pub expect: Vec<Expectation>,
 }
@@ -58,6 +61,39 @@ pub struct Port {
 pub enum Listen {
     Port(u16),
     At(String),
+}
+
+/// A fault for the connections of a declared port. One of `refuse`, `hang`, `delay_ms`, `throttle`, `cut`.
+#[derive(schemars::JsonSchema, Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tcp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The port's name.
+    pub on: String,
+    /// Closed before anything goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse: Option<bool>,
+    /// Held, and nothing goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hang: Option<bool>,
+    /// Connected this long after it came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle: Option<Throttle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+impl Tcp {
+    /// The same fault, in the shape that the faults for unread connections have.
+    pub fn fault(&self) -> Unread {
+        let Self { id, on, refuse, hang, delay_ms, throttle, cut, limits } = self.clone();
+        Unread { id, host: on, port: None, refuse, hang, delay_ms, throttle, cut, limits }
+    }
 }
 
 /// What a lookup is answered in place of the truth.
@@ -155,6 +191,8 @@ pub struct Phase {
     pub unread: Vec<Unread>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns: Vec<Dns>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tcp: Vec<Tcp>,
     /// Counts the requests that began in this phase. Never reached, it fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<Expectation>,
@@ -200,6 +238,11 @@ impl Document {
     /// Every fault for unread connections it names, those of its phases first.
     pub fn all_unread(&self) -> impl Iterator<Item = &Unread> {
         self.phases.iter().flat_map(|p| &p.unread).chain(&self.unread)
+    }
+
+    /// Every fault for ports it names, those of its phases first.
+    pub fn all_tcp(&self) -> impl Iterator<Item = &Tcp> {
+        self.phases.iter().flat_map(|p| &p.tcp).chain(&self.tcp)
     }
 
     /// Every fault for lookups it names, those of its phases first.
@@ -697,6 +740,20 @@ pub fn validate(doc: &Document) -> Vec<String> {
             out.push(format!("{at}: id {id} is used twice in this document"));
         }
     }
+    let places = doc.tcp.iter().enumerate().map(|(i, t)| (format!("tcp[{i}]"), t));
+    let phased = doc.phases.iter().enumerate().flat_map(|(p, phase)| phase.tcp.iter().enumerate().map(move |(i, t)| (format!("phases[{p}].tcp[{i}]"), t)));
+    for (at, tcp) in places.chain(phased) {
+        out.extend(check_fault(&tcp.fault(), &at, "tcp"));
+        // A file that declares ports names its own; one that is armed into a session is checked there.
+        if !doc.ports.is_empty() && !doc.ports.iter().any(|p| p.name == tcp.on) {
+            out.push(format!("{at}: on: {} is no port of this file", crate::log::tame(&tcp.on)));
+        }
+        if let Some(id) = &tcp.id
+            && (!valid_id(id) || !ids.insert(id))
+        {
+            out.push(format!("{at}: id {id:?}: 1-64 letters, digits, '.', '-' and '_', starting with a letter or digit, each once"));
+        }
+    }
     let mut names = std::collections::BTreeSet::new();
     for (i, port) in doc.ports.iter().enumerate() {
         if !valid_id(&port.name) || !names.insert(&port.name) {
@@ -737,6 +794,13 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
             out.push(format!("{at}: {} is a target, so its connections are read: take it out of targets or out of unread", u.host));
         }
     }
+    out.extend(check_fault(u, at, "unread"));
+    out
+}
+
+/// What is wrong with what a connection's fault does.
+fn check_fault(u: &Unread, at: &str, list: &str) -> Vec<String> {
+    let mut out = Vec::new();
     let faults = [u.refuse.is_some(), u.hang.is_some(), u.delay_ms.is_some(), u.throttle.is_some(), u.cut.is_some()].iter().filter(|x| **x).count();
     if faults != 1 {
         out.push(format!("{at}: one of refuse, hang, delay_ms, throttle, cut, and just one"));
@@ -769,7 +833,7 @@ fn check_unread(u: &Unread, targets: &[String], at: &str) -> Vec<String> {
         out.push(format!("{at}: delay_ms is 1 to {MAX_WAIT_MS} (10 minutes)"));
     }
     if u.limits.window_ms.is_some() {
-        out.push(format!("{at}: limits.window_ms is not for unread: a phase's for_ms says how long a fault holds"));
+        out.push(format!("{at}: limits.window_ms is not for {list}: a phase's for_ms says how long a fault holds"));
     }
     if u.limits.times == Some(0) {
         out.push(format!("{at}: limits.times must be at least 1"));

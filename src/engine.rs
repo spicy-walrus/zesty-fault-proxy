@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::says::{Now, Spent, Writes, says};
 use crate::rules::{
-    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Unread, WriteAllowance, climbs, host_matches, too_wide,
+    Action, Answered, Between, BodyCheck, Count, Destination, Dns, Document, Expectation, FailKind, Forward, HeaderMatch, Latency, Match, PathPattern, Phase, QueryMatch, Respond, Rule, Tcp, Unread, WriteAllowance, climbs, host_matches, too_wide,
 };
 
 /// What the proxy knows about a request when it asks the engine.
@@ -252,6 +252,8 @@ struct Wire {
     /// For a fault of lookups: only `host` and `limits` of it count, and `dns` says the rest.
     unread: Unread,
     dns: Option<Dns>,
+    /// A fault of a declared port: `host` is the port's name.
+    on_port: bool,
     window: Option<Window>,
     matches: u64,
     hits: u64,
@@ -643,6 +645,8 @@ pub struct Engine {
     rules: Vec<Armed>,
     plan: Option<Plan>,
     wires: Vec<Wire>,
+    /// The names of the ports its document declared: a `tcp` fault is for one of them.
+    ports: Vec<String>,
     /// The lookups of the last moments: when, what they met, and the faults as they stood then.
     lookups: HashMap<(std::net::IpAddr, String), (Instant, Option<u64>, u64)>,
     targets: Vec<String>,
@@ -840,6 +844,7 @@ impl Engine {
             rules: Vec::new(),
             plan: None,
             wires: Vec::new(),
+            ports: doc.ports.iter().map(|p| p.name.clone()).collect(),
             lookups: HashMap::new(),
             targets: doc.targets.clone(),
             allow_writes: Vec::new(),
@@ -936,9 +941,13 @@ impl Engine {
     pub fn arm_document(&mut self, mut doc: Document, now: Instant) -> Result<Vec<String>, String> {
         let unread = std::mem::take(&mut doc.unread);
         let dns = std::mem::take(&mut doc.dns);
+        let tcp = std::mem::take(&mut doc.tcp);
+        if let Some(t) = tcp.iter().chain(doc.phases.iter().flat_map(|p| &p.tcp)).find(|t| !self.ports.contains(&t.on)) {
+            return Err(format!("this session has no port {}: ports are declared when a session is made", crate::log::tame(&t.on)));
+        }
         let taken = doc.all_rules().filter_map(|r| r.id.clone()).collect::<Vec<_>>();
         let named = unread.iter().chain(doc.phases.iter().flat_map(|p| &p.unread)).map(|u| &u.id);
-        for id in named.chain(dns.iter().chain(doc.phases.iter().flat_map(|p| &p.dns)).map(|d| &d.id)) {
+        for id in named.chain(dns.iter().chain(doc.phases.iter().flat_map(|p| &p.dns)).map(|d| &d.id)).chain(tcp.iter().chain(doc.phases.iter().flat_map(|p| &p.tcp)).map(|t| &t.id)) {
             if let Some(id) = id
                 && (self.rules.iter().any(|r| &r.id == id) || self.wires.iter().any(|w| &w.id == id) || taken.contains(id))
             {
@@ -949,6 +958,7 @@ impl Engine {
             let mut ids = self.arm_all(doc.rules, doc.expect, now)?;
             ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None, None)));
             ids.extend(dns.into_iter().map(|d| self.arm_dns(d, None)));
+            ids.extend(tcp.into_iter().map(|t| self.arm_tcp(t, None)));
             return Ok(ids);
         }
         if self.plan.is_some() {
@@ -959,6 +969,7 @@ impl Engine {
         let windows: Vec<Option<Window>> = windows.collect();
         let of_wires: Vec<(Unread, Window)> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.unread.iter().map(move |u| (u.clone(), w.clone()))).collect();
         let of_lookups: Vec<(Dns, Window)> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.dns.iter().map(move |d| (d.clone(), w.clone()))).collect();
+        let of_ports: Vec<(Tcp, Window)> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.tcp.iter().map(move |t| (t.clone(), w.clone()))).collect();
         let of_phases: Vec<Window> = doc.phases.iter().zip(&plan.windows).flat_map(|(p, w)| p.expect.iter().map(move |_| w.clone())).collect();
         let (mut rules, mut expect) = (Vec::new(), doc.expect);
         for phase in doc.phases {
@@ -980,9 +991,17 @@ impl Engine {
         ids.extend(of_lookups.into_iter().map(|(d, w)| self.arm_dns(d, Some(w))));
         ids.extend(unread.into_iter().map(|u| self.arm_wire(u, None, None)));
         ids.extend(dns.into_iter().map(|d| self.arm_dns(d, None)));
+        ids.extend(of_ports.into_iter().map(|(t, w)| self.arm_tcp(t, Some(w))));
+        ids.extend(tcp.into_iter().map(|t| self.arm_tcp(t, None)));
         self.plan = Some(plan);
         self.list_changed();
         Ok(ids)
+    }
+
+    fn arm_tcp(&mut self, tcp: Tcp, window: Option<Window>) -> String {
+        let id = self.arm_wire(tcp.fault(), None, window);
+        self.wires.iter_mut().filter(|w| w.id == id).for_each(|w| w.on_port = true);
+        id
     }
 
     fn arm_dns(&mut self, dns: Dns, window: Option<Window>) -> String {
@@ -992,7 +1011,7 @@ impl Engine {
 
     fn arm_wire(&mut self, unread: Unread, dns: Option<Dns>, window: Option<Window>) -> String {
         let id = unread.id.clone().unwrap_or_else(|| (1..).map(|n| format!("u{n}")).find(|id| !self.wires.iter().any(|w| &w.id == id) && !self.rules.iter().any(|r| &r.id == id)).unwrap_or_default());
-        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, window, matches: 0, hits: 0, by: None, agent: false, _counted: Counted::new() });
+        self.wires.push(Wire { id: id.clone(), arm: next_arm(), unread, dns, on_port: false, window, matches: 0, hits: 0, by: None, agent: false, _counted: Counted::new() });
         self.list_changed();
         id
     }
@@ -1011,7 +1030,17 @@ impl Engine {
     /// of them. It counts the connection, and starts the phases' clock if a fault of a phase names its host.
     /// `agents_may_break`: a person lets agents break connections. Without that an agent's `throttle` or `cut` passes a connection by.
     pub fn decide_unread(&mut self, names: &[&str], port: u16, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<Held> {
-        let i = self.meets(names, Some(port), now, &agents_may_break)?;
+        let i = self.meets(names, Some(port), false, now, &agents_may_break)?;
+        Some(self.taken(i))
+    }
+
+    /// What a connection to the declared port `name`, begun at `now`, meets.
+    pub fn decide_port(&mut self, name: &str, now: Instant, agents_may_break: impl Fn() -> bool) -> Option<Held> {
+        let i = self.meets(&[name], Some(0), true, now, &agents_may_break)?;
+        Some(self.taken(i))
+    }
+
+    fn taken(&mut self, i: usize) -> Held {
         let w = &self.wires[i];
         let mut fault = w.unread.clone();
         self.broke += u64::from(fault.breaks());
@@ -1020,7 +1049,7 @@ impl Engine {
         {
             t.latency_ms = Latency::Fixed(drawn(self.seed, &w.id, w.hits, b));
         }
-        Some(Held { id: w.id.clone(), arm: w.arm, fault })
+        Held { id: w.id.clone(), arm: w.arm, fault }
     }
 
     /// What a lookup of `name`, asked at `now`, meets. The questions of one lookup, of every kind, meet the same and count once;
@@ -1035,7 +1064,7 @@ impl Engine {
         {
             return found(&self.wires, arm?, false);
         }
-        let met = self.meets(&[name], None, now, &agents_may_break).map(|i| self.wires[i].arm);
+        let met = self.meets(&[name], None, false, now, &agents_may_break).map(|i| self.wires[i].arm);
         if self.lookups.len() >= MOST_LOOKUPS {
             self.lookups.clear();
         }
@@ -1044,11 +1073,11 @@ impl Engine {
     }
 
     /// The first fault that takes a connection to `names` on `port`, or without a port a lookup of them. It counts it.
-    fn meets(&mut self, names: &[&str], port: Option<u16>, now: Instant, agents_may_break: &dyn Fn() -> bool) -> Option<usize> {
+    fn meets(&mut self, names: &[&str], port: Option<u16>, on_port: bool, now: Instant, agents_may_break: &dyn Fn() -> bool) -> Option<usize> {
         if self.before_reset(now) {
             return None;
         }
-        let meant = |w: &Wire| w.dns.is_some() == port.is_none() && names.iter().any(|name| w.unread.is_for(name, port.unwrap_or_default()));
+        let meant = |w: &Wire| w.dns.is_some() == port.is_none() && w.on_port == on_port && names.iter().any(|name| w.unread.is_for(name, port.unwrap_or_default()));
         if let Some(plan) = &mut self.plan
             && run_of(&plan.clock).began.is_none()
         {
@@ -1118,6 +1147,7 @@ impl Engine {
                     };
                     format!("{phase}A lookup of {host} is answered {what}. Only phones on WireGuard ask zesty, and connections that are open ask nothing.")
                 }
+                None if w.on_port => format!("{phase}A new connection to the port {host} {what}. Connections that are open are left alone.{again}"),
                 None => format!("{phase}A new connection to {host} {what}. Unread: zesty can't see what it breaks here, and connections that are open are left alone.{again}"),
             };
             let (fault, dns) = if w.dns.is_some() { (None, w.dns.clone()) } else { (Some(u.clone()), None) };
@@ -1134,6 +1164,8 @@ impl Engine {
                 format!("{}: only a lookup of {host} meets it, and only by a phone on WireGuard: through a proxy setting an app asks zesty no names. A phone may keep an address for 10 seconds.", w.id)
             } else if w.unread.breaks() {
                 format!("{}: zesty can't see what this breaks on {host}. A write on its way may be sent again, and reach the server twice.", w.id)
+            } else if w.on_port {
+                format!("{}: only new connections to the port {host} meet it: one that is open is left alone.", w.id)
             } else {
                 format!("{}: only new connections to {host} meet it: one that is open is left alone.", w.id)
             }

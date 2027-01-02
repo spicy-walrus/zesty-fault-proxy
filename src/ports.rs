@@ -159,24 +159,60 @@ async fn connection(mut app: TcpStream, forward: Forward, shared: Arc<Shared>, i
         record("failed:refuse", Some(why));
         return;
     }
+    let mut head = Vec::new();
+    let (mut met, mut row) = (None, None);
+    if let Some(held) = shared.decide_port(instance, &forward.name, started) {
+        let flow = NewFlow { rule: Some(held.id.clone()), ..flow.clone() };
+        // Records the row, and holds the connection as long as its fault says. None: nothing of it goes on.
+        let Some(its) = crate::proxy::meet(&mut app, &mut head, &shared, instance, &held, flow, started).await else { return };
+        (row, met) = (its, Some(held));
+    }
     let mut server = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&forward.upstream)).await {
         Ok(Ok(server)) => server,
         _ => {
-            record("upstream-error", None);
+            match (row, shared.sessions.lock()) {
+                // A faulted one has its row already.
+                (Some(id), Ok(mut sessions)) => {
+                    sessions.finish(instance, id, started, "tunnelled", "upstream-error");
+                    sessions.finish(instance, id, started, "throttled", "upstream-error");
+                }
+                _ => {
+                    record("upstream-error", None);
+                }
+            }
             return;
         }
     };
     let _ = (app.set_nodelay(true), server.set_nodelay(true));
+    // Connecting can take long: the app may have left meanwhile, or the fault been undone.
+    if let Some(held) = &met
+        && (!shared.still_holds(instance, held.arm) || !crate::unread::there(&mut app, &mut head))
+    {
+        if let (Some(id), Ok(mut sessions)) = (row, shared.sessions.lock()) {
+            sessions.finish(instance, id, started, "tunnelled", "abandoned");
+            sessions.finish(instance, id, started, "throttled", "abandoned");
+        }
+        return;
+    }
+    // A slowed or cut one writes its own row down; every other gets one that does.
+    let mut carried = met.as_ref().filter(|h| h.fault.breaks()).map(|h| crate::proxy::Carrying::new(&shared, instance, row, started, &h.fault));
     let mut up = crate::unread::Meter::new(None, None);
     let mut down = crate::unread::Meter::new(None, None);
-    let _row = Row { id: record("tunnelled", None), shared: shared.clone(), instance, started, up: up.passed(), down: down.passed() };
+    let _row = carried.is_none().then(|| Row { id: row.or_else(|| record("tunnelled", None)), shared: shared.clone(), instance, started, up: up.passed(), down: down.passed() });
     let gone = async {
         while there(&shared, instance) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    tokio::select! {
-        _ = crate::unread::carry(&mut app, &mut server, &mut up, &mut down, None, &[]) => {}
-        () = gone => {}
+    let (up, down, until) = match &mut carried {
+        Some(c) => (&mut c.up, &mut c.down, c.until),
+        None => (&mut up, &mut down, None),
+    };
+    let cut = tokio::select! {
+        cut = crate::unread::carry(&mut app, &mut server, up, down, until, &head) => cut,
+        () = gone => false,
+    };
+    if cut && let Some(c) = &carried {
+        c.cut();
     }
 }
