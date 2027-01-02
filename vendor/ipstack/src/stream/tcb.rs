@@ -84,6 +84,8 @@ pub(crate) struct Tcb {
     recovery: Option<Recovery>,
     /// Both sides said on their SYN that the peer may acknowledge stretches beyond a gap (RFC 2018).
     selective: bool,
+    /// This line has let one segment overtake another: a gap is then no loss until a round trip says so (RFC 8985 §6.2).
+    overtaking: bool,
     /// A tail was probed, and nothing has been acknowledged since: one probe for each silence.
     probed: bool,
     /// Where the newest segment beyond a gap began: its stretch is told first (RFC 2018 §4).
@@ -166,6 +168,7 @@ impl Tcb {
             persist_probe: None,
             recovery: None,
             selective: false,
+            overtaking: false,
             probed: false,
             newest_beyond: None,
             min_rtt: None,
@@ -585,6 +588,15 @@ impl Tcb {
             _ => {}
         }
         self.probed = false;
+        // The same, seen by what is acknowledged at once: the segment that all was waiting for, with later ones already there,
+        // arrives and went only once.
+        if self.inflight_packets.values().any(|p| p.sacked && p.seq >= ack) {
+            self.overtaking |= self
+                .inflight_packets
+                .values()
+                .next()
+                .is_some_and(|head| head.seq < ack && !head.sacked && !head.was_resent());
+        }
         // RFC 6298 §3: a sample from a retransmitted segment is ambiguous, so only a segment sent
         // once is the measurement §5's note collapses the backed-off timeout on.
         let mut measured = false;
@@ -702,9 +714,15 @@ impl Tcb {
         if !self.selective || self.send_window == 0 {
             return Vec::new();
         }
+        // Overtaken: the stretch named first, which holds what has just arrived (RFC 2018 §4), lies wholly before one that was
+        // already known to be there, and holds a segment that went only once. A report that was merely lost doesn't look so.
+        let known = self.inflight_packets.values().rev().find(|p| p.sacked).map(|p| p.seq);
+        let newest = stretches.first().copied().filter(|&(_, to)| known.is_some_and(|known| to <= known));
         for packet in self.inflight_packets.values_mut() {
             let end = packet.seq + packet.payload.len() as u32;
-            packet.sacked |= stretches.iter().any(|&(from, to)| from <= packet.seq && end <= to);
+            let within = |&(from, to): &(SeqNum, SeqNum)| from <= packet.seq && end <= to;
+            self.overtaking |= !packet.sacked && !packet.was_resent() && newest.as_ref().is_some_and(within);
+            packet.sacked |= stretches.iter().any(within);
         }
         // Fewer after it than three can't be, at the end of what is in flight: then one for each that followed (RFC 5827).
         let enough = self.max_count_for_dup_ack.min(self.inflight_packets.len().saturating_sub(1).max(1));
@@ -714,7 +732,7 @@ impl Tcb {
         for packet in self.inflight_packets.values_mut() {
             if packet.sacked {
                 after -= 1;
-            } else if after >= enough && (!packet.was_resent() || packet.send_time.elapsed() > round_trip) {
+            } else if after >= enough && (!packet.was_resent() && !self.overtaking || packet.send_time.elapsed() > round_trip) {
                 packet.count_resend();
                 packet.send_time = tokio::time::Instant::now();
                 lost.push(packet.clone());
@@ -1503,6 +1521,27 @@ mod tests {
         (0..3 * MAX_RETRANSMIT_COUNT).for_each(|_| assert!(tcb.start_fast_retransmit(head).is_some()));
         tokio::time::advance(MAX_RTO).await;
         assert!(!tcb.collect_timed_out_inflight_packet().1, "not closed at its first expiry");
+    }
+
+    /// A gap is repaired at once, until the line has shown that it lets one overtake another: then a round trip is waited.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_line_that_overtakes_is_given_a_round_trip_before_a_gap_counts() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.set_selective();
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        let first = tcb.get_seq();
+        (0..8).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        let at = |n: u32| first + n * 100;
+        assert_eq!(tcb.resend_for_stretches(&[(at(1), at(5))]).len(), 1, "at once");
+        // The sixth arrives, and only then the fifth: it had been overtaken.
+        assert!(tcb.resend_for_stretches(&[(at(6), at(7))]).is_empty());
+        assert!(tcb.resend_for_stretches(&[(at(5), at(6))]).is_empty());
+        tcb.add_inflight_packet(vec![1; 100]).unwrap();
+        tcb.update_inflight_packet_queue(at(7));
+        (0..4).for_each(|_| tcb.add_inflight_packet(vec![1; 100]).unwrap());
+        assert!(tcb.resend_for_stretches(&[(at(8), at(13))]).is_empty(), "not yet");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!tcb.resend_for_stretches(&[(at(8), at(13))]).is_empty());
     }
 
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.
