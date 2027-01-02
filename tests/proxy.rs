@@ -9002,6 +9002,7 @@ async fn a_throttle_armed_on_an_open_connection_slows_it_and_a_cut_counts_from_t
     assert_eq!(all_of(&mut sock, 1000).await, (1, true), "one more byte, and then it is cut");
 }
 
+#[cfg(not(windows))] // it saves a run, which Windows can't yet: tests/windows.rs has what is said there
 #[tokio::test]
 async fn a_saved_run_of_a_port_holds_no_byte_of_what_went_over_it() {
     let (server, _) = greeting(3).await;
