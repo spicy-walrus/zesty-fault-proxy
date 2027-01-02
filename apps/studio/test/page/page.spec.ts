@@ -4,21 +4,22 @@ import { GRANTED, HEED, LIFT_SHOWS } from "../../src/line.ts";
 
 const HOST = "api.example.com";
 
-test("Zesty puts the first device step in sight in a new empty session", async ({ page }) => {
+test("after starting Zesty, the first device step stays in sight in an empty session", async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
-  await open(page, []);
+  await open(page, [], [], true);
   await expect(page).toHaveTitle("Zesty");
+  await page.getByRole("button", { name: "Start zesty" }).click();
   await expect(page.locator("body")).not.toContainText("Studio");
   const setup = page.locator(".cover");
-  await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport();
-  await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport();
-  await expect(setup.locator(".tiles small").first()).toBeInViewport();
+  await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport({ ratio: 1 });
+  await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(setup.locator(".tiles small").first()).toBeInViewport({ ratio: 1 });
   for (const name of ["Android emulator", "iPhone", "Android phone", "Browser"]) await expect(setup.getByText(name, { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 480, height: 360 });
-  await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport();
-  await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport();
-  await expect(setup.locator(".tiles small").first()).toBeInViewport();
+  await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport({ ratio: 1 });
+  await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(setup.locator(".tiles small").first()).toBeInViewport({ ratio: 1 });
 });
 
 test("the warning that a host isn't read any more stands, however often zesty is looked at", async ({ page }) => {
