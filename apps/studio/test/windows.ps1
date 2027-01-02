@@ -44,8 +44,7 @@ public static class Win {
 }
 '@
 
-$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-$listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+$port = 9223
 $home_ = Join-Path ([IO.Path]::GetTempPath()) "zesty-studio-windows-$PID"
 $env:FAULT_PROXY_HOME = "$home_\zesty"; $env:FAULT_PROXY_CONTROL = '127.0.0.1:8991'; $env:FAULT_PROXY_BIN = $Zesty
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
@@ -62,12 +61,25 @@ function Wait-Until([scriptblock]$is, [int]$ms = 10000) {
 function In-Page([string]$expression) {
   $js = 'const [p] = (await (await fetch(`http://127.0.0.1:' + $port + '/json`)).json()).filter((t) => t.type === "page"); const ws = new WebSocket(p.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r)); ws.onmessage = (m) => { process.stdout.write(String(JSON.parse(m.data).result?.result?.value ?? "")); process.exit(0); }; ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: process.env.EXPRESSION, awaitPromise: true, returnByValue: true } })); setTimeout(() => process.exit(1), 8000);'
   $env:EXPRESSION = $expression
-  node --input-type=module -e $js 2>$null
+  $answer = & node --input-type=module -e $js 2>&1
+  $script:nodeError = if ($LASTEXITCODE) { $answer -join "`n" } else { '' }
+  if ($LASTEXITCODE) { return '' }
+  $answer -join ''
 }
 function Start-App {
-  $p = Start-Process $App -PassThru; $apps.Add($p)
+  $stderr = Join-Path $home_ "app-$([Guid]::NewGuid().ToString('N')).stderr"
+  $p = Start-Process $App -PassThru -RedirectStandardError $stderr; $apps.Add($p)
   if (-not (Wait-Until { [Win]::Of($p.Id, 'Tauri Window') -ne [IntPtr]::Zero })) { throw 'no window' }
-  if (-not (Wait-Until { (In-Page "document.body.innerText.length > 0") -eq 'true' } 20000)) { throw 'the page never came' }
+  if (-not (Wait-Until { (In-Page "document.body.innerText.length > 0") -eq 'true' } 20000)) {
+    $answer = try { (Invoke-WebRequest "http://127.0.0.1:$port/json" -TimeoutSec 3 -UseBasicParsing).Content } catch { $_ | Out-String }
+    $listening = try { $connections = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop); if ($connections.Count) { $connections | Format-Table -AutoSize | Out-String } else { 'none' } } catch { "unavailable: $_" }
+    $stderrText = if (Test-Path $stderr) { Get-Content $stderr -Raw } else { '(no stderr file)' }
+    $exitCode = if ($p.HasExited) { $p.ExitCode } else { 'still running' }
+    $webView = Get-ChildItem (Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft\EdgeWebView\Application') -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty Name
+    if (-not $webView) { $webView = '(not found)' }
+    Write-Output "Node error:`n$script:nodeError`nWebView debugger /json:`n$answer`nListening on ${port}:`n$listening`nApp stderr:`n$stderrText`nApp exit code: $exitCode`nWebView2 runtime version: $webView"
+    throw 'the page never came'
+  }
   $p
 }
 function Start-Zesty {
