@@ -40,7 +40,7 @@ jobs:
           npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked
           mkdir -p "$RUNNER_TEMP/package"
           ditto -c -k --sequesterRsrc --keepParent "src-tauri/target/release/bundle/macos/zesty Studio.app" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
-          app="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/MacOS/zesty Studio"
+          app="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/MacOS/zesty-studio"
           cli="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/Resources/zesty-fault-proxy"
           notices="src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/Resources/libraries.txt"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "src-tauri/target/release/bundle/macos/zesty Studio.app/Contents/Info.plist" | grep -Fx "$v"
@@ -60,6 +60,7 @@ jobs:
           $app = Join-Path $install 'zesty-studio.exe'
           $cli = Join-Path $install 'resources\zesty-fault-proxy.exe'
           $notices = Join-Path $install 'resources\libraries.txt'
+          if (!(Test-Path $cli)) { Get-ChildItem $install -Recurse -File | ForEach-Object FullName; throw 'Packaged CLI missing from NSIS install' }
           if ((Get-Item $app).VersionInfo.ProductVersion -notlike "$v*") { throw 'Studio package version mismatch' }
           node smoke.mjs $app $cli $notices $v
           $packageDir = Join-Path $env:RUNNER_TEMP 'package'
