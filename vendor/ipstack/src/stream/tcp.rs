@@ -5080,6 +5080,8 @@ mod tests {
                 _ => None,
             });
             let first = header.sequence_number + 1;
+            // The answer to the handshake takes a round trip, as on the line.
+            tokio::time::sleep(2 * DELAY).await;
             stream
                 .stream_sender()
                 .send(peer_segment(1001, first, TcpFlags::ACK, 8192, &[]))
@@ -5273,6 +5275,20 @@ mod tests {
                 }
                 println!("{}", row(&format!("{} % down 2 MB", permille / 10), downs));
                 println!("{}", row(&format!("{} % up 1 MB", permille / 10), ups));
+                // A short answer, as an API gives: four segments. Many seeds, as most runs lose nothing.
+                let mut small = Vec::new();
+                for seed in 1..=101 {
+                    small.push(down(5_000, permille, seed * 7919).await);
+                }
+                small.sort_by_key(|r| r.unwrap_or(Duration::MAX));
+                let at = |i: usize| small[i].map_or("never".into(), |d| format!("{} ms", d.as_millis()));
+                println!(
+                    "{:<22} middle {:>8}  9 in 10 {:>8}  worst {:>8}",
+                    format!("{} % down 5 KB", permille / 10),
+                    at(50),
+                    at(90),
+                    at(100)
+                );
             }
         }
     }
