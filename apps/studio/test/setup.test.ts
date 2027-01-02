@@ -11,7 +11,7 @@ const can = (session: string, about: About) => at(session, about).filter(possibl
 const commands = (session: string, about: About, id: string, how = 0, proxy?: string) => at(session, about, proxy).find(w => w.id === id)!.guides[how]!.steps.flatMap(s => s.command ?? []);
 
 test("there are six choices, each with a picture", () => {
-  assert.deepEqual(at("default", none).map(w => w.name), [...(mac ? ["iOS Simulator"] : []), "Android Emulator", "Native iOS", "Native Android", "Browser", "BrowserStack"]);
+  assert.deepEqual(at("default", none).map(w => w.name), [...(mac ? ["iPhone simulator"] : []), "Android emulator", "iPhone", "Android phone", "Browser", "BrowserStack"]);
   assert.ok(at("default", none).every(w => ICONS[w.id]));
 });
 

@@ -1,4 +1,4 @@
-//! What an agent shows a person in zesty Studio. The daemon only passes it on, to the windows that listen now: a window whose
+//! What an agent shows a person in Zesty. The daemon only passes it on, to the windows that listen now: a window whose
 //! person said no doesn't listen. Nothing is kept for later, and nobody learns from here that somebody looked.
 
 use std::convert::Infallible;
@@ -61,7 +61,7 @@ impl Shown {
     pub fn send(&self, show: ShowEvent, now: Instant) -> Option<ShowReply> {
         let listening = self.0.receiver_count();
         if listening == 0 {
-            return Some(ShowReply { listening, note: "nothing was shown: no zesty Studio window listens. Ask the person to open zesty Studio, or to tick \"Agents may show things here\" at its foot, or say it in your own words".into() });
+            return Some(ShowReply { listening, note: "nothing was shown: no Zesty window listens. Ask the person to open Zesty, or to tick \"Agents may show things here\" at its foot, or say it in your own words".into() });
         }
         let sent = self.0.send_if_modified(|last| {
             let soon = last.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) < APART);

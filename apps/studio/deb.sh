@@ -16,6 +16,6 @@ release="${CARGO_TARGET_DIR:-src-tauri/target}/release"
 glibc=$(objdump -T "$program" "$release/zesty-studio" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
 npx tauri bundle --ci --bundles deb --config "{\"version\":\"$v\",\"bundle\":{\"linux\":{\"deb\":{\"depends\":[\"libc6 (>= ${glibc#GLIBC_})\"]}}}}" >&2
 cd "$release/bundle/deb"
-deb="zesty-studio_${v}_$(dpkg --print-architecture).deb" # newer.rs asks for this name
-mv "zesty Studio_${deb#*_}" "$deb"
+deb="zesty_${v}_$(dpkg --print-architecture).deb" # newer.rs asks for this name
+mv "Zesty_${deb#*_}" "$deb"
 realpath "$deb"

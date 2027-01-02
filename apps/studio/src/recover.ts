@@ -71,7 +71,7 @@ function answered(f: Flow, names: boolean): [string, string] {
   return [f.status === null ? "got no answer" : `got a ${f.status}`, by(f, names)];
 }
 
-const by = (f: Flow, names: boolean) => (fromStudio(f.rule) ? "From zesty again: another fault armed in zesty Studio." : `From zesty again: ${names ? `the rule ${f.rule}` : "another rule"}.`);
+const by = (f: Flow, names: boolean) => (fromStudio(f.rule) ? "From the proxy again: another fault armed by the app." : `From the proxy again: ${names ? `the rule ${f.rule}` : "another rule"}.`);
 
 const long = (ms: number) => (ms < 60_000 ? `${Math.floor(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.floor(ms / 1000) % 60} s`);
 
@@ -81,7 +81,7 @@ export function ticket(a: Armed, now: number): string | undefined {
   if (!told || !a.check) return;
   const day = new Date(a.check.started_ms + told.steps[0]!.flow!.at_ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
   return [
-    `Tested with zesty Studio, ${day}`,
+    `Tested with Zesty, ${day}`,
     `Armed: ${plan(a, template(a.wanted.path), null)}`,
     `Request: ${told.steps[0]!.flow!.method} ${template(told.steps[0]!.flow!.path ?? "")}`,
     ...told.steps.map(s => `- ${s.title}. ${s.detail}`),

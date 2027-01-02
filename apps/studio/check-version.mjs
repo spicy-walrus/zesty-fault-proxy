@@ -10,6 +10,6 @@ const app = JSON.parse(readFileSync(resolve(studio, "package.json"), "utf8")).ve
 const tauri = version(resolve(studio, "src-tauri/Cargo.toml"));
 
 if (!expected || app !== expected || tauri !== expected) {
-  throw new Error(`version mismatch: root ${expected ?? "missing"}, Studio package.json ${app ?? "missing"}, Studio Cargo.toml ${tauri ?? "missing"}`);
+  throw new Error(`version mismatch: root ${expected ?? "missing"}, Zesty package.json ${app ?? "missing"}, Zesty Cargo.toml ${tauri ?? "missing"}`);
 }
-console.log(`Studio and CLI versions agree: ${expected}`);
+console.log(`Zesty and CLI versions agree: ${expected}`);

@@ -60,7 +60,7 @@ export function typed(command: string, hosts: string[], phones = false): string 
 
 /** Hosts that “Read again” didn't bring back. zesty takes in no wildcard while it runs. */
 export const stuck = (hosts: string[]) =>
-  hosts.length ? `zesty still doesn’t read ${and(hosts)}. ${hosts.some(h => h.includes("*")) ? "It takes no * while it runs: name each address" : "Name it"} under “Connect a device”.` : "";
+  hosts.length ? `The proxy still doesn’t read ${and(hosts)}. ${hosts.some(h => h.includes("*")) ? "It takes no * while it runs: name each address" : "Name it"} under “Connect a device”.` : "";
 
 /** What to say when the other zesty isn't used. `Turned` in begin.rs. */
 export const notUsed = (turned: "refused" | "silent", address: string) =>

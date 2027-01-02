@@ -100,7 +100,7 @@ test("what became of a change, in words", () => {
 
 test("a change that found no place says where, and never in the daemon's words if it can help it", () => {
   const why = (reason?: string) => skipped(flow(9, { outcome: "rewrite-skipped", ...(reason && { reason }) }));
-  assert.match(why("the answer is not as the rule expects at /bills/2")!, /at bills › 3, so zesty/);
+  assert.match(why("the answer is not as the rule expects at /bills/2")!, /at bills › 3, so the proxy/);
   assert.match(why("pointer /a~1b/0/c not found")!, /at a\/b › 1 › c, so/);
   assert.equal(why("the reply is over 8 MB"), "In zesty’s words: the reply is over 8 MB");
   assert.match(why()!, /no reason given/);

@@ -55,18 +55,18 @@ export interface Outcome {
 
 const OUTCOMES: Record<string, Outcome> = {
   forwarded: { word: "forwarded", means: "It went to the real API and back, untouched.", shape: "arrow" },
-  served: { word: "served", means: "zesty answered. The real API was never called.", shape: "wedge" },
-  "answer-failed": { word: "answer failed", means: "zesty couldn’t make the answer that its rule describes, so the app got a 500. The real API was not called.", shape: "page" },
+  served: { word: "served", means: "The proxy answered. The real API was never called.", shape: "wedge" },
+  "answer-failed": { word: "answer failed", means: "The proxy couldn’t make the answer that its rule describes, so the app got a 500. The real API was not called.", shape: "page" },
   rewritten: { word: "rewritten", means: "A real answer, changed on the way back.", shape: "halves" },
   throttled: { word: "slowed", means: "A real answer, sent slowly.", shape: "drop" },
   "throttled-pending": { word: "slowing", means: "A real answer, being sent slowly now.", shape: "drop" },
   "throttled-incomplete": { word: "slowed, cut short", means: "The slow answer ended early: the app left, or the server broke off.", shape: "sliced" },
-  blocked: { word: "blocked", means: "zesty refused to send it on.", shape: "stop" },
-  "upstream-error": { word: "API error", means: "The real API could not be reached. zesty did not cause this.", shape: "warning" },
+  blocked: { word: "blocked", means: "The proxy refused to send it on.", shape: "stop" },
+  "upstream-error": { word: "API error", means: "The real API could not be reached. The proxy did not cause this.", shape: "warning" },
   tunnelled: { word: "tunnelled", means: "Not a host this session tests, so it passed by unread.", shape: "pipe" },
   rerouted: { word: "rerouted", means: "A rule sent it to the server that it names.", shape: "turn" },
-  refused: { word: "refused", means: "zesty would not connect to that address.", shape: "shield" },
-  "tunnelled-closed": { word: "tunnel closed", means: "zesty cut this unread connection, so that it can read the next one.", shape: "cap" },
+  refused: { word: "refused", means: "The proxy would not connect to that address.", shape: "shield" },
+  "tunnelled-closed": { word: "tunnel closed", means: "The proxy cut this unread connection, so that it can read the next one.", shape: "cap" },
   "rewrite-skipped": { word: "rewrite skipped", means: "The change could not be made, so the app got the real answer, untouched.", shape: "unslipped" },
   "rewrite-failed": { word: "rewrite failed", means: "The change could not be made, and the rule says to fail then: the app got a 502.", shape: "halved" },
   abandoned: { word: "app gave up", means: "The app stopped waiting before it had an answer.", shape: "hourglass" },
@@ -80,7 +80,7 @@ const OUTCOMES: Record<string, Outcome> = {
 export function outcome(name: string): Outcome {
   if (name.startsWith("failed:")) {
     const slow = /^slow_body(-pending|-incomplete)?$/.exec(name.slice(7));
-    const means = slow?.[1] === "-pending" ? "zesty is sending its answer very slowly, on purpose." : slow?.[1] ? "zesty sent its answer very slowly, on purpose, and it ended early: the app left, or the server broke off." : "zesty broke this one on purpose.";
+    const means = slow?.[1] === "-pending" ? "The proxy is sending its answer very slowly, on purpose." : slow?.[1] ? "The proxy sent its answer very slowly, on purpose, and it ended early: the app left, or the server broke off." : "The proxy broke this one on purpose.";
     return { word: `failed · ${slow ? "slow body" : name.slice(7)}`, means, shape: "diamond" };
   }
   return Object.hasOwn(OUTCOMES, name) ? OUTCOMES[name]! : { word: name };

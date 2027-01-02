@@ -36,7 +36,7 @@ for (const [title, p] of [...all].sort()) {
     texts.set(text, [...(texts.get(text) ?? []), title]);
   }
 }
-console.log(`The libraries inside zesty Studio and zesty-fault-proxy, and their licences. Those under MPL-2.0 are used unchanged; their source is at the address beside them.\n`);
+console.log(`The libraries inside Zesty and zesty-fault-proxy, and their licences. Those under MPL-2.0 are used unchanged; their source is at the address beside them.\n`);
 for (const [title, p] of [...all].sort()) console.log(`${title}: ${p.licence}, ${p.home}`);
 if (bare.length) console.log(`\nWithout a text of their own, so only their licence's name above, and here who made them: ${bare.join("; ")}`);
 for (const [text, whose] of texts) console.log(`\n${"=".repeat(100)}\n${whose.join(", ")}\n\n${text}`);

@@ -1,4 +1,4 @@
-//! zesty Studio: a window that finds the zesty-fault-proxy daemon, shows one session's flows as they happen and can make one
+//! Zesty: a window that finds the zesty-fault-proxy daemon, shows one session's flows as they happen and can make one
 //! request fail. The control secret stays on this side: the page gets typed replies, never an error as the daemon wrote it.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -1031,7 +1031,7 @@ const UNCONFIRMED: &str = "unconfirmed";
 /// The journal has the app's own; what others armed has no other trace here.
 fn leave_word(app: &tauri::AppHandle, all: bool) {
     let what = if all { "all faults, those of others too, were" } else { "what it had armed was" };
-    let words = format!("Last time, zesty Studio quit before zesty confirmed that {what} undone. `zesty-fault-proxy rules armed` shows what is still armed.");
+    let words = format!("Last time, Zesty quit before the proxy confirmed that {what} undone. `zesty-fault-proxy rules armed` shows what is still armed.");
     let _ = app.path().app_data_dir().and_then(|d| std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(UNCONFIRMED), words)).map_err(Into::into));
 }
 
@@ -1093,7 +1093,7 @@ fn goes_on(window: &tauri::Window) {
         let news = said.is_ok_and(|p| !p.exists() && p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(p, "")).is_ok());
         let _ = window.hide();
         if news {
-            std::thread::spawn(|| zesty_windows::tell("zesty Studio", "zesty Studio goes on beside the clock. Quit it there."));
+            std::thread::spawn(|| zesty_windows::tell("Zesty", "Zesty goes on beside the clock. Quit it there."));
         }
     }
     #[cfg(not(windows))]
@@ -1313,7 +1313,7 @@ async fn check(session: String, flow: u64, rule: Option<(String, u64)>) -> Resul
 }
 
 /// Who arms, for zesty.
-const NAME: &str = "zesty Studio";
+const NAME: &str = "Zesty";
 const QUIT: &str = "quit";
 /// Menu id, words, key, and what it does to the size of the page. The built-in keys would need the page to have a permission.
 type Zoom = (&'static str, &'static str, &'static str, fn(f64) -> f64);
@@ -1327,7 +1327,7 @@ fn menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         if let Some(quit) = first.items()?.last() {
             first.remove(quit)?;
         }
-        first.append(&MenuItem::with_id(app, QUIT, "Quit zesty Studio", true, Some("CmdOrCtrl+Q"))?)?;
+        first.append(&MenuItem::with_id(app, QUIT, "Quit Zesty", true, Some("CmdOrCtrl+Q"))?)?;
     }
     let view = menu.items()?.iter().filter_map(|item| item.as_submenu().cloned()).find(|m| m.text().is_ok_and(|t| t == "View"));
     // Tauri's usual menu has one on macOS only.
@@ -1398,7 +1398,7 @@ fn main() {
                 if let Ok(words) = std::fs::read_to_string(&word) {
                     // Gone only once it was closed: else it is said again.
                     std::thread::spawn(move || {
-                        zesty_windows::tell("zesty Studio", &words);
+                        zesty_windows::tell("Zesty", &words);
                         let _ = std::fs::remove_file(word);
                     });
                 }
@@ -1422,7 +1422,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![daemon, watch, armed, rules, disarm, held, check, preview, arm, undo, tidy, left, own, read_host, ended, cut_now, runs, run, earlier, close, go_on, stay, editing, about, begin::start, begin::stop, begin::check_setup, begin::use_other, settings::agents, settings::settings, settings::set, let_agents, make_bad, end_line, cut_short, newer::news, newer::open_release, worn::look_kept, worn::look_keep, worn::dock, icon::look, answer::answer, answer::compare, answer::keep, answer::change])
         .build(tauri::generate_context!())
-        .expect("zesty Studio could not start")
+        .expect("Zesty could not start")
         .run(|app, event| {
             // A click on the Dock's icon.
             #[cfg(target_os = "macos")]
@@ -1851,8 +1851,8 @@ pub(crate) mod tests {
     fn before_quitting_the_faults_of_others_are_named_and_only_those() {
         let list = json!({"sessions": [{"name": "phone", "armed": 3}, {"name": "idle", "armed": 0}, {"name": "gone", "armed": 1}]});
         let rules = json!({"rules": [
-            {"id": "studio-1", "arm": 7, "by": "zesty Studio", "says": "x"},
-            {"id": "studio-1", "arm": 9, "by": "zesty Studio", "says": "x"},
+            {"id": "studio-1", "arm": 7, "by": "Zesty", "says": "x"},
+            {"id": "studio-1", "arm": 9, "by": "Zesty", "says": "x"},
             {"id": "bills", "arm": 8, "by": "claude-code", "says": "x"},
             {"id": "used", "arm": 6, "by": "claude-code", "spent": true},
             {"id": "file", "arm": 5, "says": "x", "if_undone": "Undone, a write may reach the real API."}
@@ -1860,7 +1860,7 @@ pub(crate) mod tests {
         let look = |second: u16| answered(vec![(200, list.clone()), (second, rules.clone()), (404, json!({}))], async |c| others(&c, &holding(&c, &[("studio-1", 7)])).await);
         let (found, requests) = look(200);
         let one = |id: &str, arm, by: &str, keeps| Other { session: "phone".into(), id: id.into(), arm, by: by.into(), keeps };
-        assert_eq!(found, Some(vec![one("studio-1", 9, "zesty Studio", false), one("bills", 8, "claude-code", false), one("file", 5, "somebody", true)]), "another copy's arming of the same id is another's");
+        assert_eq!(found, Some(vec![one("studio-1", 9, "Zesty", false), one("bills", 8, "claude-code", false), one("file", 5, "somebody", true)]), "another copy's arming of the same id is another's");
         assert_eq!(asked(&requests), ["GET /v1/sessions", "GET /v1/sessions/phone", "GET /v1/sessions/gone"]);
         assert_eq!(look(500).0, None, "half an answer is none");
     }

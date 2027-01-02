@@ -1704,7 +1704,7 @@ const PHASES_LET_OUT: &str = "nothing was armed: a phase ends by itself, and in 
 
 fn not_an_agents(what: &str, by: Option<&str>, command: &str, risk: Option<&str>) -> String {
     let by = by.map(|b| format!(" ({b})")).unwrap_or_default();
-    let app = if command.contains(" disarm ") && !command.contains(" --check ") { ", or with Undo in zesty Studio" } else { "" };
+    let app = if command.contains(" disarm ") && !command.contains(" --check ") { ", or with Undo in Zesty" } else { "" };
     let risk = risk.map(|r| format!(". Tell them beforehand what follows: {r}")).unwrap_or_default();
     format!("nothing was changed: {what} isn't an agent's{by}, and agents undo and end only what agents made. If it is in your way, tell the person, who can do it with `zesty-fault-proxy {command}`{app}{risk}")
 }

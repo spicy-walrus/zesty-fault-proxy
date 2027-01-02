@@ -133,7 +133,7 @@ Its requests must be in `zesty-fault-proxy --session demo flows`. In a test, wai
 - `zesty-fault-proxy mcp` gives it [the tools](docs/spec/03-mcp.md), and [the skill](skills/zesty-fault-proxy/SKILL.md) tells it how to go about a test.
 
 **Click instead of type**
-- [zesty Studio](docs/design/desktop-app.md) is the desktop app for macOS, Windows and Ubuntu. Its first downloads are planned for 0.8; until then, build it from source.
+- [Zesty](docs/design/desktop-app.md) is the desktop app for macOS, Windows and Ubuntu. Its first downloads are planned for 0.8; until then, build it from source.
 
 ## What's to come
 

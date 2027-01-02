@@ -141,11 +141,11 @@
       {#if found.state === "off"}
         <p><strong>zesty doesn’t keep answers in this session yet,</strong> so there is nothing to edit.</p>
         <p>Turn it on, then do the same thing in your app again. The new answer opens here.</p>
-        <p class="quiet">It keeps the last 50 JSON answers of this session, on this computer and only while zesty runs. Values with a private-sounding name are hidden. It is on for everyone who uses this session, until this app closes.</p>
+        <p class="quiet">The proxy keeps the last 50 JSON answers of this session, on this computer and only while it runs. Values with a private-sounding name are hidden. It is on for everyone who uses this session, until this app closes.</p>
         <button class="main" type="button" onclick={keep} disabled={busy} {@attach (b: HTMLButtonElement) => b.focus()}>Keep answers</button>
       {:else}
         <p><strong>Do the same thing in your app again</strong> ({target.method} {target.path}). The new answer opens here.</p>
-        <p class="quiet">zesty has no copy of this one. It keeps JSON answers up to 256 KB, the last 50.</p>
+        <p class="quiet">The proxy has no copy of this one. It keeps JSON answers up to 256 KB, the last 50.</p>
       {/if}
     </div>
     {#if changeable(target)}<p class="quiet">Or change the status only: that needs no answer.</p>{/if}

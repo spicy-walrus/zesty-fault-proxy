@@ -174,7 +174,7 @@ fn bad_line(l: &BadLine) -> Line {
 }
 
 pub fn lines(now: &Now) -> Vec<Line> {
-    let mut lines = vec![press("show", "Show zesty Studio"), Line::Apart, Line::Words(safe(now.which)), Line::Words(safe(now.words))];
+    let mut lines = vec![press("show", "Show Zesty"), Line::Apart, Line::Words(safe(now.which)), Line::Words(safe(now.words))];
     if !now.news.is_empty() {
         lines.push(Line::Words(now.news.into()));
     }
@@ -224,7 +224,7 @@ pub fn lines(now: &Now) -> Vec<Line> {
     } else {
         lines.push(Line::Apart);
     }
-    lines.push(press(crate::QUIT, "Quit zesty Studio"));
+    lines.push(press(crate::QUIT, "Quit Zesty"));
     lines
 }
 
@@ -264,7 +264,7 @@ mod tests {
         let settings = [Setting { id: "agents", name: "Agents may show things".into(), on: Some(true) }];
         assert_eq!(
             texts(&Now { settings: &settings, ..NOW }),
-            ["Show zesty Studio", "-", "(zesty 0.6.0 beta at 127.0.0.1:8790)", "(Nothing is armed)", "-", "Agents may show things", "Read an address…", "-", "Stop…", "Quit zesty Studio"]
+            ["Show Zesty", "-", "(zesty 0.6.0 beta at 127.0.0.1:8790)", "(Nothing is armed)", "-", "Agents may show things", "Read an address…", "-", "Stop…", "Quit Zesty"]
         );
     }
 
@@ -284,7 +284,7 @@ mod tests {
         let shown = |l: BadLine| texts(&Now { bad: &[l], ..NOW })[5].clone();
         assert_eq!(shown(line("slow", Some(241), Some("codex"))), "End the bad line of my && iphone: slow, 5 min left (codex)");
         assert_eq!(shown(line("slow", Some(59), None)), "End the bad line of my && iphone: slow, less than a minute left");
-        assert_eq!(shown(line("slow", Some(60), Some("zesty Studio"))), "End the bad line of my && iphone: slow, 1 min left", "nor does an own fault say by whom");
+        assert_eq!(shown(line("slow", Some(60), Some("Zesty"))), "End the bad line of my && iphone: slow, 1 min left", "nor does an own fault say by whom");
         assert_eq!(shown(line("lift", None, None)), "End the bad line of my && iphone: stopped");
         assert_eq!(shown(line("ending", None, None)), "(my && iphone’s line is off, and zesty still finishes what it had begun)", "there is nothing left to press");
         let Line::Press { id, .. } = &lines(&Now { bad: &[line("slow", None, None)], ..NOW })[5] else { panic!() };

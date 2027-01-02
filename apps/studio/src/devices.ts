@@ -45,12 +45,12 @@ export const stillBad = (lines: BadLine[]) => lines.filter(l => l.on?.line !== "
 
 export const lasts = (secs: number) => (secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min${secs % 60 ? ` ${secs % 60} s` : ""}`);
 
-const from = (by: string | undefined) => (!by ? "" : by === "command line" ? ", switched on from the command line" : by === "zesty Studio" ? ", switched on in zesty Studio" : `, switched on by ${by}`);
+const from = (by: string | undefined) => (!by ? "" : by === "command line" ? ", switched on from the command line" : by === "Zesty" ? ", switched on by the app" : `, switched on by ${by}`);
 
 /** How a bad line is, and what to know of it. The time that is left stands beside it, as it moves. */
 export function says({ name, on }: BadLine): { what: string; more: string } {
-  if (!on) return { what: `${name}’s line is bad on purpose.`, more: "zesty didn’t say how, or for how long." };
-  if (on.line === "ending") return { what: `${name}’s line is off again.`, more: "zesty still finishes what the phone had begun, and a change waits for that." };
+  if (!on) return { what: `${name}’s line is bad on purpose.`, more: "The proxy didn’t say how, or for how long." };
+  if (on.line === "ending") return { what: `${name}’s line is off again.`, more: "The proxy still finishes what the phone had begun, and a change waits for that." };
   if (on.line === "lift") return { what: `${name}’s line is stopped on purpose, as in a lift${from(on.by)}.`, more: "Arming or undoing something now ends that early." };
   return { what: `${name}’s line is slow on purpose${from(on.by)}.`, more: "While it is, a change to rules or sessions can take 15 seconds or more." };
 }
@@ -58,8 +58,8 @@ export function says({ name, on }: BadLine): { what: string; more: string } {
 /** What a change waits for that has had no answer for a while. */
 export function waiting(devices: Place[]): string {
   const bad = devices.filter(d => d.network).map(d => d.names[0] ?? "a phone");
-  if (!bad.length) return "zesty hasn’t answered yet.";
-  return `zesty first finishes what ${and(bad)} began while ${bad.length > 1 ? "their lines were" : "its line was"} bad on purpose. That can take 15 seconds, and longer if other changes wait too.`;
+  if (!bad.length) return "The proxy hasn’t answered yet.";
+  return `The proxy first finishes what ${and(bad)} began while ${bad.length > 1 ? "their lines were" : "its line was"} bad on purpose. That can take 15 seconds, and longer if other changes wait too.`;
 }
 
 /** What zesty counts for a session, whoever looks. */
@@ -101,7 +101,7 @@ export interface Row {
 }
 
 const KINDS: Record<Place["kind"], [IconName, string]> = {
-  simulator: ["sim", "iOS Simulator"], emulator: ["emu", "Android Emulator"], android: ["droid", "Native Android, ADB"], wireguard: ["droid", "Over Wi-Fi"], address: ["web", "From the network"], port: ["web", `On ${HERE}`],
+  simulator: ["sim", "iPhone simulator"], emulator: ["emu", "Android emulator"], android: ["droid", "Android phone, ADB"], wireguard: ["droid", "Over Wi-Fi"], address: ["web", "From the network"], port: ["web", `On ${HERE}`],
 };
 
 const BAD = { off: "", slow: "slow line", lift: "line stopped", ending: "line off again" };

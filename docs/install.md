@@ -18,12 +18,12 @@ End your sessions and stop the daemon first: a restart ends them. Then `brew upd
 **Stop your apps before that, or start with your hosts:** `zesty-fault-proxy start --target api.example.com`. After a restart zesty-fault-proxy has forgotten them, and the writes of an app that keeps trying
 are real from the moment it runs. `start` takes the options that you gave to `serve`.
 
-## zesty Studio (0.8)
+## Zesty (0.8)
 
-Planned zesty Studio packages will be linked from the [GitHub release page](https://github.com/spicy-walrus/zesty-fault-proxy/releases) after a beta build succeeds: a `.zip` for macOS 14 or later on Apple silicon, an unsigned NSIS `.exe` for Windows x86_64, and an Ubuntu 24.04 x86_64 `.deb`. Each package includes the matching `zesty-fault-proxy` program and its third-party licence notices. The app prefers `FAULT_PROXY_BIN` or an installed program; it uses its packaged copy if neither is available.
+The Zesty packages will be linked from the [GitHub release page](https://github.com/spicy-walrus/zesty-fault-proxy/releases): `Zesty-macos.zip` for macOS 14 or later on Apple silicon, an unsigned `Zesty-windows.exe` NSIS installer for Windows x86_64, and `Zesty-linux.deb` for Ubuntu 24.04 x86_64. Each package includes the matching `zesty-fault-proxy` program and its third-party licence notices. The app prefers `FAULT_PROXY_BIN` or an installed program; it uses its packaged copy if neither is available.
 
-On macOS 15 and later, zesty Studio is ad-hoc signed but not notarized, so its first start may be blocked.
-Open System Settings → Privacy & Security → **Open Anyway** for zesty Studio, then choose **Open**; the old right-click **Open** route is gone.
+On macOS 15 and later, Zesty is ad-hoc signed but not notarized, so its first start may be blocked.
+Open System Settings → Privacy & Security → **Open Anyway** for Zesty, then choose **Open**; the old right-click **Open** route is gone.
 For Windows SmartScreen, choose **More info** → **Run anyway**. The Ubuntu `.deb` has no app-signing prompt; installing it asks for administrator approval.
 
 The app never updates itself. In Settings, press **Check for updates** to ask GitHub for the newest release number. If one is available, open its release page; Ubuntu also offers a copyable `sudo apt install` command. The app does not fetch or install anything. Stop your apps and zesty before installing an update, then start zesty with its hosts again.

@@ -32,7 +32,7 @@
       const found = await invoke<SavedRun>("run", { id });
       if (picked === id) run = found;
     } catch (why) {
-      if (picked === id) trouble = why === "ended" ? "This run isn’t there any more." : "zesty couldn’t read this run. It may be busy, or the file is damaged.";
+      if (picked === id) trouble = why === "ended" ? "This run isn’t there any more." : "The proxy couldn’t read this run. It may be busy, or the file is damaged.";
     }
   }
 
@@ -80,7 +80,7 @@
     </nav>
   {/if}
   <section aria-label="One run">
-    {#if away}<p role="alert">zesty doesn’t answer. It is asked again by itself{all ? ", and this is what it said before" : ""}.</p>{/if}
+    {#if away}<p role="alert">The proxy doesn’t answer. It is asked again by itself{all ? ", and this is what it said before" : ""}.</p>{/if}
     {#if trouble}<p role="alert">{trouble}</p>{/if}
     {#if gone && !away}<p role="alert">This run was deleted. Once you pick another, it is gone.</p>{/if}
     {#if all && !all.runs.length && !run}

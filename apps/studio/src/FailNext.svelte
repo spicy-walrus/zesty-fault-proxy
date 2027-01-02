@@ -20,7 +20,7 @@
 
   const WHY: Record<Problem, string> = {
     ended: "This session has ended, so nothing can be armed in it.",
-    refused: "zesty refused this, so nothing was armed. Check the path: it starts with /, {id} stands for one part, and ** at the end for the rest.",
+    refused: "The proxy refused this, so nothing was armed. Check the path: it starts with /, {id} stands for one part, and ** at the end for the rest.",
     busy: BUSY,
     unsure: MAYBE,
   };

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name={{name}}
+Name=Zesty
 Comment={{comment}}
 Exec={{exec}}{{exec_arg}}
 Icon={{icon}}

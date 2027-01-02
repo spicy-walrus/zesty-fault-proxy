@@ -4,9 +4,26 @@ import { GRANTED, HEED, LIFT_SHOWS } from "../../src/line.ts";
 
 const HOST = "api.example.com";
 
+test("Zesty puts the first device step in sight in a new empty session", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await open(page, []);
+  await expect(page).toHaveTitle("Zesty");
+  await expect(page.locator("body")).not.toContainText("Studio");
+  const setup = page.locator(".cover");
+  await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport();
+  await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport();
+  await expect(setup.locator(".tiles small").first()).toBeInViewport();
+  for (const name of ["Android emulator", "iPhone", "Android phone", "Browser"]) await expect(setup.getByText(name, { exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 480, height: 360 });
+  await expect(setup.getByRole("heading", { name: "Now connect a device" })).toBeInViewport();
+  await expect(setup.getByText("iPhone simulator", { exact: true })).toBeInViewport();
+  await expect(setup.locator(".tiles small").first()).toBeInViewport();
+});
+
 test("the warning that a host isn't read any more stands, however often zesty is looked at", async ({ page }) => {
   await open(page, [HOST]);
-  await expect(page.locator("main")).toContainText(`zesty reads ${HOST} now`);
+  await expect(page.locator("main")).toContainText(`The proxy reads ${HOST} now`);
   const looks = await calls(page, "daemon");
   await page.evaluate(() => (window.zesty.hosts = [])); // somebody else took it away
   const warning = page.getByRole("alert").filter({ hasText: `doesn’t read ${HOST} any more, so a write there may reach the real API` });
@@ -36,7 +53,7 @@ test("one release lookup stays busy, offers the release page and Ubuntu command"
   await page.getByRole("button", { name: /Running/ }).click();
   await page.evaluate(() => {
     window.zesty.holdNews = true;
-    window.zesty.news = { state: "update", ours: "0.7.2", version: "0.8.0", command: "sudo apt install zesty-studio_0.8.0_amd64.deb" };
+    window.zesty.news = { state: "update", ours: "0.7.2", version: "0.8.0", command: "sudo apt install zesty_0.8.0_amd64.deb" };
   });
   const check = page.locator("#zesty-now button").filter({ hasText: /Check for updates|Checking/ });
   await check.click();
@@ -111,8 +128,8 @@ test("what a start from the menu bar said is in the window, also once zesty runs
 test("a different zesty version names what this app brings and what to do", async ({ page }) => {
   await open(page, [HOST]);
   await page.evaluate(() => Object.assign(window.zesty, { version: "0.7.1", app_version: "0.8.0" }));
-  await expect(page.getByRole("status").filter({ hasText: "zesty 0.7.1 is running; this app brings 0.8.0." })).toContainText("Install matching versions, then restart zesty.");
-  await expect(page.getByRole("status").filter({ hasText: "zesty 0.7.1 is running" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "The proxy 0.7.1 is running; this app brings 0.8.0." })).toContainText("Install matching versions, then restart the proxy.");
+  await expect(page.getByRole("status").filter({ hasText: "The proxy 0.7.1 is running" })).toBeVisible();
 });
 
 for (const { platform, modifier } of [
@@ -191,7 +208,7 @@ test("agents may only after a question, and what is let through is news until it
 test("an undo that a phone on a bad line holds up says so, and is no question about a write", async ({ page }) => {
   await open(page, [HOST], [{ id: 1, at_ms: 5, method: "GET", host: HOST, port: null, path: "/bills", status: 200, outcome: "forwarded", rule: null, duration_ms: 9 }]);
   await page.evaluate(() => {
-    window.zesty.rules = [{ id: "bills", arm: 7, by: "zesty Studio", says: "GET /bills gets a 503.", hits: 0, remaining: 1, spent: false }];
+    window.zesty.rules = [{ id: "bills", arm: 7, by: "Zesty", says: "GET /bills gets a 503.", hits: 0, remaining: 1, spent: false }];
     window.zesty.undo = "busy";
   });
   await page.getByRole("button", { name: /1 armed/ }).click();
@@ -208,29 +225,29 @@ test("an undo that a phone on a bad line holds up says so, and is no question ab
     window.zesty.devices = [{ session: "default", names: ["my-iphone"], kind: "wireguard", on: true, seen_ms: 1, read_ms: 1, attached_earlier: false, hung: null, old_address: null, network: { line: "slow", id: 4, left_secs: 9 } }];
   });
   await undo();
-  await expect(page.getByRole("status").filter({ hasText: "zesty first finishes what my-iphone began while its line was bad on purpose." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "The proxy first finishes what my-iphone began while its line was bad on purpose." })).toBeVisible();
 });
 
 test("quitting says what it waits for, and names what is still armed after it", async ({ page }) => {
   await open(page, [HOST]);
   const tell = (event: string, detail: unknown = null) => page.evaluate(([event, detail]) => window.dispatchEvent(new CustomEvent(event as string, { detail })), [event, detail] as const);
   const dialog = page.locator("dialog[open]");
-  await tell("closing", { count: 0, used: 0, editing: false, others: 0, by: [], keeps: 0, unknown: false, why: [], silent: false, older: false, lines: [{ id: 4, name: "my-iphone", line: "slow", left_secs: 245, by: "codex", own: false }, { id: 5, name: "galaxy", line: "slow", left_secs: 9, by: "zesty Studio", own: true }] });
+  await tell("closing", { count: 0, used: 0, editing: false, others: 0, by: [], keeps: 0, unknown: false, why: [], silent: false, older: false, lines: [{ id: 4, name: "my-iphone", line: "slow", left_secs: 245, by: "codex", own: false }, { id: 5, name: "galaxy", line: "slow", left_secs: 9, by: "Zesty", own: true }] });
   await expect(dialog).toContainText("my-iphone’s line stays slow for 4 min 5 s more, by codex. Nothing on the screen shows that then.");
   await expect(dialog).toContainText("galaxy’s line is still slow. Quitting ends it.");
   await expect(dialog.getByRole("button", { name: "Undo all and quit" })).toBeVisible();
   await tell("closing-waits");
-  await expect(dialog).toContainText("zesty first finishes what a phone began while its line was bad on purpose.");
+  await expect(dialog).toContainText("The proxy first finishes what a phone began while its line was bad on purpose.");
   await page.keyboard.press("Escape");
   await expect(dialog, "it is quitting").toBeVisible();
   const fault = { id: "studio-1", arm: 7, session: "phone", flow: 1, wanted: { host: HOST, method: "GET", path: "/bills", fault: { kind: "error", status: 503 }, once: true } };
   await tell("closing-left", { lines: [], own: [fault], others: 0 });
   await expect(dialog).toContainText("The next GET /bills on api.example.com gets a 503, once.");
-  await expect(dialog).toContainText("The next start of zesty Studio shows yours again");
+  await expect(dialog).toContainText("The next start of Zesty shows yours again");
   await dialog.getByRole("button", { name: "Keep it open" }).click();
   await expect.poll(() => calls(page, "stay")).toBe(1);
   await tell("closing-left", { lines: ["lane"], own: [], others: 0 });
-  await expect(dialog).toContainText("zesty didn’t say that the line of the phone in lane is over.");
+  await expect(dialog).toContainText("The proxy didn’t say that the line of the phone in lane is over.");
   await expect(dialog).not.toContainText("armed");
   await tell("closing-left", { lines: [], own: [], others: 2 });
   await expect(dialog).toContainText("2 faults of others.");
@@ -262,7 +279,7 @@ test("each bad line is seen over the whole window, counts down, and is ended by 
   const button = page.getByRole("button", { name: "End my-iphone’s bad line" });
   await button.click();
   await expect.poll(() => page.evaluate(() => window.zesty.ended)).toEqual([{ session: "my-iphone", id: 4 }]);
-  for (const [why, says] of [["unsure", "zesty didn’t answer, so it may or may not be off."], ["refused", "zesty refused to end it."]] as const) {
+  for (const [why, says] of [["unsure", "The proxy didn’t answer, so it may or may not be off."], ["refused", "The proxy refused to end it."]] as const) {
     await page.evaluate(why => (window.zesty.not_ended = why), why);
     await button.click();
     await expect(strip("my-iphone").getByRole("alert")).toContainText(says);
@@ -285,11 +302,11 @@ test("without an answer from zesty no line is said to be bad or good, and none c
   await expect.poll(() => strip.textContent()).not.toBe(first);
   // Its devices gave no answer, but zesty still counts the line.
   await page.evaluate(() => (window.zesty.devices = []));
-  await expect(page.locator(".strip").filter({ hasText: "my-iphone’s line is bad on purpose. zesty didn’t say how, or for how long." })).toBeVisible();
+  await expect(page.locator(".strip").filter({ hasText: "The proxy didn’t say how, or for how long." })).toBeVisible();
   await bad(page, ["my-iphone", 4, "slow", 40]);
   await expect(strip).toContainText("s left.");
   await page.evaluate(() => (window.zesty.silent = true));
-  await expect(strip).toContainText("zesty doesn’t answer now, so it isn’t known how it is.");
+  await expect(strip).toContainText("The proxy doesn’t answer now, so it isn’t known how it is.");
   await expect(strip).not.toContainText("left");
   await expect(strip.getByRole("button")).toHaveCount(0);
   await page.evaluate(() => { window.zesty.silent = false; window.zesty.missing = true; });
@@ -328,7 +345,7 @@ test("a phone's line is made bad only after what that means was read", async ({ 
   await expect(sheet).not.toContainText(GRANTED);
   await page.evaluate(() => (window.zesty.not_bad = { why: "refused", says: "no phone named my-iphone is served over WireGuard now" }));
   await sheet.getByRole("button", { name: "Make it slow" }).click();
-  await expect(sheet.getByRole("alert")).toHaveText("zesty refused this: no phone named my-iphone is served over WireGuard now");
+  await expect(sheet.getByRole("alert")).toHaveText("The proxy refused this: no phone named my-iphone is served over WireGuard now");
   // Now the session lets a write through: that is told, and only then zesty hears that it was.
   await page.evaluate(() => { window.zesty.through = ["POST /pay on api.example.com"]; window.zesty.not_bad = undefined; });
   await expect(sheet).toContainText(GRANTED);

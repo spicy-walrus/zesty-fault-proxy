@@ -62,7 +62,7 @@ export const and = (names: string[]) => (names.length < 2 ? names.join("") : `${
  * What may be said of `targets`, made anew each time from what the session reads now, and never kept: zesty forgets them when it is started again, and
  * anybody may take one away. Whether a session allows some writes isn't known here, so this is true for either.
  */
-export const readsNow = (targets: string[]) => (targets.length ? `zesty reads ${and(targets)} now, and blocks every write there that this session doesn’t allow.` : "");
+export const readsNow = (targets: string[]) => (targets.length ? `The proxy reads ${and(targets)} now, and blocks every write there that this session doesn’t allow.` : "");
 
 /** Those of `was` that aren't read any more. `hosts`: what the session reads, as counted every two seconds. Without targets of its own it reads those that its rules name. */
 export const gone = (was: string[], targets: string[], hosts: string[]) => was.filter(h => !targets.includes(h) && (targets.length > 0 || !hosts.includes(h)));
@@ -85,4 +85,4 @@ export function over(ending: string, hosts: string[], others: Pick<Count, "hosts
 }
 
 /** It is opened for everything that goes through zesty, not for this session's app alone. */
-export const FOR_ALL = "Every program that goes through zesty has to trust zesty’s certificate for that.";
+export const FOR_ALL = "Every program that goes through the proxy has to trust its certificate for that.";

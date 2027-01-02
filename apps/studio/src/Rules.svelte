@@ -52,7 +52,7 @@
 {#if !rules}
   <p>Asking zesty…</p>
 {:else if !live.length}
-  <p>Nothing is armed in this session. A read gets what it usually gets. A write to a host that zesty reads is blocked, unless the session allows it.</p>
+  <p>Nothing is armed in this session. A read gets what it usually gets. A write to a host that the proxy reads is blocked, unless the session allows it.</p>
 {/if}
 {#if live.length}
   <p class="quiet">They are tried from the top. The first that fits a request handles it.{rules?.some(r => !r.says) ? ` ${OLDER}` : ""}</p>

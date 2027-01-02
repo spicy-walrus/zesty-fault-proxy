@@ -14,10 +14,10 @@ const ENDED: Record<string, string> = {
   server: "The server closed this WebSocket.",
   rule: "A rule cut this WebSocket on purpose. The app saw its connection break.",
   hand: "Somebody cut this WebSocket by hand. The app saw its connection break.",
-  block: "The app sent a message that this session doesn’t allow, so zesty closed the WebSocket. The message did not reach the server. The opening did.",
-  silence: "zesty closed this WebSocket, as nothing had moved on it for 30 minutes.",
-  session: "zesty closed this WebSocket at the end of its session.",
-  daemon: "zesty closed this WebSocket when it stopped.",
+  block: "The app sent a message that this session doesn’t allow, so the proxy closed the WebSocket. The message did not reach the server. The opening did.",
+  silence: "The proxy closed this WebSocket, as nothing had moved on it for 30 minutes.",
+  session: "The proxy closed this WebSocket at the end of its session.",
+  daemon: "The proxy closed this WebSocket when it stopped.",
 };
 
 /** What became of a WebSocket, for someone new to it. undefined: it never was one, as its opening got another answer. */

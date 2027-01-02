@@ -50,10 +50,10 @@ test("the wait counts from the end of a slow or abandoned one", () => {
 
 test("whatever the next request got has its own words", () => {
   const second = (f: Flow, names = true) => { const s = story(armed(flow("served"), f), start, names)!.steps[1]!; return [s.title.replace("It asked again after 3.2 s, and ", ""), s.detail.replace("12:04:14. ", "")]; };
-  assert.deepEqual(second(real({ outcome: "served", rule: "bills-down", status: 418 })), ["got a 418", "From zesty again: the rule bills-down."]);
-  assert.deepEqual(second(real({ outcome: "served", rule: "bills-down", status: 418 }), false)[1], "From zesty again: another rule.");
-  assert.deepEqual(second(real({ outcome: "served", rule: "studio-2", status: 503 }))[1], "From zesty again: another fault armed in zesty Studio.");
-  assert.deepEqual(second(real({ outcome: "failed:reset", rule: "r1", status: null })), ["was cut off", "From zesty again: the rule r1."]);
+  assert.deepEqual(second(real({ outcome: "served", rule: "bills-down", status: 418 })), ["got a 418", "From the proxy again: the rule bills-down."]);
+  assert.deepEqual(second(real({ outcome: "served", rule: "bills-down", status: 418 }), false)[1], "From the proxy again: another rule.");
+  assert.deepEqual(second(real({ outcome: "served", rule: "studio-2", status: 503 }))[1], "From the proxy again: another fault armed by the app.");
+  assert.deepEqual(second(real({ outcome: "failed:reset", rule: "r1", status: null })), ["was cut off", "From the proxy again: the rule r1."]);
   assert.deepEqual(second(real({ outcome: "abandoned", status: null, duration_ms: 1500 }))[0], "gave up after 1.5 s");
   assert.deepEqual(second(real({ outcome: "upstream-error", status: 502 })), ["got a 502", "The real API could not be reached."]);
   const down = real({ outcome: "upstream-error", status: 502, rule: "dev", to: "http://localhost:3000" });
@@ -91,11 +91,11 @@ test("a changed answer and a write read right", () => {
 
 test("a ticket is plain text, with no id, host or name of somebody's rule in it", () => {
   const text = ticket(armed(flow("served"), real({ outcome: "served", rule: "anns-secret-rule", status: 418 })), start)!;
-  assert.equal(text, `Tested with zesty Studio, 23 Dec 2026
+  assert.equal(text, `Tested with Zesty, 23 Dec 2026
 Armed: the next GET /v1/accounts/{id}/bills gets a 503, once
 Request: GET /v1/accounts/{id}/bills
 - Your app got a 503. 12:04:11. The real API was not called.
-- It asked again after 3.2 s, and got a 418. 12:04:14. From zesty again: another rule.`);
+- It asked again after 3.2 s, and got a 418. 12:04:14. From the proxy again: another rule.`);
   const edits = { kind: "answer", edits: 1, status: null, instead: false } as const;
   const elsewhere = armed(flow("rewritten", { to: "http://10.1.2.3:8080", status: 200 }), real({ outcome: "rerouted", to: "http://10.1.2.3:8080" }), edits);
   assert.ok(JSON.stringify(story(elsewhere, start)).includes("10.1.2.3") && !ticket(elsewhere, start)!.includes("10.1.2.3"), ticket(elsewhere, start));

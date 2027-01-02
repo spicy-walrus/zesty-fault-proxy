@@ -308,13 +308,13 @@ expect:                               # checks, as for expect_add; `verify` look
 /// The settings in `health` that only a person changes (agents.rs).
 const WRITES: &str = "agents_allow_writes";
 const ANSWERS: &str = "agents_read_answers";
-const SWITCH_WRITES: &str = "\"Agents may let writes through\" in zesty Studio, under Running";
+const SWITCH_WRITES: &str = "\"Agents may let writes through\" in Zesty, under Running";
 const SLOW: &str = "agents_slow_phones"; // `status` says it; whether one goes on zesty decides
-const SWITCH_SLOW: &str = "\"Agents may make a phone's line bad\" in zesty Studio, under Running";
+const SWITCH_SLOW: &str = "\"Agents may make a phone's line bad\" in Zesty, under Running";
 /// How long a phone stays slow for an agent that doesn't say. One that breaks off leaves none behind for ten minutes.
 const AGENT_SECS: u64 = 60;
 const TELL: &str = "Tell them what it is and why you need it; don't run or switch anything for them.";
-const NO_VALUES: &str = "agents may not read the values in the app's answers here, as they would leave this computer. That is for the person to decide, who has two ways: to look for themselves, in zesty Studio (`show` brings it up beside you) or with `zesty-fault-proxy fixture from-flow FLOW --out FILE`; or to turn on \"Agents may read whole answers\" in zesty Studio, under Running. Don't run or switch anything for them.";
+const NO_VALUES: &str = "agents may not read the values in the app's answers here, as they would leave this computer. That is for the person to decide, who has two ways: to look for themselves, in Zesty (`show` brings it up beside you) or with `zesty-fault-proxy fixture from-flow FLOW --out FILE`; or to turn on \"Agents may read whole answers\" in Zesty, under Running. Don't run or switch anything for them.";
 
 /// The tools whose replies hold what apps, APIs and other programs wrote.
 const FROM_OUTSIDE: &[&str] = &["change_answer", "fixture_from_flow", "flow_get", "flows_list", "run_get", "runs_list", "status", "wait_for_flow"];
@@ -892,7 +892,7 @@ impl FaultProxyMcp {
         Ok(CallToolResult::structured(crate::doctor::as_json(checks)))
     }
 
-    #[tool(description = "Show the person this session in zesty Studio, the app beside you: one flow, or a search. For what they should look at themselves, not for each step.", annotations(open_world_hint = false))]
+    #[tool(description = "Show the person this session in Zesty, the app beside you: one flow, or a search. For what they should look at themselves, not for each step.", annotations(open_world_hint = false))]
     async fn show(&self, Parameters(p): Parameters<ShowPerson>) -> Result<CallToolResult, McpError> {
         self.api("POST", "/v1/show", Some(json!(crate::show::Show { session: self.current(), flow: p.flow, search: p.search }).to_string())).await
     }

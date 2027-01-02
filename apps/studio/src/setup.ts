@@ -68,7 +68,7 @@ export function insteadOf(session: string, about: About, host: string, counts: C
   const odd = hosts.filter(h => !/^[\w:][\w.:-]*$/.test(h)); // nor may it be more than a name on a command line: with a star, the app chose it
   if (odd.length) return no(`no command has zesty go on reading ${and(odd)}. Every write there would be real.`);
   if (lets.length) return no(`until the new session is there, default lets this through: ${lets.join(", ")}.`);
-  const { command, where } = make(`--peer ${about.peer}`, `Take all of them, in this order. A phone is in one session at a time, so ${session} ends, with what is armed there. First zesty reads its addresses in default: without that, what the phone sends in between is real, and to its other addresses afterwards too.`);
+  const { command, where } = make(`--peer ${about.peer}`, `Take all of them, in this order. A phone is in one session at a time, so ${session} ends, with what is armed there. First the proxy reads its addresses in default: without that, what the phone sends in between is real, and to its other addresses afterwards too.`);
   // Each only if the one before it worked.
   return { command: [...hosts.map(h => `zesty-fault-proxy read ${h}`), `zesty-fault-proxy session end ${session}`, command].join(" &&\n"), where };
 }
@@ -108,7 +108,7 @@ export function ways(session: string, proxy: string, about: About): Way[] {
           know: [
             `If zesty was started with --wg-port, add that port to the address, as in ${address}:51821.`,
             about.address ? `${about.address} is the address ${HERE} uses now. With a VPN on, put its Wi-Fi address there instead.` : `ADDRESS is ${HERE}’s address on the Wi-Fi.`,
-            "While the tunnel is on, the phone has internet only as long as zesty runs.",
+            "While the tunnel is on, the phone has internet only as long as the proxy runs.",
             ...know,
           ],
         }
@@ -119,7 +119,7 @@ export function ways(session: string, proxy: string, about: About): Way[] {
   const INSTALL = "Open this in the phone’s browser, then install it in the security settings. The phone asks for its lock password.";
   const all: Way[] = [
     {
-      id: "sim", name: "iOS Simulator", sub: `On ${HERE}`,
+      id: "sim", name: "iPhone simulator", sub: `On ${HERE}`,
       guides: [byPort(undefined, () => ({
         kinds: ["simulator"],
         steps: [
@@ -139,7 +139,7 @@ export function ways(session: string, proxy: string, about: About): Way[] {
       }))],
     },
     {
-      id: "emu", name: "Android Emulator", sub: `On ${HERE}`,
+      id: "emu", name: "Android emulator", sub: `On ${HERE}`,
       guides: [byPort(undefined, () => ({
         kinds: ["emulator"],
         steps: [
@@ -151,11 +151,11 @@ export function ways(session: string, proxy: string, about: About): Way[] {
       }))],
     },
     {
-      id: "apple", name: "Native iOS", sub: "Over Wi-Fi",
+      id: "apple", name: "iPhone", sub: "Over Wi-Fi",
       guides: [byWifi(undefined, "my-iphone", "It is free, in the App Store.", "Open this address in Safari on the phone and install the profile. Then switch it on in Settings, General, About, Certificate Trust Settings.", ["ADB is for Android only. An iPhone connects over Wi-Fi, also when it is plugged in."])],
     },
     {
-      id: "droid", name: "Native Android", sub: "Over Wi-Fi or ADB",
+      id: "droid", name: "Android phone", sub: "Over Wi-Fi or ADB",
       guides: [
         byPort("ADB (USB)", () => ({
           kinds: ["android"],

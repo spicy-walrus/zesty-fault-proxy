@@ -21,7 +21,7 @@
 
   function send(e: SubmitEvent) {
     e.preventDefault();
-    wrong = plain(text) ? "zesty can read https only, and would refuse this address over plain http. If your app uses https there, give it without http://." : host ? "" : "That is no address. It looks like api.example.com.";
+    wrong = plain(text) ? "The proxy can read https only, and would refuse this address over plain http. If your app uses https there, give it without http://." : host ? "" : "That is no address. It looks like api.example.com.";
     if (wrong || !host) return;
     onread(host);
     text = "";
@@ -37,7 +37,7 @@
       {/each}
     </ul>
   {:else if !named.length}
-    <p class="quiet">Until zesty knows it, it lets everything pass by unread, and you can’t fail or change anything here.</p>
+    <p class="quiet">Until the proxy knows it, it lets everything pass by unread, and you can’t fail or change anything here.</p>
   {/if}
   {#if before.length}
     <p class="before"><span>From before:</span>{#each before as host (host)}<button type="button" onclick={() => onread(host)}>Read {host}</button>{/each}</p>
@@ -49,7 +49,7 @@
   {#if wrong || told}
     <p role="alert">{wrong || told}</p>
   {:else}
-    <p role="status">{#if targets.length}<Icon name="check" />{readsNow(targets)} {FOR_ALL}{:else if named.length}zesty reads {and(named)} only while a rule names {named.length > 1 ? "them" : "it"}, also a used-up one, and blocks every write there that this session doesn’t allow. You find the rules under “armed”, at the top.{:else}You can skip this. If you don’t know the address, connect your app first: zesty then shows which ones it uses.{/if}</p>
+    <p role="status">{#if targets.length}<Icon name="check" />{readsNow(targets)} {FOR_ALL}{:else if named.length}The proxy reads {and(named)} only while a rule names {named.length > 1 ? "them" : "it"}, also a used-up one, and blocks every write there that this session doesn’t allow. You find the rules under “armed”, at the top.{:else}You can skip this. If you don’t know the address, connect your app first: the proxy then shows which ones it uses.{/if}</p>
   {/if}
 </form>
 

@@ -23,7 +23,7 @@ pub enum News {
 
 fn package(version: &str) -> String {
     format!(
-        "zesty-studio_{version}_{}.deb",
+        "zesty_{version}_{}.deb",
         if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {

@@ -4,7 +4,7 @@
   import type { Place } from "./devices.ts";
   import { hangUp, seen, strayed } from "./help.ts";
   import Icon from "./Icon.svelte";
-  import { first, possible, start, ways, type About } from "./setup.ts";
+  import { first, possible, start, ways, type About, type Way } from "./setup.ts";
 
   interface Props {
     session: string;
@@ -31,10 +31,12 @@
   const way = $derived(all.find(w => w.id === (picked ?? start(all, about)))!);
   const at = $derived(how[way.id] ?? first(way));
   const guide = $derived(way.guides[at]!);
+  const opens = (w: Way) => w.guides.find(g => !g.no)?.steps.find(s => s.title.startsWith("Open your app") || s.title.startsWith("Open your page"))?.title ?? "Not in this session";
 
   const was = $derived(seen(guide, devices, session === "default" ? Number(proxy.slice(proxy.lastIndexOf(":") + 1)) : about.port));
   const terminal = $derived(guide.steps.some(s => s.terminal));
   const hung = $derived(hangUp(devices));
+  const firstStep = $derived(!onback && !hung && !about.targets.length && !named.length);
 
   async function copy(command: string) {
     await navigator.clipboard.writeText(command).then(() => (copied = command), () => (copied = ""));
@@ -46,20 +48,19 @@
   {#if onback}<p class="back"><button onclick={onback}><Icon name="back" />Back to the requests</button></p>{/if}
   {#if hung}<div class="hung" role="status"><h3>{hung.what}</h3><p>{hung.why}</p></div>{/if}
   {#each strayed(devices) as { what, why } (what)}<div class="hung" role="status"><h3>{what}</h3><p>{why}</p></div>{/each}
-  {#if about.rev !== null}<Hosts targets={about.targets} {named} {told} {onread} {onstop} />{/if}
-  <h2>{about.rev !== null ? "Where does your app run?" : "What are you testing?"}</h2>
-  <p class="quiet">Pick one and follow its steps. {onback ? "The commands are for the session that is open." : "This turns into the list of requests by itself."}</p>
+  <h2>{firstStep ? "Now connect a device" : about.rev !== null ? "Where does your app run?" : "What are you testing?"}</h2>
+  {#if firstStep}<p class="quiet">Pick a way to open your app. Its requests show up here.</p>{:else}<p class="quiet">Pick one and follow its steps. {onback ? "The commands are for the session that is open." : "This turns into the list of requests by itself."}</p>{/if}
   <!-- Radio buttons, so that the arrow keys go between them and the focus stays. -->
   <div class="tiles" role="radiogroup" aria-label="What are you testing?">
     {#each all as w (w.id)}
       <label class={{ tile: true, off: !possible(w) }}>
         <input type="radio" name="way" value={w.id} checked={w.id === way.id} onchange={() => (picked = w.id)} />
-        <Icon name={w.id} />
         <span>{w.name}</span>
-        <small>{possible(w) ? w.sub : "Not in this session"}</small>
+        <small>{possible(w) ? opens(w) : "Not in this session"}</small>
       </label>
     {/each}
   </div>
+  {#if about.rev !== null}<Hosts targets={about.targets} {named} {told} {onread} {onstop} />{/if}
   {#if way.guides.length > 1}
     <div class="how" role="radiogroup" aria-label="How">
       {#each way.guides as g, i (g.how)}
@@ -124,9 +125,8 @@
   }
   .tiles {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-    margin: 20px 0 16px;
+    gap: 0;
+    margin: 10px 0 16px;
   }
   label {
     position: relative;
@@ -145,25 +145,15 @@
     outline-offset: 2px;
   }
   .tile {
-    display: grid;
-    grid-template-columns: 30px minmax(0, 1fr);
+    display: flex;
     align-items: center;
-    gap: 0 14px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 14px;
-    background: var(--panel);
+    gap: 8px 14px;
+    min-height: 28px;
+    border-bottom: 1px solid var(--line);
+    padding: 5px 2px;
+    background: transparent;
     font-weight: 600;
     line-height: 1.25;
-    transition: transform 0.16s, border-color 0.16s, background 0.16s;
-  }
-  .tile :global(svg) {
-    grid-row: 1 / 3;
-    width: 30px;
-    height: 30px;
-    stroke: var(--muted);
-    stroke-width: 1.7;
-    transition: stroke 0.16s;
   }
   small {
     color: var(--muted);
@@ -174,19 +164,13 @@
     border-color: var(--muted);
     background: var(--raise);
   }
-  .tile:active {
-    transform: scale(0.98);
-  }
   .tile:has(:checked) {
     border-color: var(--edge);
     background: var(--raise);
     box-shadow: inset 0 0 0 1px var(--edge);
   }
-  .tile:has(:checked) :global(svg) {
-    stroke: var(--edge);
-  }
   /* Faded, but it can be picked: it says why, and what to do. */
-  .off > :is(span, :global(svg)) {
+  .off > :is(span, small) {
     opacity: 0.5;
   }
   .how {
