@@ -269,7 +269,7 @@ impl Shared {
     /// may pass unread: then every host is one, and its requests are refused.
     /// Whether this session has a fault for unread connections.
     fn has_unread(&self, session: u64) -> bool {
-        crate::engine::any_wires() && self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| s.engine.has_wires()))
+        crate::engine::any_wires() && self.sessions.lock().is_ok_and(|mut s| s.by_instance_mut(session).is_some_and(|s| s.engine.has_unread()))
     }
 
     pub fn any_targets(&self, host: &str) -> bool {
@@ -524,7 +524,7 @@ impl Tunnel {
                         let names: Vec<&str> = hello.as_deref().filter(|_| by_address).into_iter().chain([to.as_str()]).collect();
                         let met = asked.take().unwrap_or_else(|| shared.decide_unread(session, &names, self.port, started));
                         if let Some(held) = met {
-                            let Some(row) = meet(&mut io, &mut head, &shared, session, &held, unread_flow(&self.host, self.port, "", &held.id), started).await else {
+                            let Some(row) = meet(&mut io, &mut head, &shared, (session, || true), &held, unread_flow(&self.host, self.port, "", &held.id), started).await else {
                                 return Ok(());
                             };
                             visit.unread();
@@ -699,7 +699,8 @@ fn unread_flow(host: &str, port: u16, outcome: &str, rule: &str) -> NewFlow {
 
 /// Does to an unread connection what comes before it is passed on. None: it is over, and nothing of it went on. Else the
 /// id of its row.
-pub(crate) async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Shared, session: u64, held: &crate::engine::Held, flow: NewFlow, started: Instant) -> Option<Option<u64>> {
+/// `also`: asked beside the fault itself, and `false` ends the wait like an undone fault.
+pub(crate) async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, shared: &Shared, (session, also): (u64, impl Fn() -> bool), held: &crate::engine::Held, flow: NewFlow, started: Instant) -> Option<Option<u64>> {
     let fault = &held.fault;
     let record = |outcome: &str, reason: Option<&str>| shared.record(session, NewFlow { outcome: outcome.into(), reason: reason.map(Into::into), ..flow.clone() }, started);
     if fault.refuse.is_some() {
@@ -713,7 +714,7 @@ pub(crate) async fn meet(io: &mut (impl AsyncRead + Unpin), head: &mut Vec<u8>, 
             return None;
         }
     };
-    let still = || shared.still_holds(session, held.arm);
+    let still = || shared.still_holds(session, held.arm) && also();
     if let Some(t) = &fault.throttle {
         // Its wait is before anything goes on, so the same care as for a delay.
         if crate::unread::hold(io, head, Duration::from_millis(t.latency_ms.most()), still).await {

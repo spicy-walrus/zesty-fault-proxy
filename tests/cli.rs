@@ -1491,10 +1491,10 @@ fn a_daemon_opens_the_ports_of_its_rules_file_and_the_ports_command_allows_and_t
         std::net::TcpStream::connect(("127.0.0.1", free)).expect("the port is open").read_exact(&mut said).expect("through");
         assert_eq!(&said, b"hello");
         assert!(run(&["ports", "allow", "db.internal:5432"]).status.success());
-        assert!(run(&["ports", "allow", "--listen", "0.0.0.0:5433"]).status.success());
+        assert!(run(&["ports", "allow", "--listen", "0.0.0.0:5433", "db.internal:5432"]).status.success());
         assert!(!run(&["ports", "allow", "postgres://u:pw@db/x"]).status.success(), "not an address");
-        assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "upstream db.internal:5432\nlisten 0.0.0.0:5433\n");
+        assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "upstream db.internal:5432\nlisten 0.0.0.0:5433 -> db.internal:5432\n");
         assert!(run(&["ports", "forbid", "db.internal:5432"]).status.success());
-        assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "listen 0.0.0.0:5433\n");
+        assert_eq!(String::from_utf8_lossy(&run(&["ports", "allowed"]).stdout), "listen 0.0.0.0:5433 -> db.internal:5432\n");
     });
 }

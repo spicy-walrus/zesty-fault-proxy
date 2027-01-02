@@ -321,7 +321,7 @@ Ports are declared when a session is made (`session new --rules`, `serve --rules
 
 **zesty reads nothing of what goes over a port, and holds nothing back: what your app writes there is written.** It says so in `status` and in every verdict. A database's own TLS passes untouched; your app now connects to `localhost`, so a client that checks the server's name needs to be told it (libpq: `host=db.example.com hostaddr=127.0.0.1`). No byte of it is logged, kept or captured; a flow says the port, where it led, how many bytes went each way and what was done.
 
-**Where it may lead.** An upstream on this computer (`127.0.0.1`, `::1`, `localhost`) is free. **This computer can still lead elsewhere:** `ssh -L`, `kubectl port-forward` and cloud database proxies put a production server on `127.0.0.1`, and zesty can't see that. Any other, and a `listen` open to the network, need a person once, at their terminal: `zesty-fault-proxy ports allow db.internal:5432` (`--listen 0.0.0.0:5433`). A rules file, the API and agents can't allow it. `ports allowed` lists them and `ports forbid` takes one back, from the next connection on.
+**Where it may lead.** An upstream on this computer (`127.0.0.1`, `::1`, `localhost`) is free. **This computer can still lead elsewhere:** `ssh -L`, `kubectl port-forward` and cloud database proxies put a production server on `127.0.0.1`, and zesty can't see that. Any other, and a `listen` open to the network, need a person once, at their terminal: `zesty-fault-proxy ports allow db.internal:5432`. A `listen` is allowed for the server it leads to, and no other: `ports allow --listen 0.0.0.0:5433 127.0.0.1:5432` (a server on another computer needs its own allow too). A rules file, the API and agents can't allow it. `ports allowed` lists them and `ports forbid` takes one back, from the next connection on.
 
 **A broker that tells its clients its own address** (Kafka, Redis Cluster and Sentinel, a MongoDB replica set) leads them around the port. MongoDB: add `?directConnection=true`. Kafka: set `advertised.listeners` to the port.
 
@@ -339,7 +339,11 @@ One of these, for the `port` of that name:
 | `throttle` | as for a host that isn't read | the same |
 | `cut` | broken `after_ms` or `after_bytes` (from the server), or after `idle_ms` without a byte | counted from when the fault took it |
 
-Without a word a fault takes open connections too; `only: new` leaves them alone. `limits` count connections. One port carries 256 connections at once, and one more is closed, with the reason in its flow (which also ends two ports that lead to each other). **`cut`, `throttle` and `latency_ms`, and whatever reaches an open connection, can make a driver send a write again** (ioredis does by default): arming says so, and an agent needs a person's leave (`agents slow-phones on`).
+Without a word a fault takes open connections too; `only: new` leaves them alone. `limits` count connections. One port carries 256 connections at once, and one more is closed, with the reason in its flow (which also ends two ports that lead to each other). **`cut`, `throttle`, `latency_ms`, `hang: { idle_ms }`, and whatever reaches an open connection, can make a driver send a write again** (ioredis does by default): arming says so, and an agent needs a person's leave (`agents slow-phones on`).
+
+**Where several hold for one connection, what breaks (`refuse`, `hang`, `cut`) wins over what only slows (`latency_ms`, `throttle`, `delay_ms`), and among equals the latest armed.** A `delay_ms` steps aside once it has waited. So a slow database can be restarted: arm `refuse` on top.
+
+An app that shuts its sending side while `latency_ms` or a slowed `down` holds an answer back is taken to have left, and loses the answer.
 
 When a `hang` ends, what it held is not sent: the connection is closed. An app that leaves while a fault holds its bytes back takes them with it. A throttle on what the app sends holds back what the system has already taken from it, which still arrives, slowly.
 

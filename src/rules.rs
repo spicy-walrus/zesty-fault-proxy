@@ -143,7 +143,8 @@ impl Tcp {
     /// Whether it can break something that is under way, where a write may be.
     pub fn breaks(&self) -> bool {
         let reaches_open = self.only.is_none() && (self.refuse.is_some() || self.hang.is_some());
-        reaches_open || self.latency_ms.is_some() || self.throttle.is_some() || self.cut.is_some()
+        // A hang after silence breaks a connection later, also a new one, where a write may be.
+        reaches_open || matches!(self.hang, Some(Hang::Idle(_))) || self.latency_ms.is_some() || self.throttle.is_some() || self.cut.is_some()
     }
 }
 

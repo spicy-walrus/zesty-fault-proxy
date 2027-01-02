@@ -1026,9 +1026,9 @@ impl Engine {
         id
     }
 
-    /// Whether it has any fault for connections or lookups.
-    pub fn has_wires(&self) -> bool {
-        !self.wires.is_empty()
+    /// Whether it has any fault for connections that nobody reads.
+    pub fn has_unread(&self) -> bool {
+        self.wires.iter().any(|w| w.dns.is_none() && w.tcp.is_none())
     }
 
     /// Whether `id` is a fault for unread connections.
@@ -1059,12 +1059,18 @@ impl Engine {
         {
             run_of(&plan.clock).began = Some(now);
         }
-        for i in 0..self.wires.len() {
+        // What breaks wins over what only slows, and among equals the latest armed.
+        let mut order: Vec<usize> = (0..self.wires.len()).filter(|&i| meant(&self.wires[i])).collect();
+        order.sort_by_key(|&i| {
             let w = &self.wires[i];
-            let Some(tcp) = w.tcp.as_ref().filter(|_| meant(w)) else { continue };
+            std::cmp::Reverse((w.tcp.as_ref().is_some_and(|t| t.refuse.is_some() || t.hang.is_some() || t.cut.is_some()), w.arm))
+        });
+        for i in order {
+            let w = &self.wires[i];
+            let Some(tcp) = w.tcp.as_ref() else { continue };
             let took = seen.get(&w.arm) == Some(&true);
-            // One that is open meets no delay, and no fault for new ones only, unless it took it as it came.
-            if !new && !took && (tcp.only.is_some() || tcp.delay_ms.is_some()) || w.agent && tcp.breaks() && !agents_may_break() {
+            // One that is open meets no delay, which has done its waiting, and no fault for new ones only unless it took it as it came.
+            if !new && (tcp.delay_ms.is_some() || !took && tcp.only.is_some()) || w.agent && tcp.breaks() && !agents_may_break() {
                 continue;
             }
             if w.window.as_ref().is_some_and(|x| x.at(now).is_some()) {

@@ -39,7 +39,7 @@ const ALLOWED: &str = "ports-allowed";
 /// sessions; a database takes some hundred.
 pub const MOST_OPEN: usize = 256;
 
-/// What a person has allowed, a line each: `upstream HOST:PORT` or `listen ADDRESS:PORT`.
+/// What a person has allowed, a line each: `upstream HOST:PORT` or `listen ADDRESS:PORT -> HOST:PORT`.
 pub fn allowed(dir: &Path) -> Result<Vec<String>> {
     let path = dir.join(ALLOWED);
     match std::fs::read_to_string(&path) {
@@ -83,8 +83,9 @@ fn is_here(host: &str) -> bool {
 /// Whether a port that listens on `at` may lead to `upstream`. Asked when it is opened, and again for each connection.
 fn may(dir: &Path, at: SocketAddr, upstream: &str) -> Result<(), String> {
     let allows = |line: String| allowed(dir).is_ok_and(|a| a.contains(&line));
-    if !at.ip().is_loopback() && !allows(format!("listen {at}")) {
-        return Err(format!("{at} is open to the network, and whoever reaches it reaches {upstream}. Only a person allows it, at their terminal: zesty-fault-proxy ports allow --listen {at}"));
+    // A listen allow is for the server it names: whoever reaches the port reaches that one and no other.
+    if !at.ip().is_loopback() && !allows(format!("listen {at} -> {upstream}")) {
+        return Err(format!("{at} is open to the network, and whoever reaches it reaches {upstream}. Only a person allows it, at their terminal: zesty-fault-proxy ports allow --listen {at} {upstream}"));
     }
     if upstream_parts(upstream).is_some_and(|(host, _)| is_here(host)) || allows(format!("upstream {upstream}")) {
         return Ok(());
@@ -207,7 +208,8 @@ impl Open {
         }
         // What a hang held is never sent on: when it ends, the connection does.
         if let Some(arm) = self.swallows {
-            let over = !shared.still_holds(instance, arm);
+            let broken = self.fault.as_ref().is_some_and(|f| f.tcp.refuse.is_some() || f.tcp.cut.is_some());
+            let over = broken || !shared.still_holds(instance, arm);
             return Now { close: over, swallow: !over, ..Default::default() };
         }
         let Some((arm, tcp)) = self.fault.as_ref().map(|f| (f.arm, f.tcp.clone())) else { return Now::default() };
@@ -332,13 +334,24 @@ async fn carry(app: &mut TcpStream, server: &mut TcpStream, open: &std::sync::Mu
     let downward = async {
         let mut due = tokio::time::Instant::now();
         while let Some((came, piece)) = queued.recv().await {
-            let now = ask(true);
-            let mut at = due.max(came + now.latency);
-            if let Some(rate) = now.down_rate {
-                at = at.max(tokio::time::Instant::now()) + Duration::from_micros((piece.len() as u64).saturating_mul(1_000_000) / rate.max(1));
+            let (picked, mut fresh) = (tokio::time::Instant::now(), true);
+            loop {
+                // Asked again while it waits: a latency that was undone holds nothing back.
+                let now = ask(std::mem::take(&mut fresh));
+                if now.close {
+                    return Ok(true);
+                }
+                let mut at = due.max(came + now.latency);
+                if let Some(rate) = now.down_rate {
+                    at = at.max(picked) + Duration::from_micros((piece.len() as u64).saturating_mul(1_000_000) / rate.max(1));
+                }
+                let left = at.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(left.min(Duration::from_millis(50))).await;
             }
-            due = at;
-            tokio::time::sleep_until(at).await;
+            due = tokio::time::Instant::now();
             let now = ask(false);
             if now.close {
                 return Ok(true);
@@ -416,7 +429,14 @@ async fn connection(mut app: TcpStream, forward: Forward, declared: SocketAddr, 
         let flow = NewFlow { rule: Some(met.id.clone()), ..flow.clone() };
         let held = crate::engine::Held { id: met.id.clone(), arm: met.arm, fault };
         // Records the row, and holds the connection as long as its fault says. None: nothing of it goes on.
-        let Some(its) = crate::proxy::meet(&mut app, &mut head, &shared, instance, &held, flow, started).await else { return };
+        // A restart armed while it is held ends it too: it is closed, never connected.
+        let judged = std::sync::Mutex::new(std::mem::take(&mut seen));
+        let unbroken = || {
+            let newer = judged.lock().ok().and_then(|mut seen| shared.decide_port(instance, &forward.name, false, &mut seen));
+            !newer.is_some_and(|f| f.tcp.refuse.is_some() || f.tcp.cut.is_some())
+        };
+        let Some(its) = crate::proxy::meet(&mut app, &mut head, &shared, (instance, unbroken), &held, flow, started).await else { return };
+        seen = judged.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
         (row, held_by, outcome) = (its, Some(met.arm), if held.fault.throttle.is_some() { "throttled" } else { "tunnelled" });
     }
     let mut server = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&forward.upstream)).await {

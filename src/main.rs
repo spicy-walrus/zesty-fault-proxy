@@ -731,21 +731,22 @@ enum RulesAction {
 
 #[derive(Subcommand)]
 enum PortsAction {
-    /// Let a port forward to HOST:PORT on another computer, or with --listen let one listen there. A port holds nothing back.
+    /// Let a port forward to HOST:PORT on another computer, or with --listen let one listen beyond this computer and forward
+    /// to it. A port holds nothing back.
     Allow {
-        /// `HOST:PORT` as the rules file says it, or with --listen the `ADDRESS:PORT`.
-        address: String,
-        /// The address is one that a port listens on, open to the network.
+        /// The server, `HOST:PORT` as the rules file says it.
+        upstream: String,
+        /// The `ADDRESS:PORT` that a port listens on, open to the network: allowed for this server only.
         #[arg(long)]
-        listen: bool,
+        listen: Option<String>,
     },
     /// Take an allow back. It holds from the next connection on.
     Forbid {
         /// As it was allowed.
-        address: String,
-        /// It is one that a port listens on.
+        upstream: String,
+        /// As it was allowed.
         #[arg(long)]
-        listen: bool,
+        listen: Option<String>,
     },
     /// What is allowed.
     Allowed,
@@ -1387,19 +1388,22 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Ports { action } => {
             use fault_proxy::ports;
-            let (address, listen, on) = match action {
-                PortsAction::Allow { address, listen } => (address, listen, true),
-                PortsAction::Forbid { address, listen } => (address, listen, false),
+            let (upstream, listen, on) = match action {
+                PortsAction::Allow { upstream, listen } => (upstream, listen, true),
+                PortsAction::Forbid { upstream, listen } => (upstream, listen, false),
                 PortsAction::Allowed => {
                     ports::allowed(&dir)?.iter().for_each(|line| println!("{line}"));
                     return Ok(());
                 }
             };
-            let fits = if listen { address.parse::<SocketAddr>().is_ok() } else { ports::upstream_parts(&address).is_some() };
-            if !fits {
-                return Err(Usage("HOST:PORT, without a scheme, a user or a password; with --listen an address and a port".into()).into());
+            if ports::upstream_parts(&upstream).is_none() || listen.as_ref().is_some_and(|a| a.parse::<SocketAddr>().is_err()) {
+                return Err(Usage("HOST:PORT, without a scheme, a user or a password; --listen takes an address and a port".into()).into());
             }
-            ports::allow(&dir, &format!("{} {address}", if listen { "listen" } else { "upstream" }), on)?;
+            let line = match &listen {
+                Some(at) => format!("listen {} -> {upstream}", at.parse::<SocketAddr>()?),
+                None => format!("upstream {upstream}"),
+            };
+            ports::allow(&dir, &line, on)?;
             println!("{}", if on { "allowed: a port holds nothing back, so what an app writes through it is written" } else { "taken back: no further connection goes there" });
             Ok(())
         }
