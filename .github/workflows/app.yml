@@ -36,7 +36,7 @@ jobs:
         working-directory: apps/studio
       - if: runner.os == 'macOS'
         run: |
-          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
           npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked
           mkdir -p "$RUNNER_TEMP/package"
           ditto -c -k --sequesterRsrc --keepParent "src-tauri/target/release/bundle/macos/zesty Studio.app" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
@@ -52,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches.Groups[1].Value
+          $v = (Select-String -Path ../../Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches.Groups[1].Value
           npx tauri build --ci --bundles nsis --config "{`"version`":`"$v`",`"bundle`":{`"resources`":{`"resources/zesty-fault-proxy.exe`":`"zesty-fault-proxy.exe`",`"resources/libraries.txt`":`"libraries.txt`"}}}" -- --locked
           $installer = Get-ChildItem src-tauri\target\release\bundle\nsis -Filter *.exe | Select-Object -First 1
           $install = Join-Path $env:RUNNER_TEMP 'studio'
@@ -71,7 +71,7 @@ jobs:
         working-directory: apps/studio
       - if: runner.os == 'Linux'
         run: |
-          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
           deb=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
           mkdir -p "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/package"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
