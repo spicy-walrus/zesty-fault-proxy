@@ -877,9 +877,9 @@
       "type": "object",
       "required": [
         "name",
-        "match",
         "count"
       ],
+      "oneOf": [{ "required": ["match"] }, { "required": ["port"] }],
       "additionalProperties": false,
       "properties": {
         "name": {
@@ -888,6 +888,7 @@
         "match": {
           "$ref": "#/$defs/match"
         },
+        "port": { "type": "string" },
         "count": {
           "$ref": "#/$defs/count"
         },

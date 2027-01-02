@@ -614,8 +614,12 @@ pub struct Limits {
 #[serde(deny_unknown_fields)]
 pub struct Expectation {
     pub name: String,
-    #[serde(rename = "match")]
-    pub matcher: Match,
+    /// The requests that it counts. Or `port`, and just one of the two.
+    #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<Match>,
+    /// A declared port: it counts the connections that the app opens to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
     pub count: Count,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body_keys: Vec<String>,
@@ -991,7 +995,13 @@ pub const MAX_PHASE_MS: u64 = 86_400_000;
 pub fn check_expectations(list: &[Expectation]) -> Vec<String> {
     let mut out = Vec::new();
     for e in list {
-        out.extend(check_match(&e.matcher).into_iter().map(|p| format!("expect {}: {p}", e.name)));
+        out.extend(e.matcher.iter().flat_map(check_match).map(|p| format!("expect {}: {p}", e.name)));
+        if e.matcher.is_some() == e.port.is_some() {
+            out.push(format!("expect {}: one of match, port, and just one", e.name));
+        }
+        if e.port.is_some() && !e.body_keys.is_empty() {
+            out.push(format!("expect {}: body_keys is for requests: a port's connections are counted, never read", e.name));
+        }
         if matches!(e.count, Count::Range { min: None, max: None }) {
             out.push(format!("expect {}: count needs min or max", e.name));
         }

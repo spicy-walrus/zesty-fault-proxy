@@ -596,6 +596,9 @@ pub struct ExpectationResult {
     /// The `count` the expectation asks for.
     pub wanted: crate::rules::Count,
     pub passed: bool,
+    /// It counts the connections of this port, not requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
     /// An agent added it, over MCP.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
@@ -682,6 +685,8 @@ pub struct Engine {
     /// The last reset: a request that began before it is none of this run's.
     reset_at: Option<Instant>,
     /// Requests of this session's targets since it began or was last reset, and openings of WebSockets, which are not among them.
+    /// Connections to its ports.
+    connections: u64,
     came: [u64; 2],
     /// WebSockets over which the app sent something in this run: no expectation sees that.
     pub(crate) talked: u64,
@@ -865,6 +870,7 @@ impl Engine {
             rules_rev: crate::flows::next_change(),
             reset_at: None,
             came: [0; 2],
+            connections: 0,
             talked: 0,
             broke: 0,
             seed,
@@ -1346,7 +1352,10 @@ impl Engine {
             ids.push(id.clone());
             armed.push(Armed { id, arm: next_arm(), rule, from_flow: false, by_fail: false, by: None, agent: false, compiled, armed_at: now, matches: 0, hits: 0, waiting: 0, window: None });
         }
-        let expect = expect.into_iter().map(|e| Compiled::new(&e.matcher).map(|compiled| ArmedExpectation { e, compiled, since: now, count: 0, agent: false, window: None })).collect::<Result<Vec<_>, _>>()?;
+        if let Some(port) = expect.iter().filter_map(|e| e.port.as_ref()).find(|p| !self.ports.contains(p)) {
+            return Err(format!("this session has no port {}: ports are declared when a session is made", crate::log::tame(port)));
+        }
+        let expect = expect.into_iter().map(|e| Compiled::new(e.matcher.as_ref().unwrap_or(&Match::default())).map(|compiled| ArmedExpectation { e, compiled, since: now, count: 0, agent: false, window: None })).collect::<Result<Vec<_>, _>>()?;
         // Everything checked: now change the engine.
         let new_ids = armed.iter().map(|a| a.id.clone()).collect();
         self.next_id = next;
@@ -1837,7 +1846,7 @@ impl Engine {
             let in_window = x.e.within_ms.is_none_or(|w| after <= Duration::from_millis(w));
             let has_keys = x.e.body_keys.is_empty() || req.body.and_then(Value::as_object).is_some_and(|o| x.e.body_keys.iter().all(|k| o.contains_key(k)));
             let in_phase = x.window.as_ref().is_none_or(|w| w.at(now).is_none());
-            if in_phase && in_window && has_keys && counted_by(&x.e.matcher, req) && matches(&x.e.matcher, &x.compiled, req) {
+            if in_phase && in_window && has_keys && x.e.matcher.as_ref().is_some_and(|m| counted_by(m, req) && matches(m, &x.compiled, req)) {
                 x.count += 1;
             }
         }
@@ -2129,16 +2138,40 @@ impl Engine {
         let now = Instant::now();
         let result = |x: &ArmedExpectation| {
             let reached = x.reached(now);
-            ExpectationResult { name: x.e.name.clone(), count: x.count, wanted: x.e.count, passed: reached && x.e.count.accepts(x.count), agent: x.agent, phase: x.window.as_ref().map(|w| w.name.to_string()), never_began: !reached }
+            ExpectationResult { name: x.e.name.clone(), port: x.e.port.clone(), count: x.count, wanted: x.e.count, passed: reached && x.e.count.accepts(x.count), agent: x.agent, phase: x.window.as_ref().map(|w| w.name.to_string()), never_began: !reached }
         };
         self.expectations.iter().map(result).collect()
+    }
+
+    /// A connection to the declared port `name`, opened at `now`, whatever becomes of it.
+    pub fn note_connection(&mut self, name: &str, now: Instant) {
+        if self.before_reset(now) {
+            return;
+        }
+        self.connections += 1;
+        let its = |x: &&ArmedExpectation| x.e.port.as_deref() == Some(name);
+        // The first starts the clock, also where its phase only counts.
+        if let Some(plan) = &mut self.plan
+            && run_of(&plan.clock).began.is_none()
+            && plan.start_on.is_none()
+            && self.expectations.iter().filter(its).any(|x| x.window.is_some())
+        {
+            run_of(&plan.clock).began = Some(now);
+        }
+        for x in self.expectations.iter_mut().filter(|x| x.e.port.as_deref() == Some(name)) {
+            let Some(after) = now.checked_duration_since(x.since) else { continue };
+            if x.window.as_ref().is_none_or(|w| w.at(now).is_none()) && x.e.within_ms.is_none_or(|w| after <= Duration::from_millis(w)) {
+                x.count += 1;
+            }
+        }
     }
 
     /// What the verdict rests on: how many requests came since the session began or was last reset. A WebSocket's opening counts only
     /// for an expectation that names one. With several expectations, the number for the one that has the fewest.
     pub fn requests(&self) -> u64 {
         let [requests, openings] = self.came;
-        let could_count = |(e, ..): (&Expectation, _, _, _)| match &e.matcher.method {
+        let could_count = |(e, ..): (&Expectation, _, _, _)| match e.matcher.as_ref().and_then(|m| m.method.as_ref()) {
+            _ if e.port.is_some() => self.connections,
             Some(ms) if ms.contains(WEBSOCKET) => openings + if methods(ms).len() > 1 { requests } else { 0 },
             _ => requests,
         };
@@ -2167,6 +2200,7 @@ impl Engine {
         self.reset_at = Some(now);
         self.rules_rev = crate::flows::next_change();
         self.came = [0; 2];
+        self.connections = 0;
         self.talked = 0;
         self.broke = 0;
         self.lookups.clear();

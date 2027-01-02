@@ -722,6 +722,10 @@ export interface ExpectationResult {
       };
   passed: boolean;
   /**
+   * It counts the connections of this port, not requests.
+   */
+  port?: string;
+  /**
    * An agent added it, over MCP.
    */
   agent?: boolean;
@@ -1236,6 +1240,10 @@ export interface SavedMatch {
 export interface SavedCheck {
   name: string;
   match: SavedMatch;
+  /**
+   * It counted the connections of this port, and `match` says nothing.
+   */
+  port?: string;
   expected: Count;
   within_ms: number | null;
   count: number;

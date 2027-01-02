@@ -2045,3 +2045,13 @@ fn a_fault_for_unread_connections_that_an_earlier_one_shadows_says_so() {
     let shadowed = |id: &str| said.iter().any(|w| w.starts_with(&format!("{id}:")) && w.contains("is tried first"));
     assert_eq!(["all", "late", "other", "once", "after-once"].map(shadowed), [false, true, false, false, false], "{said:?}");
 }
+
+#[test]
+fn a_phase_that_only_counts_a_ports_connections_starts_with_the_first_and_counts_its_own() {
+    let (mut e, now) = engine("version: 1\nports: [{ name: pg, listen: 5433, upstream: 127.0.0.1:5432 }]\nphases:\n  - { name: first, for_ms: 1000, expect: [{ name: one, port: pg, count: 1 }] }\n  - { name: after }\n");
+    e.note_connection("pg", now);
+    e.note_connection("pg", now + Duration::from_secs(5));
+    let said = e.verify();
+    assert!(said[0].passed && said[0].count == 1 && !said[0].never_began, "{said:?}");
+    assert_eq!(e.requests(), 2, "the verdict rests on connections");
+}

@@ -345,6 +345,8 @@ Without a word a fault takes open connections too; `only: new` leaves them alone
 
 An app that shuts its sending side while `latency_ms` or a slowed `down` holds an answer back is taken to have left, and loses the answer.
 
+**Expect a number of connections** with `port` in place of `match`, also in a phase: `{ name: no retry storm, port: db, count: { max: 20 } }`. Every connection the app opens counts, whatever becomes of it, refused ones too. [A failover that finds a retry storm](../../examples/database-failover.yaml).
+
 When a `hang` ends, what it held is not sent: the connection is closed. An app that leaves while a fault holds its bytes back takes them with it. A throttle on what the app sends holds back what the system has already taken from it, which still arrives, slowly.
 
 ## Expectations
@@ -360,6 +362,8 @@ expect:
     match: { path: /v2/bills/** }
     count: { max: 5 }
 ```
+
+In place of `match`, `port` counts the connections of a [port](#ports).
 
 Without expectations nothing was checked: `passed` is `null`, and `zesty-fault-proxy verify` fails. A `count: 0` also holds when the app never
 reached the proxy, so results carry `requests`, how many the session saw, and the CLI warns when that is 0. A WebSocket's opening is in that number only

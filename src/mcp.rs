@@ -302,7 +302,7 @@ phases:                               # faults by time, on top of rules, from th
   - { name: well, for_ms: 10000 }                  # without for_ms it waits for `phase_next`
   - { name: down, rules: [{ match: { path: "/v2/**" }, respond: { status: 503 } }] }
 expect:                               # checks, as for expect_add; `verify` looks at them
-  - { name: paid once, match: { method: POST, path: /v1/pay }, count: 1 }   # or count: { min: 1, max: 3 }; within_ms, body_keys
+  - { name: paid once, match: { method: POST, path: /v1/pay }, count: 1 }   # or count: { min: 1, max: 3 }; within_ms, body_keys. `port: NAME` in place of `match` counts a port's connections
 "#;
 
 /// The settings in `health` that only a person changes (agents.rs).
