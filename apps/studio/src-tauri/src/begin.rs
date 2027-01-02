@@ -321,7 +321,7 @@ mod tests {
             file
         };
         let cargo = exe(".cargo\\bin");
-        assert_eq!(find(None, Some(OsString::new()), &home), Some(cargo));
+        assert_eq!(find(None, Some(OsString::new()), &home), Some(cargo.clone()));
         std::fs::remove_file(&cargo).unwrap();
         // Where docs/windows.md has it put.
         let installed = exe("AppData\\Local\\Programs\\zesty-fault-proxy");
