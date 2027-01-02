@@ -84,6 +84,8 @@ pub(crate) struct Tcb {
     recovery: Option<Recovery>,
     /// Both sides said on their SYN that the peer may acknowledge stretches beyond a gap (RFC 2018).
     selective: bool,
+    /// A tail was probed, and nothing has been acknowledged since: one probe for each silence.
+    probed: bool,
     /// Where the newest segment beyond a gap began: its stretch is told first (RFC 2018 §4).
     newest_beyond: Option<SeqNum>,
     /// The shortest round trip seen, from the SYN|ACK and segments sent once.
@@ -164,6 +166,7 @@ impl Tcb {
             persist_probe: None,
             recovery: None,
             selective: false,
+            probed: false,
             newest_beyond: None,
             min_rtt: None,
             time_wait_deadline: None,
@@ -581,6 +584,7 @@ impl Tcb {
             Some((&seq, _)) if ack <= seq => return,
             _ => {}
         }
+        self.probed = false;
         // RFC 6298 §3: a sample from a retransmitted segment is ambiguous, so only a segment sent
         // once is the measurement §5's note collapses the backed-off timeout on.
         let mut measured = false;
@@ -719,6 +723,30 @@ impl Tcb {
         lost
     }
 
+    /// When the tail is to be probed (RFC 8985 §7): two round trips after the last segment went, and with only one in flight
+    /// long enough for a peer that delays its answer. None once probed, and where the timer comes first anyway.
+    fn probe_due(&self) -> Option<tokio::time::Instant> {
+        let (srtt, _) = self.rtt.filter(|_| !self.probed && self.send_window > 0)?;
+        let delayed = if self.inflight_packets.len() == 1 {
+            MIN_RTO
+        } else {
+            std::time::Duration::ZERO
+        };
+        let wait = srtt * 2 + delayed;
+        let last = self.inflight_packets.values().map(|p| p.send_time).max()?;
+        last.checked_add(wait).filter(|_| wait < self.current_rto)
+    }
+
+    /// The last segment that the peer hasn't said it has, to be sent once more: its answer says what else is missing. It is no
+    /// timeout: nothing backs off. It is one of the segment's transmissions, and the timer starts again from it.
+    fn probe_tail(&mut self) -> Option<InflightPacket> {
+        self.probed = true;
+        let packet = self.inflight_packets.values_mut().rev().find(|p| !p.sacked)?;
+        packet.count_resend();
+        packet.send_time = tokio::time::Instant::now();
+        Some(packet.clone())
+    }
+
     pub(crate) fn arm_inflight_syn(&mut self, seq: SeqNum) {
         self.inflight_syn = Some(InflightSyn {
             seq,
@@ -824,7 +852,8 @@ impl Tcb {
     /// retransmission timeout, when the sum fits the clock.
     pub(crate) fn get_retransmission_deadline(&self) -> Option<tokio::time::Instant> {
         if let Some(packet) = self.inflight_packets.values().next() {
-            return packet.send_time.checked_add(self.current_rto);
+            let timer = packet.send_time.checked_add(self.current_rto);
+            return self.probe_due().into_iter().chain(timer).min();
         }
         if self.state == TcpState::SynReceived
             && let Some(syn) = self.inflight_syn
@@ -925,11 +954,17 @@ impl Tcb {
     /// The earliest segment if its deadline has passed, and whether it reached R2, the transmission
     /// count RFC 9293 §3.8.3 closes the connection at. At R2 the segment is `None`.
     pub(crate) fn collect_timed_out_inflight_packet(&mut self) -> (Option<InflightPacket>, bool) {
+        let probe = self.probe_due();
         let Some(packet) = self.inflight_packets.values_mut().next() else {
             return (None, false);
         };
         if !packet.is_timed_out(self.current_rto) {
-            return (None, false);
+            return (
+                probe
+                    .filter(|at| *at <= tokio::time::Instant::now())
+                    .and_then(|_| self.probe_tail()),
+                false,
+            );
         }
         if advance_r2_or_probe(
             self.send_window,
@@ -1422,6 +1457,29 @@ mod tests {
         assert_eq!(tcb.stretches_beyond(), [at(100, 200), at(300, 500)]);
         add(&mut tcb, 500);
         assert_eq!(tcb.stretches_beyond(), [at(300, 600), at(100, 200)]);
+    }
+
+    /// Silence after a flight: the last segment goes once more, after two round trips and before the timer, once, without backing off.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_silent_tail_is_probed_once() {
+        let mut tcb = default_tcb(SeqNum(1000));
+        tcb.update_send_window(&TcpHeader::new(12345, 80, 1, u16::MAX));
+        tcb.add_inflight_packet(vec![1; 500]).unwrap();
+        tokio::time::advance(Duration::from_millis(40)).await;
+        tcb.update_inflight_packet_queue(tcb.get_seq());
+        (2..5).for_each(|n| tcb.add_inflight_packet(vec![n; 500]).unwrap());
+        let last = *tcb.inflight_packets.last_key_value().unwrap().0;
+        assert_eq!(
+            tcb.get_retransmission_deadline(),
+            Some(tokio::time::Instant::now() + Duration::from_millis(80))
+        );
+        tokio::time::advance(Duration::from_millis(79)).await;
+        assert!(tcb.collect_timed_out_inflight_packet().0.is_none());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(tcb.collect_timed_out_inflight_packet().0.unwrap().seq, last);
+        assert_eq!(tcb.current_rto, MIN_RTO + Duration::from_millis(40), "no backing off");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(tcb.collect_timed_out_inflight_packet().0.is_none(), "one probe for each silence");
     }
 
     /// A segment that waited behind a lost one says nothing of the line: the timeout stays what the line's round trip gave.

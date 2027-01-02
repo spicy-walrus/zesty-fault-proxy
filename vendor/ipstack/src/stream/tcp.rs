@@ -3067,7 +3067,7 @@ mod tests {
     #[case::one_in_twenty(Line { lose: Some(20), answers: 2, ..LINE }, 980_000, 54.6)]
     #[case::one_in_twenty_after_a_slow_start(Line { lose: Some(20), wakes: Duration::from_millis(300), ..LINE }, 980_000, 54.6)]
     #[case::narrow(NARROW, 0, 19.1)]
-    #[case::narrow_and_far(Line { delay: Duration::from_millis(100), ..NARROW }, 0, 92.6)]
+    #[case::narrow_and_far(Line { delay: Duration::from_millis(100), wakes: Duration::from_millis(200), ..NARROW }, 0, 92.6)]
     #[tokio::test(start_paused = true)]
     async fn a_line_that_loses_packets_gets_them_again_and_little_else(#[case] line: Line, #[case] most: usize, #[case] seconds: f64) {
         let (again, took, packets) = download(12_000_000, line).await;
