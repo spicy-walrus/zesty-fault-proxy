@@ -25,6 +25,7 @@ pub mod log;
 pub mod mcp;
 pub mod network;
 pub mod nocache;
+pub mod ports;
 pub mod private;
 pub mod proxy;
 pub mod rules;

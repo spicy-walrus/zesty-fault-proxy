@@ -616,6 +616,13 @@ impl FlowLog {
         Some(f)
     }
 
+    /// The fault that took an open connection. A row without one gets it.
+    pub fn met_by(&mut self, id: u64, rule: &str) {
+        if let Some(f) = self.touch(id) {
+            f.rule.get_or_insert_with(|| rule.to_string());
+        }
+    }
+
     /// Finish a paced body or a tunnel after `ms`. Update the summary even for an evicted row.
     /// A reset clears the flow and its counts, so a late finish has no effect.
     pub fn finish(&mut self, id: u64, ms: u64, from: &str, to: &str) {

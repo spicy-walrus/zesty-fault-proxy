@@ -42,6 +42,7 @@ examine_globs = [
   "src/start.rs",
   "src/ws.rs",
   "src/unread.rs",
+  "src/ports.rs",
 ]
 # These only shell out (adb, openssl, socketfilterfw, the routing table) or read the environment: a unit test would
 # test a fake. They were proved on real emulators and phones; their pure parts (previous_setting, attach's

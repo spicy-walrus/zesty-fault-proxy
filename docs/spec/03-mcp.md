@@ -76,7 +76,7 @@ Client config example (Claude Code / Codex):
 
 ### Unread connections
 
-`rule_list` and `status` also give `unread`: the [faults for connections that nobody reads](01-rules.md#hosts-that-arent-read), each with what it does. `rule_disarm` undoes one that an agent made.
+`rule_list` and `status` also give `unread`: the [faults for connections that nobody reads](01-rules.md#hosts-that-arent-read), each with what it does. The faults for [ports](01-rules.md#ports) are in it too, with `tcp`. A tool can arm them, never allow where a port may lead. `rule_disarm` undoes one that an agent made.
 
 ### Fault shortcuts
 
