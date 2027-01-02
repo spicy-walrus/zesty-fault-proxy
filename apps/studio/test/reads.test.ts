@@ -31,8 +31,8 @@ test("a few addresses are remembered, the newest first, and nothing that is none
 });
 
 test("what is said of reading is made from what is read now, and claims no more than is true for any session", () => {
-  assert.equal(readsNow(["api.example.com"]), "zesty reads api.example.com now, and blocks every write there that this session doesn’t allow.");
-  assert.equal(readsNow(["a", "b"]), "zesty reads a and b now, and blocks every write there that this session doesn’t allow.");
+  assert.equal(readsNow(["api.example.com"]), "The proxy reads api.example.com now, and blocks every write there that this session doesn’t allow.");
+  assert.equal(readsNow(["a", "b"]), "The proxy reads a and b now, and blocks every write there that this session doesn’t allow.");
   assert.equal(readsNow([]), "");
   assert.equal(and(["a", "b", "c"]), "a, b and c");
 });
@@ -47,15 +47,15 @@ test("a host that was read and isn't any more is told", () => {
 
 test("doing the same again is asked for only when the host is read: else the write is real once more", () => {
   const row = { host: "api.example.com", outcome: "tunnelled", method: null } as Flow;
-  assert.match(afterReading(row, ["api.example.com"], "")!, /^zesty reads api\.example\.com now.*Do the same in your app again/);
-  for (const trouble of ["zesty didn’t answer. Try again.", "zesty doesn’t take that address.", ""]) {
+  assert.match(afterReading(row, ["api.example.com"], "")!, /^The proxy reads api\.example\.com now.*Do the same in your app again/);
+  for (const trouble of ["The proxy didn’t answer. Try again.", "The proxy doesn’t take that address.", ""]) {
     const said = afterReading(row, [], trouble)!;
     assert.ok(said.startsWith(trouble));
     assert.doesNotMatch(said, /Do the same/);
     assert.match(said, /writes to api\.example\.com aren’t blocked/);
   }
-  const refused = afterReading({ ...row, outcome: "refused" }, [], "zesty didn’t answer. Try again.");
-  assert.equal(refused, "zesty didn’t answer. Try again.", "nothing got through there");
+  const refused = afterReading({ ...row, outcome: "refused" }, [], "The proxy didn’t answer. Try again.");
+  assert.equal(refused, "The proxy didn’t answer. Try again.", "nothing got through there");
   assert.equal(afterReading({ ...row, outcome: "forwarded", method: "GET" }, [], ""), undefined);
 });
 

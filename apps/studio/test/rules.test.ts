@@ -7,13 +7,13 @@ const rule = (more: Partial<Rule> = {}): Rule => ({ id: "r", arm: 1, hits: 0, ma
 
 test("a rule says who armed it, or that nobody knows", () => {
   const says = (by?: string, mine = false) => who(rule(by === undefined ? {} : { by }), mine);
-  assert.deepEqual([says("zesty Studio", true), says("zesty Studio"), says("command line"), says("rules file"), says("npm"), says("claude-code"), says()], [
-    "Armed by you, in this window", "Armed in zesty Studio, not in this window", "Armed on the command line", "From a rules file", "Armed by npm", "Armed by claude-code", "It isn’t known who armed it",
+  assert.deepEqual([says("Zesty", true), says("Zesty"), says("command line"), says("rules file"), says("npm"), says("claude-code"), says()], [
+    "Armed by you, in this window", "Armed by the app, not in this window", "Armed on the command line", "From a rules file", "Armed by npm", "Armed by claude-code", "It isn’t known who armed it",
   ]);
 });
 
 test("an own rule is undone at once, unless that lets a write out", () => {
-  assert.deepEqual(before(rule({ by: "zesty Studio" }), true), []);
+  assert.deepEqual(before(rule({ by: "Zesty" }), true), []);
   const why = "api.example.com is no longer read, so its writes can reach the real API.";
   assert.deepEqual(before(rule({ real_after: true, if_undone: why }), true), [why]);
 });

@@ -1,6 +1,6 @@
 [package]
 name = "fault-proxy"
-version = "0.7.3"
+version = "0.8.0-beta.1"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT OR Apache-2.0"
@@ -36,6 +36,7 @@ regex = "1.13.2"
 rmcp = { version = "3.16.0", features = ["server", "macros", "transport-io"] }
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
+semver = "1.0.28"
 serde-saphyr = "3.1.0"
 # float_roundtrip: without it a number such as 95.09363854146333 moves by a digit each time it is read.
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "preserve_order"] }

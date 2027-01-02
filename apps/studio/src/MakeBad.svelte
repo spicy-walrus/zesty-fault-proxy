@@ -27,9 +27,9 @@
 
   const WHY: Record<Problem, string> = {
     ended: "This session has ended.",
-    refused: "zesty refused this, so the line is as it was.",
+    refused: "The proxy refused this, so the line is as it was.",
     busy: BUSY,
-    unsure: "zesty didn’t answer, so the line may be bad or not. If it is, that stands at the top in a moment.",
+    unsure: "The proxy didn’t answer, so the line may be bad or not. If it is, that stands at the top in a moment.",
   };
 
   async function make(e: SubmitEvent) {
@@ -42,7 +42,7 @@
       onmade();
     } catch (no) {
       const { why, says } = no as { why: Problem; says: string };
-      stuck = says ? `zesty refused this: ${says}` : WHY[why];
+      stuck = says ? `The proxy refused this: ${says}` : WHY[why];
     } finally {
       busy = false;
     }

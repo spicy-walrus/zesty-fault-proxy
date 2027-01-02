@@ -55,9 +55,9 @@ declare global {
 }
 
 /** Opens the page with a Rust half that answers as the real one does, for one session with these hosts and requests. */
-export async function open(page: Page, hosts: string[], flows: object[] = []) {
-  await page.addInitScript(({ hosts, flows }) => {
-    const z: Zesty = (window.zesty = { address: "127.0.0.1:8790", hosts, flows, agents: [], through: [], calls: {}, devices: [], rules: [], bad_lines: [], made: [], ended: [] });
+export async function open(page: Page, hosts: string[], flows: object[] = [], missing = false) {
+  await page.addInitScript(({ hosts, flows, missing }) => {
+    const z: Zesty = (window.zesty = { address: "127.0.0.1:8790", hosts, flows, missing, agents: [], through: [], calls: {}, devices: [], rules: [], bad_lines: [], made: [], ended: [] });
     const heard: Record<number, (said: { index: number; message: object }) => void> = {};
     let last = 0;
     const answers: Record<string, (args: never) => unknown> = {
@@ -76,9 +76,10 @@ export async function open(page: Page, hosts: string[], flows: object[] = []) {
       armed: () => z.rules,
       rules: () => z.rules,
       disarm: () => (z.undo === "never" ? new Promise(() => {}) : z.undo ? Promise.reject(z.undo) : null),
-      settings: () => [{ id: "agents", name: "Agents may show things", on: true }, { id: "newer", name: "Version 0.8.0", on: null }],
-      news: () => z.holdNews ? new Promise(resolve => (z.releaseNews = () => resolve(z.news))) : z.news ?? { state: "current", ours: "0.8.0" },
+      settings: () => [{ id: "agents", name: "Agents may show things", on: true }, { id: "newer", name: "Version 0.8.0-beta.1", on: null }],
+      news: () => z.holdNews ? new Promise(resolve => (z.releaseNews = () => resolve(z.news))) : z.news ?? { state: "current", ours: "0.8.0-beta.1" },
       open_release: () => null,
+      start: () => ((z.missing = false), { state: "done", said: "" }),
       look: () => ({ shows: "calm", words: "Nothing is armed" }),
       preview: ({ wanted }: { wanted: { path: string; once: boolean; fault: { ms: number } } }) => {
         if (z.slow) return new Promise(() => {});
@@ -101,7 +102,7 @@ export async function open(page: Page, hosts: string[], flows: object[] = []) {
         },
       },
     });
-  }, { hosts, flows });
+  }, { hosts, flows, missing });
   await page.goto("/");
 }
 

@@ -22,8 +22,8 @@ test("without a better name the session keeps its own", () => {
 
 test("a row says what it is, or when it was last there, and always the session's name", () => {
   const look = (d: Partial<Place>, ended = false) => { const r = row("s", [{ ...at("s", "Jo’s phone"), ...d }], [{ name: "s", armed: 2, flows: 9 }], ended); return [r.icon, r.name, r.below, r.on, r.armed]; };
-  assert.deepEqual(look({}), ["droid", "Jo’s phone", "s · Native Android, ADB", true, 2]);
-  assert.deepEqual(look({ kind: "emulator", names: ["s"] }), ["emu", "s", "Android Emulator", true, 2]);
+  assert.deepEqual(look({}), ["droid", "Jo’s phone", "s · Android phone, ADB", true, 2]);
+  assert.deepEqual(look({ kind: "emulator", names: ["s"] }), ["emu", "s", "Android emulator", true, 2]);
   assert.deepEqual(look({ kind: "wireguard", names: ["jos-iPhone"] }).slice(0, 3), ["apple", "jos-iPhone", "s · Over Wi-Fi"]);
   assert.deepEqual(look({ kind: "simulator", on: false, seen_ms: 8 * 60_000 }).slice(2, 4), ["s · 8 min ago", false]);
   assert.equal(look({ on: false, seen_ms: 7_300_000 })[2], "s · 2 h ago");
@@ -74,7 +74,7 @@ test("a line that only zesty's count names is there all the same", () => {
 });
 
 test("what a change waits for is said by the phone's name, if one holds it up", () => {
-  assert.equal(waiting([at("a", "x")]), "zesty hasn’t answered yet.");
+  assert.equal(waiting([at("a", "x")]), "The proxy hasn’t answered yet.");
   const bad = (name: string): Place => ({ ...at(name, name), network: { line: "slow", id: 1 } });
-  assert.match(waiting([bad("a"), bad("b")]), /^zesty first finishes what a and b began while their lines were bad/);
+  assert.match(waiting([bad("a"), bad("b")]), /^The proxy first finishes what a and b began while their lines were bad/);
 });

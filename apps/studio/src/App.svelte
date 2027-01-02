@@ -102,39 +102,39 @@
 </script>
 
 <main>
-  {#snippet name()}<h1 aria-label="zesty Studio, beta"><Mark /><span>zesty Studio</span><small>beta</small></h1>{/snippet}
+  {#snippet name()}<h1 aria-label="Zesty, beta"><Mark /><span>Zesty</span><small>beta</small></h1>{/snippet}
   {#if !known}{@render name()}{/if}
   {#if daemon?.state === "missing"}
     <Begin address={daemon.address} begin={daemon.begin} hosts={[...new Set([...memory.before, ...memory.last])].sort()} refresh={check} {said} told={words => (said = words)} />
   {:else if !known || daemon?.state !== "connected"}
     <div class="card" role="status">
       {#if !daemon || daemon.state === "connected"}
-        <p>Looking for zesty…</p>
+        <p>Looking for the proxy…</p>
       {:else if daemon.state === "old"}
-        <h2>This zesty is too old for the app</h2>
+        <h2>The proxy is older than this app</h2>
         <p>Version {daemon.version} at <code>{daemon.address}</code> can’t show requests as they happen. The app needs <code>zesty-fault-proxy</code> 0.4.0 or newer.</p>
       {:else if daemon.state === "silent"}
-        <h2>zesty doesn’t answer</h2>
-        <p>Something listens at <code>{daemon.address}</code>, and gave no answer. This window goes on asking. If it stays so, zesty hangs, or another program has that port.</p>
+        <h2>The proxy doesn’t answer</h2>
+        <p>Something listens at <code>{daemon.address}</code>, and gave no answer. This window goes on asking. If it stays so, the proxy hangs, or another program has that port.</p>
       {:else if daemon.secret}
-        <h2>Another copy of zesty is running</h2>
+        <h2>Another copy of the proxy is running</h2>
         <p>The one at <code>{daemon.address}</code> has its own settings, and another test may be using it.</p>
         <p>To use it too, put its settings folder in <code>FAULT_PROXY_HOME</code>, then open this app or run <code>zesty-fault-proxy</code> from that terminal.</p>
       {:else}
-        <h2>Something else is using zesty’s address</h2>
-        <p>What answers at <code>{daemon.address}</code> doesn’t look like zesty. Another program may be using that port.</p>
+        <h2>Something else is using the proxy’s address</h2>
+        <p>What answers at <code>{daemon.address}</code> doesn’t look like the proxy. Another program may be using that port.</p>
       {/if}
     </div>
   {/if}
   {#if daemon?.state === "connected" && lost.length}
     <div class="strip gone" role="alert">
-      <p><strong>zesty was started again and doesn’t read {and(lost)} any more, so a write there may reach the real API.</strong></p>
+      <p><strong>The proxy was started again and doesn’t read {and(lost)} any more, so a write there may reach the real API.</strong></p>
       <button class="main" onclick={() => void readAgain()}>Read {lost.length > 1 ? "them" : "it"} again</button>
       <button onclick={() => (memory = { ...memory, before: [] })}>Leave it</button>
     </div>
   {/if}
   {#if daemon?.state === "connected" && daemon.version !== daemon.app_version}
-    <p class="strip" role="status">zesty {daemon.version} is running; this app brings {daemon.app_version}. Install matching versions, then restart zesty.</p>
+    <p class="strip" role="status">The proxy {daemon.version} is running; this app brings {daemon.app_version}. Install matching versions, then restart the proxy.</p>
   {/if}
   {#if daemon?.state === "connected" && said}
     <div class="strip" role="status">

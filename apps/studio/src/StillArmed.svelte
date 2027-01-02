@@ -19,7 +19,7 @@
 
 <dialog bind:this={dialog} aria-labelledby="still-armed">
   <h2 id="still-armed">Still armed from last time</h2>
-  <p>zesty Studio couldn’t ask when it ended, so it left {it} on.</p>
+  <p>Zesty couldn’t ask when it ended, so it left {it} on.</p>
   {#each left as { id, session, says, why } (id)}
     <p>{says} In the session {session}.{#if whys.length > 1}<br /><strong>{why}</strong>{/if}</p>
   {/each}

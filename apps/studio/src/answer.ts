@@ -76,7 +76,7 @@ export function refusal(n: NotChanged): string {
     case "held": return `Another change is waiting for this request: ${n.by}. Someone else may have made it. It has to be used or undone first.`;
     case "hidden": return `zesty would have to send hidden values as if they were real. Type a value for ${some(n.places)}, or leave that part as it was.`;
     case "rows": return "Rows with hidden values can’t be moved or copied: each would show another one’s. Change one row at a time.";
-    case "refused": return "zesty refused this, so nothing was armed.";
+    case "refused": return "The proxy refused this, so nothing was armed.";
     case "busy": return BUSY;
     case "unsure": return MAYBE;
   }

@@ -37,7 +37,7 @@ expires, so looking keeps no other session alive.
 what will happen, to which requests, and whether the real API is called, which matters most for a write. Parts of the path that look like
 ids become `{id}`, and the path can be changed. It happens once, or every time until you undo it.
 
-- It arms an ordinary rule, ahead of the others, with an id that starts with `studio-`. Rows it handled are marked "yours", and those another window or an earlier opening armed "Studio".
+- It arms an ordinary rule, ahead of the others, with an id that starts with `studio-`. Rows it handled are marked "yours", and those another window or an earlier opening armed "the app".
 - Before arming, the daemon says what its rules do with that request now ([dry run](../spec/02-control-api.md#dry-run-of-a-flow)), so the sheet can say
   what the request after that will get. A slow answer isn't offered for a write that the session blocks: there is no real answer to slow.
 - A request that changes something is never failed or cut off just once: that goes on until undone. A browser sends it again by itself when its
@@ -110,6 +110,8 @@ To know its own faults from anyone else's, each open copy keeps a private list o
 `~/Library/Application Support/dev.zesty.studio/armed`, and holds a lock on it. A list that is locked belongs to a copy that is still open, and
 is left alone. A list is deleted once its faults are undone.
 
+The product name is Zesty, but the app identifier stays `dev.zesty.studio`; existing settings and the journal remain under `~/Library/Application Support/dev.zesty.studio`.
+
 The page can ask for these three faults, a cut WebSocket and one changed answer only. It can't send a rule of its own, or undo one that its copy of the app didn't arm. It can arm them for any host and path of any
 session, not only for the request on screen: that would take hostile code in the page, and nothing in the app loads any.
 
@@ -119,12 +121,12 @@ To build and open it on a Mac with macOS 14 or later, Rust, CMake and Node 24:
 cd apps/studio
 npm ci --ignore-scripts
 npm run app
-open "src-tauri/target/release/bundle/macos/zesty Studio.app"
+open "src-tauri/target/release/bundle/macos/Zesty.app"
 ```
 
 ## Purpose
 
-zesty Studio is a window on the zesty-fault-proxy daemon. It helps a person break one request on purpose, see that the fault was really
+Zesty is a window on the zesty-fault-proxy daemon. It helps a person break one request on purpose, see that the fault was really
 served, and prove that the app under test recovered. It has two targets:
 
 - the first served fault within 2 minutes of opening the app;
@@ -403,7 +405,7 @@ starts a Chrome of its own that has the proxy and takes the certificate.
 
 "4 armed" at the top (it is there while the session has any rule, used-up ones too) opens a list of every rule in the session, whoever armed it: one plain sentence, the same that `fail`, the MCP server and `rules armed` say, who armed it, how
 often it was used, and which request used it last. Rules that do nothing any more, used up or out of time, stand below. **Undo** works at once for a rule of this window. It asks first, and says why, for one from a rules file or from somebody
-else, and for any rule that keeps a write from the real API, with the daemon's own reason (`if_undone`). The Undo that stands there right after arming asks the same way for such a rule, and for one that couldn't be looked at. Quitting, which undoes its own, says it too. A used-up rule of the app's own is taken away by itself, but not one that still keeps writes in: that one stays until the app is quit, or until **Undo the used-up ones** is pressed ("Undo yours", if others have some too): one question for all, and not for one whose request still waits. It takes in what the app's list has from an earlier start. **When the app can't ask,** as it is quit from the Dock, by logging out or by a crash, such a rule, or one it couldn't look at, stays armed and the next start asks about it; until then `rules armed` shows it, armed by zesty Studio. The others are undone; after a crash the next start shows them, with Undo. It undoes only the arming that was on screen. Who armed a rule is what a program calls itself: a label, no proof.
+else, and for any rule that keeps a write from the real API, with the daemon's own reason (`if_undone`). The Undo that stands there right after arming asks the same way for such a rule, and for one that couldn't be looked at. Quitting, which undoes its own, says it too. A used-up rule of the app's own is taken away by itself, but not one that still keeps writes in: that one stays until the app is quit, or until **Undo the used-up ones** is pressed ("Undo yours", if others have some too): one question for all, and not for one whose request still waits. It takes in what the app's list has from an earlier start. **When the app can't ask,** as it is quit from the Dock, by logging out or by a crash, such a rule, or one it couldn't look at, stays armed and the next start asks about it; until then `rules armed` shows it, armed by the app. The others are undone; after a crash the next start shows them, with Undo. It undoes only the arming that was on screen. Who armed a rule is what a program calls itself: a label, no proof.
 
 A request that has no answer yet stands above the list, with how long it has waited and the rule that holds it.
 

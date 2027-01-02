@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][string]$App, [Parameter(Mandatory)][string]$Zesty)
 $ErrorActionPreference = 'Stop'
 $data = "$env:APPDATA\dev.zesty.studio"
 if (Test-Path $data) { throw "$data is there: this is not a place to try it" }
-if (Get-Process zesty-studio -ErrorAction SilentlyContinue) { throw 'zesty Studio runs already' }
+if (Get-Process zesty-studio -ErrorAction SilentlyContinue) { throw 'Zesty runs already' }
 
 Add-Type @'
 using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
@@ -96,7 +96,7 @@ function Arm-Own {
 }
 function Send-Quit($app) {
   $window = [Win]::Of($app.Id, 'Tauri Window')
-  [void][Win]::PostMessage($window, 0x111, [IntPtr][int64][Win]::Item($window, 'Quit zesty Studio'), [IntPtr]::Zero)
+  [void][Win]::PostMessage($window, 0x111, [IntPtr][int64][Win]::Item($window, 'Quit Zesty'), [IntPtr]::Zero)
 }
 function Answer([string]$button) {
   $pressed = { (In-Page "(() => { const b = [...document.querySelectorAll('dialog[open] button')].find((b) => b.textContent.trim().startsWith('$button') && !b.disabled); b?.click(); return !!b })()") -eq 'true' }

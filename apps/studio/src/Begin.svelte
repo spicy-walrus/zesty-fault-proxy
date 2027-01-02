@@ -38,7 +38,7 @@
   {:else}
     <p><code>zesty-fault-proxy</code> isn’t installed, or not where this app looks. Install it in a terminal: <code>brew install spicy-walrus/tap/zesty-fault-proxy</code></p>
   {/if}
-  {#if begin.another}<p>Another zesty runs at <code>{begin.another}</code>. <button disabled={busy} onclick={() => void useOther()}>Use that one</button></p>{/if}
+  {#if begin.another}<p>Another proxy runs at <code>{begin.another}</code>. <button disabled={busy} onclick={() => void useOther()}>Use that one</button></p>{/if}
   {#if news || said}<p role="alert" class="news">{news || said}</p>{/if}
 </div>
 

@@ -149,7 +149,7 @@
           class="row" role="row" id="flow-{flow.id}" tabindex="-1" aria-rowindex={start + i + 2} aria-selected={flow.id === selected?.id}
           onclick={() => { select(flow, true); grid.focus(); }}>
           {#if when}<span role="gridcell" class="when">{started ? clock(started, flow.at_ms) : "—"}</span>{/if}
-          <span role="gridcell" class="outcome"><Outcome name={flow.outcome} times={tries(flow)} pop={flow.id === pop} />{#if flow.network}<b class="tag" title="The phone’s line was bad on purpose meanwhile">{mark(flow.network)}</b>{/if}{#if fromStudio(flow.rule)}<b class={{ tag: true, yours: mine.has(flow.rule!) }} title={mine.has(flow.rule!) ? "Armed in this window" : "Armed in zesty Studio, not in this window"}>{mine.has(flow.rule!) ? "yours" : "Studio"}</b>{/if}</span>
+          <span role="gridcell" class="outcome"><Outcome name={flow.outcome} times={tries(flow)} pop={flow.id === pop} />{#if flow.network}<b class="tag" title="The phone’s line was bad on purpose meanwhile">{mark(flow.network)}</b>{/if}{#if fromStudio(flow.rule)}<b class={{ tag: true, yours: mine.has(flow.rule!) }} title={mine.has(flow.rule!) ? "Armed in this window" : "Armed by the app, not in this window"}>{mine.has(flow.rule!) ? "yours" : "the app"}</b>{/if}</span>
           <span role="gridcell" title={isSocket(flow) ? "A WebSocket" : undefined}>{isSocket(flow) ? "WS" : (flow.method ?? "—")}</span>
           {#if hosts}<span role="gridcell" title={host(flow)}>{host(flow)}</span>{/if}
           <span role="gridcell" title={flow.path}>{flow.path ? middle(flow.path, room) : "—"}</span>

@@ -1,4 +1,4 @@
-name: Studio trial
+name: Zesty trial
 on:
   workflow_dispatch:
   workflow_call:
@@ -42,17 +42,19 @@ jobs:
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
           npx tauri build --ci --bundles app --config "{\"version\":\"$v\",\"bundle\":{\"resources\":{\"resources/zesty-fault-proxy\":\"zesty-fault-proxy\",\"resources/libraries.txt\":\"libraries.txt\"}}}" -- --locked
           mkdir -p "$RUNNER_TEMP/package"
-          bundle="src-tauri/target/release/bundle/macos/zesty Studio.app"
+          bundle="src-tauri/target/release/bundle/macos/Zesty.app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$bundle/Contents/Info.plist" | grep -Fx 'Zesty'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist" | grep -Fx 'dev.zesty.studio'
           codesign --verify --strict --deep "$bundle"
           codesign -dv --verbose=4 "$bundle" > "$RUNNER_TEMP/signature.txt" 2>&1
           cat "$RUNNER_TEMP/signature.txt"
           grep -Fx 'Identifier=dev.zesty.studio' "$RUNNER_TEMP/signature.txt"
           grep -Fx 'Signature=adhoc' "$RUNNER_TEMP/signature.txt"
           if grep -q 'linker-signed' "$RUNNER_TEMP/signature.txt"; then echo '::error::the app bundle only has the linker signature'; exit 1; fi
-          ditto -c -k --keepParent "$bundle" "$RUNNER_TEMP/package/zesty-studio-macos.zip"
+          ditto -c -k --keepParent "$bundle" "$RUNNER_TEMP/package/Zesty-macos.zip"
           mkdir -p "$RUNNER_TEMP/unpacked"
-          ditto -x -k "$RUNNER_TEMP/package/zesty-studio-macos.zip" "$RUNNER_TEMP/unpacked"
-          checked="$RUNNER_TEMP/unpacked/zesty Studio.app"
+          ditto -x -k "$RUNNER_TEMP/package/Zesty-macos.zip" "$RUNNER_TEMP/unpacked"
+          checked="$RUNNER_TEMP/unpacked/Zesty.app"
           codesign --verify --strict --deep "$checked"
           codesign -dv --verbose=4 "$checked" > "$RUNNER_TEMP/unpacked-signature.txt" 2>&1
           grep -Fx 'Identifier=dev.zesty.studio' "$RUNNER_TEMP/unpacked-signature.txt"
@@ -78,7 +80,7 @@ jobs:
           grep -q 'Adhoc Signed App' "$RUNNER_TEMP/syspolicy.txt"
           grep -q 'Notary Ticket Missing' "$RUNNER_TEMP/syspolicy.txt"
           if grep -Eiq 'Codesign Error|code has no resources|does not fully cover|invalid signature|damaged' "$RUNNER_TEMP/syspolicy.txt"; then echo '::error::the app has an invalid or incomplete signature'; exit 1; fi
-          echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/zesty-studio-macos.zip")"
+          echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/Zesty-macos.zip")"
         id: package-macos
         working-directory: apps/studio
       - if: runner.os == 'Windows'
@@ -93,11 +95,12 @@ jobs:
           $app = Join-Path $install 'zesty-studio.exe'
           $cli = Join-Path $install 'zesty-fault-proxy.exe'
           $notices = Join-Path $install 'libraries.txt'
-          if ((Get-Item $app).VersionInfo.ProductVersion -notlike "$v*") { throw 'Studio package version mismatch' }
+          if ((Get-Item $app).VersionInfo.ProductVersion -notlike "$v*") { throw 'Zesty package version mismatch' }
+          if ((Get-Item $app).VersionInfo.ProductName -ne 'Zesty') { throw 'Windows app metadata does not say Zesty' }
           node smoke.mjs $app $cli $notices $v
           $packageDir = Join-Path $env:RUNNER_TEMP 'package'
           New-Item -ItemType Directory -Force $packageDir | Out-Null
-          $package = Join-Path $packageDir 'zesty-studio-windows.exe'
+          $package = Join-Path $packageDir 'Zesty-windows.exe'
           Copy-Item $installer.FullName $package
           Write-Output "package bytes: $((Get-Item $package).Length)"
         id: package-windows
@@ -106,17 +109,29 @@ jobs:
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -1)
           deb=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
+          dpkg-deb -c "$deb"
+          deb_version=${v/-beta/~beta}
           mkdir -p "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/package"
+          dpkg-deb -R "$deb" "$RUNNER_TEMP/pkg"
+          sed -i "s/^Version: .*/Version: $deb_version/" "$RUNNER_TEMP/pkg/DEBIAN/control"
+          dpkg-deb -b "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/package/Zesty-linux.deb"
+          deb="$RUNNER_TEMP/package/Zesty-linux.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$deb_version"
+          dpkg --compare-versions 0.8.0~beta.1 lt 0.8.0
+          dpkg --compare-versions 0.8.0-beta.1 gt 0.8.0
+          rm -rf "$RUNNER_TEMP/pkg"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
-          test "$(dpkg-deb -f "$deb" Version)" = "$v"
           cli="$RUNNER_TEMP/pkg/usr/bin/zesty-fault-proxy"
-          notices="$RUNNER_TEMP/pkg/usr/share/doc/zesty-studio/libraries.txt"
+          notices="$RUNNER_TEMP/pkg/usr/share/doc/zesty/libraries.txt"
           app="$RUNNER_TEMP/pkg/usr/bin/zesty-studio"
           "$cli" --version | grep -Fx "zesty-fault-proxy $v"
           test -s "$notices"
+          desktop=$(find "$RUNNER_TEMP/pkg/usr/share/applications" -maxdepth 1 -name '*.desktop' -print -quit)
+          test -n "$desktop"
+          grep -Fx 'Name=Zesty' "$desktop"
           node smoke.mjs "$app" "$cli" "$notices" "$v"
-          cp "$deb" "$RUNNER_TEMP/package/zesty-studio-linux.deb"
-          echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/zesty-studio-linux.deb")"
+          test "$(dpkg-deb -f "$deb" Package)" = zesty
+          echo "package bytes: $(wc -c < "$RUNNER_TEMP/package/Zesty-linux.deb")"
         id: package-linux
         working-directory: apps/studio
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -133,7 +133,7 @@
   let news = $state("");
   // This session allows some writes: then a host doesn't end the question.
   let grants = $state(false);
-  const UNREAD: Record<Problem, string> = { ended: "This session has ended.", refused: "zesty doesn’t take that address.", busy: BUSY, unsure: "zesty didn’t answer. Ask it once more with the button." };
+  const UNREAD: Record<Problem, string> = { ended: "This session has ended.", refused: "The proxy doesn’t take that address.", busy: BUSY, unsure: "The proxy didn’t answer. Ask it once more with the button." };
 
   /** Have zesty read `host` in this session, or stop. `rev`: the person said yes to what may come of it, with the hosts as they were then. Whether it was done. */
   async function readHost(host: string, stop: boolean, rev: number | null): Promise<boolean> {
@@ -327,7 +327,7 @@
   /** Whether agents may do `id` from now on. Letting them is asked first. */
   async function letAgents(id: Agents["id"], on: boolean, said = false) {
     if (on && !said) return askUndo.ask(MAY[id].ask, [], () => void letAgents(id, true, true), MAY[id].words);
-    unkept = await invoke<string>("let_agents", { id, on }).catch(() => "zesty didn’t answer, so it may or may not have changed. Look here again in a moment.");
+    unkept = await invoke<string>("let_agents", { id, on }).catch(() => "The proxy didn’t answer, so it may or may not have changed. Look here again in a moment.");
     refresh();
   }
 
@@ -543,7 +543,7 @@
     } catch (why) {
       if (why === "unsure" || (why as NotChanged)?.why === "unsure") return MAYBE;
       if (why === "busy" || (why as NotChanged)?.why === "busy") return BUSY;
-      return why === "ended" ? "This session has ended, so nothing can be armed in it." : "zesty didn’t arm it again. Pick the request and set it up anew.";
+      return why === "ended" ? "This session has ended, so nothing can be armed in it." : "The proxy didn’t arm it again. Pick the request and set it up anew.";
     }
   }
 
@@ -616,7 +616,7 @@
 {/each}
 {#if lost.length}
   <div class="strip gone" role="alert">
-    <p><strong>zesty doesn’t read {and(lost)} any more, so a write there may reach the real API.</strong> It was started again, or somebody took {lost.length > 1 ? "them" : "it"} away.</p>
+    <p><strong>The proxy doesn’t read {and(lost)} any more, so a write there may reach the real API.</strong> It was started again, or somebody took {lost.length > 1 ? "them" : "it"} away.</p>
     <button class="main" onclick={() => void readAgain()}>Read {lost.length > 1 ? "them" : "it"} again</button>
     <button onclick={() => wasIn.set(session, was.filter(h => !lost.includes(h)))}>Leave it</button>
   </div>
@@ -646,7 +646,7 @@
 
 {#if along.length}
   <div class="strip" role="status">
-    <p>zesty reads {and(along)} as well now, because a rule names {along.length > 1 ? "them" : "it"}. {along.length > 1 ? "They stay" : "It stays"} when the rule is undone, until you stop {along.length > 1 ? "them" : "it"} under “Connect a device”.</p>
+    <p>The proxy reads {and(along)} as well now, because a rule names {along.length > 1 ? "them" : "it"}. {along.length > 1 ? "They stay" : "It stays"} when the rule is undone, until you stop {along.length > 1 ? "them" : "it"} under “Connect a device”.</p>
     <button onclick={() => (came = [])}>All right</button>
   </div>
 {/if}
@@ -714,7 +714,7 @@
   {/if}
   {#if rows.length && !read.length && !panel}
     <div class="empty">
-      <p>zesty has read nothing yet: {[passed.length && `${plural(passed.length, "connection")} passed by unread`, rows.length > passed.length && `${plural(rows.length - passed.length, "connection")} refused`].filter(Boolean).join(", ")}.{!canRead ? " It reads only the hosts that this session’s targets or rules name." : passed.length ? " What an app changed where it passed by really happened." : ""}</p>
+      <p>The proxy has read nothing yet: {[passed.length && `${plural(passed.length, "connection")} passed by unread`, rows.length > passed.length && `${plural(rows.length - passed.length, "connection")} refused`].filter(Boolean).join(", ")}.{!canRead ? " It reads only the hosts that this session’s targets or rules name." : passed.length ? " What an app changed where it passed by really happened." : ""}</p>
       {#if canRead}
         {#if missed.length}
           <h2>Which of these does your app talk to?</h2>
@@ -723,7 +723,7 @@
               <li><code>{name}</code><small>{plural(times, "connection")}{refused ? ", refused" : ""}</small><button onclick={() => void readHost(name, false, null)} aria-label="Read {name}">Read it</button></li>
             {/each}
           </ul>
-          <p>Pick only your own API: another service may refuse to work while zesty reads it.</p>
+          <p>Pick only your own API: another service may refuse to work while the proxy reads it.</p>
         {/if}
         {#if news}<p role="alert">{news}</p>{/if}
         {#if targets.length && !news}<p role="status"><strong>{readsNow(targets)}</strong> Do the same in your app again, and the request shows up here.</p>{/if}

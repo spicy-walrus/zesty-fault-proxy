@@ -79,7 +79,7 @@ read is a 500 with the reason, never an empty list. The list holds serials, name
 
 Each phone added gets a second secret of its own, in its QR code and `.conf` file (`PresharedKey`, which the WireGuard apps read). WireGuard mixes it into its exchange, so a recording of the tunnel stays shut even if X25519 is broken one day, as long as the key has not leaked: whoever saw the code or the file has it. It is not a post-quantum key exchange, it does nothing for what zesty sends on to your servers, and a phone added before has none until it is added anew.
 
-## Showing something in zesty Studio
+## Showing something in Zesty
 
 An agent beside a person can bring a session, one request or a search up in the app's window. It can't arm, undo, close or write anything there.
 
@@ -105,7 +105,7 @@ still waits, a session with all that is in it, its counts and flows (`reset`), a
 command for the person. `DELETE .../rules` undoes what agents armed, and lists the others in `stay`. Adding is free, in a person's session too, and in front of a
 person's rule: that rule then says so, "Unless fail-3 (an agent's) takes it first".
 
-- No mark counts as a person's: the command line, npm, a rules file, zesty Studio.
+- No mark counts as a person's: the command line, npm, a rules file, Zesty.
 - A route that `agent=1` isn't meant for refuses it (400), such as the targets and what agents may do.
 - **It is what a caller says of itself, not a lock.** It stops a slip, not an agent that wants to: one with a terminal is "the command line".
 

@@ -1,6 +1,6 @@
 {
   "name": "zesty-studio",
-  "version": "0.7.3",
+  "version": "0.8.0-beta.1",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "type": "module",

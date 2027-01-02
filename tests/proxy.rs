@@ -2051,7 +2051,7 @@ async fn an_agent_changes_and_ends_only_what_agents_made() {
     ] {
         let no = agent.call(tool, args).await.expect_err(tool);
         assert!(no.contains("isn't an agent's") && no.contains(command), "{tool}: {no}");
-        assert_eq!(no.contains("Undo in zesty Studio"), command == "disarm mine`", "the app undoes rules, and nothing else of these: {no}");
+        assert_eq!(no.contains("Undo in Zesty"), command == "disarm mine`", "the app undoes rules, and nothing else of these: {no}");
         assert_eq!(state().await, before, "{tool}");
     }
     let off = agent.call("capture_set", json!({"on": false})).await.unwrap();

@@ -23,13 +23,13 @@ export interface Check {
 export type Problem = "ended" | "refused" | "busy" | "unsure";
 
 /** Arming got no answer. The rule can't be told from another with its id, so it isn't this window's. */
-export const MAYBE = "zesty didn’t answer, so this may be armed or not. Look under “armed” at the top before you try again: it stands there as armed in zesty Studio, and you can undo it.";
+export const MAYBE = "The proxy didn’t answer, so this may be armed or not. Look under “armed” at the top before you try again: it stands there as armed by the app, and you can undo it.";
 
 /** zesty changed nothing, and it wasn't about what was asked for. */
 export const BUSY = "Nothing was changed: a phone whose line is bad on purpose still has something under way. Try again in a moment, or end that line first.";
 
 /** Why an undo did nothing. */
-export const notUndone = (why: Problem) => (why === "busy" ? BUSY : "zesty didn’t answer, so this may still be armed. Try again.");
+export const notUndone = (why: Problem) => (why === "busy" ? BUSY : "The proxy didn’t answer, so this may still be armed. Try again.");
 
 /** A fault this copy of the app armed (`Entry` in journal.rs), and what was last heard of it. */
 export interface Armed {
@@ -159,7 +159,7 @@ export function skipped(flow: Flow): string | undefined {
   const at = /(?:expects at|pointer) (\/\S*)/.exec(flow.reason ?? "")?.[1];
   if (!at) return `In zesty’s words: ${flow.reason ?? "no reason given"}`;
   const place = at.split("/").slice(1).map(step => (/^\d+$/.test(step) ? String(Number(step) + 1) : step.replaceAll("~1", "/").replaceAll("~0", "~"))).join(" › ");
-  return `It isn’t like the one you edited any more, at ${place}, so zesty couldn’t tell where your change belongs.`;
+  return `It isn’t like the one you edited any more, at ${place}, so the proxy couldn’t tell where your change belongs.`;
 }
 
 /** `next`, still knowing the served request once the daemon has dropped it. A rule with no hits was reset: it starts again. */
@@ -201,7 +201,7 @@ export function standing(a: Armed): Standing {
       : `Armed: ${plan(a, short(w.path))}.`;
   const why = check?.served && skipped(check.served);
   if (why) return { live, text, but: why };
-  if (problem) return { live, text, but: "zesty doesn’t answer now, so this may be out of date." };
+  if (problem) return { live, text, but: "The proxy doesn’t answer now, so this may be out of date." };
   if (!live || !check?.explained) return { live, text };
 
   const { decrypted, result, rules } = check.explained;

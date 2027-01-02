@@ -131,7 +131,7 @@ pub struct Shared {
     pub simulator: crate::simulator::Route,
     /// What each device's traffic has shown.
     pub devices: crate::devices::Seen,
-    /// What agents show in zesty Studio.
+    /// What agents show in Zesty.
     pub show: crate::show::Shown,
     /// The bad lines that are on.
     pub lines: crate::network::Lines,

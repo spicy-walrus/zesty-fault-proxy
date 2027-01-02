@@ -133,9 +133,9 @@
 <div bind:this={sheet} id="zesty-now" popover="auto" role="dialog" aria-label="zesty now" ontoggle={toggled} style:left="{at[0]}px" style:top="{at[1]}px" style:max-height="calc(100vh - {at[1]! + 12}px)">
   <div class="line">
     <div>
-      <strong>{alive ? (now.look === "open" ? "zesty runs, open to the network" : "zesty runs") : "zesty doesn’t answer as it should"}</strong>
+      <strong>{alive ? (now.look === "open" ? "The proxy runs, open to the network" : "The proxy runs") : "The proxy doesn’t answer as it should"}</strong>
       {#if now.look === "unknown" && now.who}<p class="danger">{now.who}</p>{/if}
-      {#if alive}<p class="quiet">{saysHosts(counts) ? readsLine(reads(counts)) : "zesty didn’t say what it reads"}</p>{/if}
+      {#if alive}<p class="quiet">{saysHosts(counts) ? readsLine(reads(counts)) : "The proxy didn’t say what it reads"}</p>{/if}
       {#if alive && ways.upstream}<p class="quiet">Goes on through {ways.upstream}</p>{/if}
     </div>
     {#if alive}<button class={{ copied }} onclick={() => void copy()}><Icon name={copied ? "check" : "copy"} />{copied ? "Copied" : forThisMac(ways.proxy)}</button>{/if}
@@ -147,20 +147,20 @@
       <section aria-label="Let through on purpose">
         {#if through.length}<strong>Let through on purpose</strong>{/if}
         {#each through as l (l.key)}<p>{l.says}</p>{/each}
-        {#if through.length}<p class="quiet">A rule that answers such a request comes first. Hosts that zesty doesn’t read pass as well.</p>{/if}
-        {#if cannotSay(counts)}<p class="quiet">zesty didn’t say which writes its sessions let through. One before 0.6 can’t.</p>{/if}
+        {#if through.length}<p class="quiet">A rule that answers such a request comes first. Hosts that the proxy doesn’t read pass as well.</p>{/if}
+        {#if cannotSay(counts)}<p class="quiet">The proxy didn’t say which writes its sessions let through. One before 0.6 can’t.</p>{/if}
       </section>
     {/if}
     <section aria-label="What is armed">
       {#if !counts.length}
-        <p role="alert">zesty didn’t say what is armed.</p>
+        <p role="alert">The proxy didn’t say what is armed.</p>
       {:else if !counts.some(c => c.armed)}
         <p class="quiet">Nothing is armed{lines.length ? `, but the line of ${and(lines.map(l => l.name))} is bad on purpose. It can be ended at the top of the window` : ""}.</p>
       {:else if !armed}
         <p class="quiet">Asking zesty…</p>
       {:else}
         {#each armed as { session: name, rules } (name)}
-          {#if !rules}<p role="alert">zesty didn’t say what is armed in {name}.</p>{/if}
+          {#if !rules}<p role="alert">The proxy didn’t say what is armed in {name}.</p>{/if}
           {#each rules ?? [] as rule (rule.arm)}
             <div class="line"><p>{rule.says ?? `The rule ${rule.id}.`} <span class="quiet">{[armed.length > 1 || name !== session ? `in ${name}` : "", rule.by ? `by ${rule.by}` : ""].filter(Boolean).join(", ")}</span></p><button onclick={() => onundo(name, rule)}><Icon name="undo" />Undo</button></div>
           {/each}
@@ -195,7 +195,7 @@
       {#if found === null}<p>The check gave no answer.</p>{:else if found?.length === 0}<p>The check found nothing wrong.</p>{/if}
       {#each found ?? [] as f, i (i)}<p class="found"><strong>{f.problem}</strong>{#if f.fix}<br />{f.fix}{/if}</p>{/each}
     </div>
-    <p class="quiet small">zesty {version} at {address}</p>
+    <p class="quiet small">Proxy {version} at {address}</p>
   </section>
 </div>
 

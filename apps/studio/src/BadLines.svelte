@@ -53,12 +53,12 @@
 {#each lines as line (line.session)}
   <div class="strip">
     {#if alive}
-      <p><strong role="status">{line.what}</strong>{#if line.on?.left_secs !== undefined && line.on.line !== "ending"}{" "}{lasts(left(line.on.left_secs))} left.{/if} {line.more}{#if line.on && stuck?.id === line.on.id}{" "}<strong role="alert">{stuck.why === "refused" ? "zesty refused to end it." : "zesty didn’t answer, so it may or may not be off. Look again in a moment."}</strong>{/if}</p>
+      <p><strong role="status">{line.what}</strong>{#if line.on?.left_secs !== undefined && line.on.line !== "ending"}{" "}{lasts(left(line.on.left_secs))} left.{/if} {line.more}{#if line.on && stuck?.id === line.on.id}{" "}<strong role="alert">{stuck.why === "refused" ? "The proxy refused to end it." : "The proxy didn’t answer, so it may or may not be off. Look again in a moment."}</strong>{/if}</p>
       {#if line.on && line.on.line !== "ending"}
         <button disabled={ending.includes(line.on.id)} onclick={() => void end(line.session, line.on!.id)} aria-label="End {line.name}’s bad line">{ending.includes(line.on.id) ? "Ending…" : "End it"}</button>
       {/if}
     {:else}
-      <p><strong role="status">{line.name}’s line was bad on purpose.</strong> zesty doesn’t answer now, so it isn’t known how it is.</p>
+      <p><strong role="status">{line.name}’s line was bad on purpose.</strong> The proxy doesn’t answer now, so it isn’t known how it is.</p>
     {/if}
   </div>
 {/each}

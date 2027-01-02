@@ -17,8 +17,8 @@ export interface Earlier {
 /** Said where the daemon has no sentence of its own. What the app doesn't know, it doesn't undo unasked. */
 const MAY = "Undone, a write may reach the real API.";
 /** Why no more is known. */
-export const SILENT = "zesty didn’t answer in time, so this app can’t tell more.";
-export const OLDER = "This zesty is older than the app and can’t say more.";
+export const SILENT = "The proxy didn’t answer in time, so this app can’t tell more.";
+export const OLDER = "The proxy is older than the app and can’t say more.";
 
 /** Whether this window armed `rule` of `session`. Another session can have the same id, and so can another arming. */
 export const isOwn = (own: Pick<Armed, "session" | "id" | "arm">[], session: string, rule: Pick<Rule, "id" | "arm">) =>
@@ -37,7 +37,7 @@ export function who(rule: Rule, mine: boolean): string {
   if (mine) return "Armed by you, in this window";
   if (!rule.by) return "It isn’t known who armed it";
   if (rule.by === FILE) return "From a rules file";
-  return `Armed ${rule.by === "command line" ? "on the command line" : rule.by === "zesty Studio" ? "in zesty Studio, not in this window" : `by ${rule.by}`}`;
+  return `Armed ${rule.by === "command line" ? "on the command line" : rule.by === "Zesty" ? "by the app, not in this window" : `by ${rule.by}`}`;
 }
 
 export const used = (rule: Rule) => (rule.hits === 0 ? "not used yet" : rule.hits === 1 ? "used once" : `used ${rule.hits.toLocaleString("en")} times`);
