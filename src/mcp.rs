@@ -64,6 +64,8 @@ pub struct Network {
     pub line: Option<Line>,
     /// For `slow`: 1 to 600, 60 without it.
     pub for_secs: Option<u64>,
+    /// For `slow`: lose this many packets in a hundred each way, 1 to 10. Without it none are lost.
+    pub loss: Option<u8>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -943,18 +945,28 @@ impl FaultProxyMcp {
                 }
                 return Ok(result);
             }
-            Some(Line::Slow) => ("slow", format!("slow --for {}", p.for_secs.unwrap_or(AGENT_SECS))),
+            Some(Line::Slow) => ("slow", format!("slow --for {}{}", p.for_secs.unwrap_or(AGENT_SECS), p.loss.map_or_else(String::new, |n| format!(" --loss {n}")))),
             Some(Line::Lift) => ("lift", "lift".into()),
         };
         if p.for_secs.is_some() && kind == "lift" {
             return Err(McpError::invalid_params("a lift lasts 10 seconds: leave `for_secs` out", None));
+        }
+        if p.loss.is_some() && kind == "lift" {
+            return Err(McpError::invalid_params("a lift loses nothing: leave `loss` out", None));
         }
         let Some(made) = self.mine().sessions.get(&here).cloned() else {
             return refused(format!("nothing was changed: session {here} isn't one that you made, and what others use is theirs. Make one for the phone that you test with: session_create with `wireguard_peer`"));
         };
         let query = crate::client::query(&[("if_safe", self.if_safe(false).await?), ("instance", Some(made))]);
         let for_secs = (kind == "slow").then(|| p.for_secs.unwrap_or(AGENT_SECS));
-        let mut result = answered(self.api("POST", &format!("{path}?{query}"), Some(json!({"line": kind, "for_secs": for_secs}).to_string())).await?)?;
+        let mut result = answered(self.api("POST", &format!("{path}?{query}"), Some({
+            let mut switch = json!({"line": kind, "for_secs": for_secs});
+            // Left out when not asked for: a daemon that knows no loss then still takes it.
+            if let Some(loss) = p.loss {
+                switch["loss"] = json!(loss);
+            }
+            switch.to_string()
+        })).await?)?;
         let Some(v) = &mut result.structured_content else { return Ok(result) };
         if result.is_error == Some(true) {
             // zesty decides, and what no permission would mend it has refused before these two.

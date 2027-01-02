@@ -1,6 +1,6 @@
 //! A phone's line that is bad on purpose, over WireGuard. Every phone has one, and it is off: then nothing here holds or
-//! changes anything. It neither loses packets nor mixes them up: the TCP library is weak there, and a tester would see that
-//! instead of their app.
+//! changes anything. It mixes no packets up. It loses some only when asked to: how well the TCP library resends decides what an
+//! app sees then, and that is said with it.
 //!
 //! Two places make it. In the tunnel each packet waits (`Line::pass`), DNS and a connection's first ones too. Before the TCP
 //! library, all connections of the phone share one narrow place each way (`Narrowed`), so that nothing piles up inside it.
@@ -71,6 +71,8 @@ pub struct Line {
     begun: Arc<Begun>,
     /// From when the line goes on until all that was begun is judged: what the phone sends is noted.
     noting: AtomicBool,
+    /// How many packets in a hundred are lost while it is slow, and the state of the generator that picks them.
+    loss: Mutex<(u8, u64)>,
 }
 
 /// The packets that wait, the oldest first.
@@ -96,11 +98,33 @@ struct Narrow {
 impl Default for Line {
     fn default() -> Self {
         let narrow = Narrow { free: Default::default(), places: Arc::new(Semaphore::new(PLACES)) };
-        Self { state: watch::Sender::default(), down: Arc::default(), up: Arc::default(), narrow: Arc::new(narrow), begun: Arc::default(), noting: AtomicBool::new(false) }
+        Self { state: watch::Sender::default(), down: Arc::default(), up: Arc::default(), narrow: Arc::new(narrow), begun: Arc::default(), noting: AtomicBool::new(false), loss: Mutex::default() }
     }
 }
 
 impl Line {
+    /// From now on `percent` of the packets are lost while the line is slow, picked by a generator that `seed` fixes.
+    pub fn set_loss(&self, percent: u8, seed: u64) {
+        *lock(&self.loss) = (percent, seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    }
+
+    #[cfg(test)]
+    pub fn loses(&self) -> u8 {
+        lock(&self.loss).0
+    }
+
+    fn lost(&self) -> bool {
+        let mut loss = lock(&self.loss);
+        let (percent, state) = &mut *loss;
+        if *percent == 0 {
+            return false;
+        }
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state >> 11) % 100 < u64::from(*percent)
+    }
+
     pub fn set(&self, state: State) {
         if state != State::Off {
             self.noting.store(true, Ordering::SeqCst);
@@ -152,6 +176,9 @@ impl Line {
     {
         if way == Way::Up && self.noting.load(Ordering::SeqCst) {
             self.begun.packet(&packet); // one that is dropped below too: the phone sends it again
+        }
+        if *self.state.borrow() == State::Slow && self.lost() {
+            return None; // whoever sent it sends it again
         }
         let queue = if way == Way::Down { &self.down } else { &self.up };
         let mut held = lock(queue);
@@ -697,6 +724,32 @@ mod tests {
         let answers = async { let mut b = [0; 5]; phone.read_exact(&mut b).await.unwrap(); phone.write_all(b"go").await.unwrap(); b };
         let both = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(asks, answers) }).await;
         assert_eq!(both.unwrap(), (*b"go", *b"ready"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lossy_line_drops_its_share_of_packets_both_ways_and_the_same_ones_for_the_same_seed() {
+        let dropped = async |percent: u8, state: State, seed: u64| {
+            let line = Line::default();
+            let (on, mut came) = exit();
+            line.set_loss(percent, seed);
+            line.set(state);
+            let mut at_once = Vec::new();
+            for way in [Way::Down, Way::Up] {
+                for n in 0..1000u16 {
+                    at_once.push(line.pass(way, n.to_be_bytes().to_vec(), on.clone()).is_some());
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let mut all: Vec<Vec<u8>> = std::iter::from_fn(|| came.try_recv().ok()).map(|c| c.1).collect();
+            all.sort();
+            (at_once.iter().filter(|x| **x).count(), all)
+        };
+        let (now, later) = dropped(10, State::Slow, 7).await;
+        assert!(now == 0 && (1740..1860).contains(&later.len()), "a tenth of 2000 is lost, the rest waits its time: {}", later.len());
+        assert_eq!(dropped(10, State::Slow, 7).await.1, later, "the same seed, the same packets");
+        assert_ne!(dropped(10, State::Slow, 8).await.1, later);
+        assert_eq!(dropped(0, State::Slow, 7).await.1.len(), 2000);
+        assert_eq!(dropped(10, State::Off, 7).await.0, 2000, "a line that is off loses nothing");
     }
 
     #[tokio::test(start_paused = true)]

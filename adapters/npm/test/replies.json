@@ -1724,6 +1724,15 @@
         "format": "uint64",
         "minimum": 0
       },
+      "loss": {
+        "type": [
+          "integer"
+        ],
+        "format": "uint8",
+        "minimum": 0,
+        "maximum": 255,
+        "description": "How many packets in a hundred the line that is on loses each way."
+      },
       "by": {
         "type": [
           "string"
@@ -6584,6 +6593,15 @@
             ],
             "format": "uint64",
             "minimum": 0
+          },
+          "loss": {
+            "type": [
+              "integer"
+            ],
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "How many packets in a hundred the line that is on loses each way."
           },
           "by": {
             "type": [

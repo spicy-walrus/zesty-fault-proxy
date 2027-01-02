@@ -1293,3 +1293,23 @@ async fn devices_says_which_phone_has_no_preshared_key_and_never_says_one() {
     assert!(!said.to_string().contains(new.preshared_key.as_deref().unwrap()), "{said}");
     std::fs::remove_dir_all(&t.dir).ok();
 }
+
+#[tokio::test]
+async fn a_bad_line_can_lose_packets_too_and_says_how_many_and_what_that_is_worth() {
+    let t = tunnelled("loss", "version: 1\n").await;
+    let path = "/v1/sessions/mine/network";
+    for (body, status) in [(r#"{"line": "slow", "loss": 11}"#, 422), (r#"{"line": "slow", "loss": 0}"#, 422), (r#"{"line": "lift", "loss": 3}"#, 422)] {
+        let (got, said) = t.client.call("POST", path, Some(body)).await.unwrap();
+        assert_eq!(got, status, "{body}: {said}");
+    }
+    let on = t.client.ok("POST", path, Some(r#"{"line": "slow", "loss": 3}"#)).await.unwrap();
+    assert!(on["loss"] == 3 && on["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("simulation")), "{on}");
+    assert_eq!(t.client.ok("GET", path, None).await.unwrap()["loss"], 3);
+    let said = t.client.ok("POST", "/v1/sessions/mine/verify", None).await.unwrap();
+    assert!(said["unchecked"].as_str().unwrap().contains("with up to 3 % of its packets lost"), "{said}");
+    t.client.ok("DELETE", path, None).await.unwrap();
+    // The next one loses nothing unless it says so.
+    let on = t.client.ok("POST", path, Some(r#"{"line": "slow"}"#)).await.unwrap();
+    assert!(on.get("loss").is_none(), "{on}");
+    std::fs::remove_dir_all(&t.dir).ok();
+}
