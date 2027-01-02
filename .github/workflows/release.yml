@@ -126,7 +126,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
   studio-app:
     if: contains(github.ref_name, '-beta')
-    uses: ./.github/workflows/app.yml
+    uses: $/.github/workflows/app.yml
     permissions: { contents: read }
   studio-release:
     if: contains(github.ref_name, '-beta')
