@@ -5069,14 +5069,19 @@ mod tests {
         }
 
         /// A connection to the stack, handshake done: the stream, what the stack writes, its first byte's number and its window scale.
-        async fn open() -> (IpStackTcpStream, PacketReceiver, u32, u8) {
+        async fn open() -> (IpStackTcpStream, PacketReceiver, u32, u8, bool) {
             let config = TcpConfig {
                 max_unacked_bytes: 32 * 1024,
                 ..TcpConfig::default()
             };
             let mut syn = TcpHeader::new(12345, 80, 1000, u16::MAX);
             syn.syn = true;
-            syn.set_options(&[TcpOptionElement::WindowScale(7)]).unwrap();
+            // As Linux, Android and iOS do, it says that it can acknowledge selectively.
+            syn.set_options(&[
+                TcpOptionElement::WindowScale(7),
+                TcpOptionElement::SelectiveAcknowledgementPermitted,
+            ])
+            .unwrap();
             let (up_tx, mut up_rx) = tokio::sync::mpsc::unbounded_channel::<NetworkPacket>();
             let (peer, local) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
             let stream = IpStackTcpStream::new(peer, local, syn, 7, up_tx, 1500, None, Arc::new(config)).unwrap();
@@ -5086,6 +5091,10 @@ mod tests {
                 TcpOptionElement::WindowScale(s) => Some(s),
                 _ => None,
             });
+            let selective = header
+                .options_iterator()
+                .filter_map(Result::ok)
+                .any(|o| o == TcpOptionElement::SelectiveAcknowledgementPermitted);
             let first = header.sequence_number + 1;
             // The answer to the handshake takes a round trip, as on the line.
             tokio::time::sleep(2 * DELAY).await;
@@ -5094,11 +5103,45 @@ mod tests {
                 .send(peer_segment(1001, first, TcpFlags::ACK, 8192, &[]))
                 .unwrap();
             wait_for_handshake(&stream).await.unwrap();
-            (stream, up_rx, first, scale.unwrap_or(0))
+            (stream, up_rx, first, scale.unwrap_or(0), selective)
+        }
+
+        /// The phone's answer: all up to `have`, and of what is beyond a gap up to three stretches, that of the newest first
+        /// (RFC 2018). Only where the stack said it takes them.
+        fn answer(first: u32, have: usize, ahead: &BTreeMap<usize, usize>, newest: usize, selective: bool) -> NetworkPacket {
+            let mut stretches: Vec<(usize, usize)> = Vec::new();
+            for (&at, &length) in ahead {
+                match stretches.last_mut() {
+                    Some(last) if at <= last.1 => last.1 = last.1.max(at + length),
+                    _ => stretches.push((at, at + length)),
+                }
+            }
+            stretches.sort_by_key(|x| !(x.0..x.1).contains(&newest));
+            let seq = |at: usize| first.wrapping_add(at as u32);
+            let block = |i: usize| stretches.get(i).map(|x| (seq(x.0), seq(x.1)));
+            let options: Vec<TcpOptionElement> = block(0)
+                .filter(|_| selective)
+                .map(|b| TcpOptionElement::SelectiveAcknowledgement(b, [block(1), block(2), None]))
+                .into_iter()
+                .collect();
+            let (src, dst) = (PEER.parse().unwrap(), LOCAL.parse().unwrap());
+            create_raw_packet(
+                src,
+                dst,
+                |_, _| usize::MAX,
+                TcpFlags::ACK,
+                TTL,
+                1001,
+                seq(have),
+                8192,
+                Vec::new(),
+                &options,
+            )
+            .unwrap()
         }
 
         async fn down(total: usize, permille: u64, seed: u64) -> Option<Duration> {
-            let (mut stream, mut up_rx, first, _) = open().await;
+            let (mut stream, mut up_rx, first, _, selective) = open().await;
             let to_stack = stream.stream_sender();
             let writer = tokio::spawn(async move {
                 let mut left = total;
@@ -5112,7 +5155,7 @@ mod tests {
                 stream
             });
             let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, permille);
-            let (mut data, mut acks) = (Way::<(usize, usize)>(VecDeque::new()), Way::<usize>(VecDeque::new()));
+            let (mut data, mut acks) = (Way::<(usize, usize)>(VecDeque::new()), Way::<NetworkPacket>(VecDeque::new()));
             let (mut have, mut ahead) = (0usize, BTreeMap::new());
             let start = Instant::now();
             while have < total {
@@ -5135,8 +5178,8 @@ mod tests {
                         }
                     }
                     () = tokio::time::sleep_until(next) => {
-                        if let Some(have) = acks.take() {
-                            to_stack.send(peer_segment(1001, first.wrapping_add(have as u32), TcpFlags::ACK, 8192, &[])).ok()?;
+                        if let Some(said) = acks.take() {
+                            to_stack.send(said).ok()?;
                         } else if let Some((at, length)) = data.take() {
                             ahead.insert(at, length);
                             while let Some((&at, &length)) = ahead.first_key_value() && at <= have {
@@ -5144,7 +5187,7 @@ mod tests {
                                 ahead.pop_first();
                             }
                             // Each packet is answered at once: with a gap, the same number again.
-                            acks.put(have, &mut dice);
+                            acks.put(answer(first, have, &ahead, at, selective), &mut dice);
                         }
                     }
                 }
@@ -5154,7 +5197,7 @@ mod tests {
         }
 
         async fn up(total: usize, permille: u64, seed: u64) -> Option<Duration> {
-            let (mut stream, mut up_rx, first, scale) = open().await;
+            let (mut stream, mut up_rx, first, scale, _) = open().await;
             let to_stack = stream.stream_sender();
             let reader = tokio::spawn(async move {
                 let (mut got, mut buf) = (0, vec![0; 16 * 1024]);
